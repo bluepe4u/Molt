@@ -156,6 +156,7 @@ fn run(
         "code_mode_host",
         "code_mode_only",
         "memories",
+        "goals",
     ] {
         cmd.args(["--disable", feature]);
     }
@@ -175,7 +176,7 @@ fn run(
             out.status
         ));
     }
-    parse(&out.stdout)
+    parse(&out.stdout, &model.id)
 }
 
 #[derive(Deserialize)]
@@ -206,7 +207,7 @@ struct Counts {
     reasoning_output_tokens: Option<u64>,
 }
 
-fn parse(text: &str) -> Result<Completion, String> {
+fn parse(text: &str, model: &str) -> Result<Completion, String> {
     let invalid = "Codex returned an incomplete turn, tool event or unsupported reply. No command was approved.";
     if text.contains('\u{fffd}') {
         return Err(invalid.into());
@@ -221,14 +222,17 @@ fn parse(text: &str) -> Result<Completion, String> {
     let mut answer = None;
     while let Some(event) = events.next() {
         match event? {
-            // Current Codex reports our disabled execution host as a startup warning.
+            // Accept only known pre-turn diagnostics. Missing metadata does not change the selected ID.
             Event::Item {
                 item: Item::Error { severity, message },
             } if !started
                 && severity == "warning"
-                && message.starts_with(
+                && (message.starts_with(
                     "Code Mode is unavailable because code-mode host is disabled.",
-                ) => {}
+                ) || message
+                    == format!(
+                        "Model metadata for `{model}` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."
+                    )) => {}
             Event::Start if !started => started = true,
             Event::Item {
                 item: Item::Reasoning { text },
@@ -300,11 +304,26 @@ mod tests {
         }
     }
     #[test]
+    fn only_accepts_metadata_warning_for_the_requested_model_before_start() {
+        let warning= json!({"type":"item.completed","item":{"type":"error","message":"Model metadata for `gpt-5.4` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.","severity":"warning"}}).to_string();
+        let event = FRAME.lines().nth(2).unwrap();
+        let before = FRAME.replace(event, &format!("{warning}\n{event}"));
+        assert!(parse(&before, "gpt-5.4").is_ok());
+        assert!(parse(&before, "gpt-5.3").is_err());
+        assert!(
+            parse(
+                &FRAME.replace(event, &format!("{event}\n{warning}")),
+                "gpt-5.4"
+            )
+            .is_err()
+        );
+    }
+    #[test]
     fn accepts_only_complete_chatgpt_turns() {
         assert!(chatgpt("", "Logged in using ChatGPT\n"));
         assert!(!chatgpt("API key configured", "Logged in using ChatGPT"));
         assert!(!chatgpt("", "Not logged in"));
-        let reply = parse(FRAME).unwrap();
+        let reply = parse(FRAME, "gpt-5.4").unwrap();
         assert_eq!(reply.usage.input_tokens, 5);
         assert_eq!(reply.usage.output_tokens, 2);
         assert_eq!(reply.result, "ok");
@@ -319,7 +338,7 @@ mod tests {
             FRAME.lines().take(4).collect::<Vec<_>>().join("\n"),
             FRAME.replace("output_tokens", "other"),
         ] {
-            assert!(parse(&bad).is_err(), "{bad}");
+            assert!(parse(&bad, "gpt-5.4").is_err(), "{bad}");
         }
     }
     #[cfg(unix)]
