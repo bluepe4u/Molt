@@ -191,7 +191,11 @@ impl ModelPicker {
             self.loading = Some(rx);
             let ctx = ui.ctx().clone();
             std::thread::spawn(move || {
-                let _ = tx.send(crate::provider::discover_ollama());
+                let _ = tx.send(if cfg!(test) {
+                    Err("Offline".into())
+                } else {
+                    crate::provider::discover_ollama()
+                });
                 ctx.request_repaint();
             });
         }

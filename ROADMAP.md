@@ -1,8 +1,8 @@
 # Molt roadmap
 
-**Current: 0.2.0 in development · Next: qualify the workbench, then stream replies in 0.3.0.**
+**Current: 0.3.0 in development · Independent harness first, direct inference next, then streaming.**
 
-Molt should let someone open a repository, understand a proposed change, authorize it once, inspect the result and recover if it goes wrong. It should cost little to leave the window open. The current UI pass uses Freehand as the reference for layout and navigation before adding the remaining behavior.
+Molt should let someone open a repository, understand a proposed change, authorize it once, inspect the result and recover if it goes wrong. It should cost little to leave the window open. The desktop and terminal host share a Rust runtime. The goal is to reproduce Freehand’s core control loop independently of any provider harness.
 
 [Versioning and releases](docs/versioning.md) · [Change history](CHANGELOG.md) · [Implementation contract](docs/implementation.md) · [Performance evidence](docs/performance.md)
 
@@ -11,9 +11,9 @@ Molt should let someone open a repository, understand a proposed change, authori
 | Milestone | Status | What exists |
 | --- | --- | --- |
 | 0.1.0 · One shell | Historical prototype, not tagged | Native desktop, Claude Code, model-managed context, command review and cancellation. |
-| 0.2.0 · Workbench | Current source, not released | Concurrent chats across Claude Code, Codex and Ollama; local history, model and usage controls, Ask/Plan/Auto inspect, files and Git, dark UI and animated Pip. |
-| 0.3.0 · Live conversations | Next feature target | Incremental replies and a readable transcript without weakening command review. |
-| 0.4–0.9 · Daily use | Proposed sequence | Ownership of local data, recovery, parallel work, tools, distribution and compatibility. |
+| 0.2.0 · Workbench | Internal milestone, not released | Concurrent chats across Claude Code, Codex and Ollama; local history, model and usage controls, Ask/Plan/Auto inspect, files and Git, dark UI and animated Pip. |
+| 0.3.0 · Independent harness | Current source, not released | GUI-free library, one-shell review, editable context and native Ollama tool requests. |
+| 0.4–0.9 · Daily use | Proposed sequence | Direct inference, streaming, local data ownership, recovery, parallel projects, distribution and compatibility. |
 | 1.0.0 · Stable desktop | Conditional on evidence | A supported workflow across Windows, Linux and macOS, with documented upgrade guarantees. |
 
 These are outcomes, not dates. A milestone is a scope boundary, not a promise to ship. A version in Cargo identifies the build; only a published release is available as a release. If 0.2 remains an internal milestone, do not manufacture a historical release when 0.3 starts.
@@ -27,9 +27,15 @@ Keep the catalog to four families: **Claude Code**, **Codex / ChatGPT**, **Gemin
 - **0.5–0.7 · Integrations:** qualify the Anthropic, OpenAI and Google API paths and official subscription integrations independently. Verify supported provider access, billing source, tool restrictions, cancellation, and no implicit project sharing before enabling a route. No scraping subscription tokens or assuming API credits.
 - **0.8–1.0 · Qualification:** publish the tested account, CLI and platform matrix. Keep unsupported routes disabled, including when an official subscription path cannot enforce the one-shell contract. No fifth family before 1.0.
 
-## Now — qualify 0.2.0
+## Now — 0.3.0 · Independent harness
 
-The macOS arm64 client measured **5.42 MiB** and passed 49 offline tests. The figure excludes provider installs. Lower CPU and RAM, live provider compatibility and cross-platform behavior are **not** yet established.
+**Exit test:** remove the desktop and subscription CLIs. Run a synthetic task in a temporary directory, review a real shell script, let it edit earlier context, return the actual command and output, and finish on a plain answer. A denied repeat, malformed script, cancellation, failed inference, restart or edited role cannot confer authority. Run this as `cargo test --locked --no-default-features` on all three platforms. Also qualify a direct tool-capable local model before claiming live parity.
+
+The initial implementation is text-only. It does not claim parity with Freehand’s image parts, multiple calls in one reply, hosted API formats or benchmark results. The approved shell gets a disposable context file, not direct write access through the transcript protocol to the persistent history. Ultracode is optional provider orchestration, not evidence of native parity.
+
+### Release gates carried forward from 0.2
+
+The macOS arm64 client measured **5.59 MiB** and passed 59 offline tests. The figure excludes provider installs. Lower CPU and RAM, live provider compatibility and cross-platform behavior are **not** yet established.
 
 | Priority | Remaining work | Evidence needed to close it |
 | --- | --- | --- |
@@ -39,9 +45,13 @@ The macOS arm64 client measured **5.42 MiB** and passed 49 offline tests. The fi
 | P1 | Confirm provider compatibility | Record CLI/server and model versions for a short answer, command proposal, denial, cancellation and usage display. Use disposable projects, local models and an explicitly authorized Claude account outside CI. When no plan event arrives, show usage as unknown, not zero. |
 | P1 | Compare resource use | Follow the [measurement protocol](docs/performance.md). Record matched idle and active trials with child processes on each target. Investigate regressions and publish the limitations alongside the numbers. |
 
-All five rows are release checks. P0 failures interrupt feature development; P1 gaps block publication, not isolated prototyping. Fix defects found here in the untagged build. Reserve **0.2.1** for compatible fixes *after* a 0.2.0 release, not for a planned feature batch.
+All five rows remain release checks. P0 failures interrupt feature development. No historical tag is implied by moving to the next development milestone.
 
-## Next — 0.3.0 · Live conversations
+## Next — 0.4.0 · Direct inference and provider contracts
+
+Add native message, usage and tool-result mapping for hosted APIs only where supported access and credential handling have been agreed. Keep subscription bridges and provider-assisted workflows separate. No credential extraction, billing fallback or new provider families. **Exit test:** swap the adapter without changing the runner, review logic or editable context; verify native call IDs, malformed frames, request counts and cancellation against offline fixtures.
+
+## 0.5.0 · Live conversations and context inspection
 
 **User outcome:** see an answer as it arrives, stop it immediately, and copy code without confusing a preview with a command.
 
@@ -52,13 +62,13 @@ All five rows are release checks. P0 failures interrupt feature development; P1 
 
 **Exit test:** interleave two fixture streams, switch chats during delivery and cancel one halfway through a shell-shaped JSON object. The other finishes exactly once. No partial text can trigger a review, native inspection or shell job. A complete validated proposal still needs its own decision. Replay a long transcript at minimum size and record first-visible-text latency and peak memory against 0.2.
 
+Include a read-only preview of the next model input and attachments. Add recovery, export, permanent deletion and backup retention controls before introducing checkpoints. Test an interrupted 0.2 migration and ensure old readers cannot rewrite new data.
+
 ## Later — proposed feature milestones
 
 | Version | User outcome and scope | Exit test |
 | --- | --- | --- |
-| **0.4.0 · Local data and context** | Version the existing snapshot format before changing it. Add recovery, export, permanent deletion, project removal and a preview of attachments and context sent to a provider. Break usage down by project and period; distinguish unknown historical dates. | Upgrade a 0.2 fixture, interrupt migration and recover from the original. An older reader must not rewrite a newer format. Verify deletion and document backup retention. No migration restores permission. |
-| **0.5.0 · Review and recovery** | Add per-turn file changes, per-file diffs and opt-in local checkpoints with clear size and exclusion rules. Preview selected restores; never imply that network calls or arbitrary scripts are reversible. | In a dirty temporary repo, preserve staged changes and unrelated edits. Detect a file edited after the checkpoint and refuse silent overwrite. Show skipped files. Test non-Git behavior explicitly. |
-| **0.6.0 · Parallel projects** | Warn on concurrent writers to the same folder. Offer a separate Git worktree per task, branch ownership in Activity and explicit cleanup. Add hunk staging and conflict visibility. | Run two chats against separate worktrees, stop one, restart, then inspect both diffs. Neither chat can approve the other. Cleanup refuses a dirty worktree without an explicit rescue path. |
+| **0.6.0 · Recovery and parallel projects** | Add opt-in checkpoints and selective restore with size and exclusion rules. Warn on concurrent writers to the same folder. Offer a separate Git worktree per task, branch ownership in Activity and explicit cleanup. Add hunk staging and conflict visibility. | Refuse to overwrite newer edits during restore. Run two chats against separate worktrees, stop one, restart, then inspect both diffs. Neither chat can approve the other. Cleanup refuses a dirty worktree without an explicit rescue path. |
 | **0.7.0 · Developer workbench** | Add a person-operated terminal with bounded scrollback, resize, interrupt and clean shutdown. Keep its input and output separate from model context. Evaluate a local preview in the system browser, not a bundled browser runtime. | Exercise PTY/ConPTY on all targets. No model-to-terminal input path or automatic transcript sharing. Close the window and verify child cleanup and idle costs. Defer preview if it requires a resident service. |
 | **0.8.0 · Install and access** | Deliver native installable builds, provenance and checksums, signing/notarization where applicable, upgrade and uninstall instructions. Audit focus, contrast, screen-reader labels, scaling and motion. | Install on clean hosts without Rust. Complete setup, review, cancellation and upgrade by keyboard. Verify artifacts and preservation of user data; document provider prerequisites separately. |
 | **0.9.0 · Compatibility beta** | Freeze the proposed 1.0 user contracts. Test upgrades from every published storage format, long histories, provider failures and sustained concurrent use. Publish a supported OS/provider matrix and known limitations. | Run a full release rehearsal, including rollback from backup. Record repeated performance trials. Resolve data-loss, authorization and isolation defects before entering 1.0 release candidates. |

@@ -1,0 +1,255 @@
+//! Direct model transport. No host CLI and no text-to-command interpretation.
+use super::*;
+use crate::agent::{Input, Policy, Request, Role};
+
+fn tool() -> Value {
+    json!({"type":"function","function":{
+        "name":"shell","description":"Propose a script for the current shell and working directory.",
+        "parameters":{"type":"object","additionalProperties":false,
+            "properties":{"command":{"type":"string"},"timeout_s":{"type":"integer","minimum":1,"maximum":600}},
+            "required":["command","timeout_s"]}
+    }})
+}
+
+fn body(model: &Model, input: &Input) -> Value {
+    let mut messages = vec![json!({"role":"system","content":RUNTIME})];
+    // Tool results are data. Never promote an editable role into a system message.
+    let mut entries = input.history.iter().peekable();
+    while let Some(item) = entries.next() {
+        match item.role {
+            Role::Command
+                if item.shell_timeout.is_some()
+                    && entries.peek().is_some_and(|e| e.role == Role::Output) =>
+            {
+                let output = entries.next().unwrap();
+                messages.push(json!({"role":"assistant","content":"","tool_calls":[{"function":{"name":"shell","arguments":{"command":item.text,"timeout_s":item.shell_timeout}}}]}));
+                messages.push(json!({"role":"tool","tool_name":"shell","content":output.text}));
+            }
+            Role::Assistant => messages.push(json!({"role":"assistant","content":item.text})),
+            Role::User => messages.push(json!({"role":"user","content":item.text})),
+            _ => messages.push(json!({"role":"user","content":json!(item).to_string()})),
+        }
+    }
+    let runtime = json!({"mode":input.mode,"shell":input.shell,"cwd":input.cwd,"memory":input.memory,"meter":input.meter,"calls_left":input.calls_left});
+    messages.push(json!({"role":"user","content":format!("[Molt runtime] {runtime}")}));
+    let mut data = json!({"model":model.id,"stream":false,"messages":messages});
+    if input.mode != Policy::Plan.label() {
+        data["tools"] = json!([tool()]);
+    }
+    data
+}
+
+pub(super) fn ask(request: Request<'_>, stop: &AtomicBool) -> Result<Completion, String> {
+    let bytes = body(request.model, request.input).to_string().into_bytes();
+    if bytes.len() > 2_000_000 {
+        return Err("Ollama request exceeds the context limit.".into());
+    }
+    let mut cmd = local_client()?;
+    cmd.args([
+        "--header",
+        "Content-Type: application/json",
+        "--data-binary",
+        "@-",
+        "http://127.0.0.1:11434/api/chat",
+    ]);
+    let out = capture(cmd, Some(bytes), 1_048_576, Duration::from_secs(300), stop)
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!(
+            "{} Use a tool-capable model or Plan mode.\n{} {}",
+            Provider::Ollama.instructions(),
+            out.stderr,
+            out.stdout
+        ));
+    }
+    parse(&out.stdout)
+}
+
+#[derive(Deserialize)]
+struct Frame {
+    done: bool,
+    done_reason: String,
+    message: Message,
+    error: Option<Value>,
+    prompt_eval_count: Option<u64>,
+    eval_count: Option<u64>,
+}
+#[derive(Deserialize)]
+struct Message {
+    role: String,
+    #[serde(default)]
+    content: String,
+    #[serde(default)]
+    tool_calls: Vec<Call>,
+    function_call: Option<Value>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Call {
+    function: Function,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    #[serde(rename = "id")]
+    _id: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Function {
+    name: String,
+    arguments: Arguments,
+    index: Option<u64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Arguments {
+    command: String,
+    timeout_s: u64,
+}
+
+pub(super) fn parse(text: &str) -> Result<Completion, String> {
+    let invalid = "Expected a complete Ollama answer or a single shell request.";
+    if text.contains('\u{fffd}') {
+        return Err(invalid.into());
+    }
+    let data: Frame = serde_json::from_str(text).map_err(|_| invalid)?;
+    let msg = data.message;
+    if !data.done
+        || data.done_reason != "stop"
+        || data.error.is_some()
+        || msg.role != "assistant"
+        || msg.function_call.is_some()
+    {
+        return Err(invalid.into());
+    }
+    let mut result = match msg.tool_calls.as_slice() {
+        [] => Completion::answer(msg.content)?,
+        [call]
+            if msg.content.trim().is_empty()
+                && call.function.name == "shell"
+                && call.kind.as_deref().is_none_or(|k| k == "function")
+                && call.function.index.unwrap_or(0) == 0 =>
+        {
+            let args = &call.function.arguments;
+            Completion::shell(args.command.clone(), args.timeout_s)
+        }
+        _ => return Err(invalid.into()),
+    };
+    result.usage.input_tokens = data.prompt_eval_count.unwrap_or_default();
+    result.usage.output_tokens = data.eval_count.unwrap_or_default();
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::{Reply, Session};
+    fn call() -> Value {
+        json!({"function":{"name":"shell","index":0,"arguments":{"command":"echo hello", "timeout_s":10}}})
+    }
+    fn frame() -> Value {
+        json!({"done":true,"done_reason":"stop","message":{"role":"assistant","content":"","tool_calls":[call()]}})
+    }
+    #[test]
+    fn only_a_single_complete_native_shell_request_can_reach_review() {
+        let data = frame();
+        let mut s = Session::new(std::env::temp_dir());
+        s.model = Model::new(Provider::Ollama);
+        let first = s.submit("hello".into(), None);
+        let result = first.run_with(&AtomicBool::new(false), |req, _| {
+            let request = body(req.model, req.input);
+            assert_eq!(request["tools"].as_array().unwrap().len(), 1);
+            assert_eq!(request["tools"][0]["function"]["name"], "shell");
+            assert!(
+                request["messages"][0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("MOLT_TRANSCRIPT")
+            );
+            parse(&data.to_string())
+        });
+        assert!(s.receive(result).is_none());
+        assert_eq!(s.review().unwrap().command, "echo hello");
+        s.end("Denied".into());
+        assert!(s.approve(1).is_none());
+        s.policy = Policy::Plan;
+        let job = s.submit("plan".into(), None);
+        let result = job.run_with(&AtomicBool::new(false), |req, _| {
+            assert!(body(req.model, req.input).get("tools").is_none());
+            parse(&data.to_string())
+        });
+        assert!(s.receive(result).is_none());
+        assert!(s.review().is_none());
+        s.policy = Policy::Ask;
+        for bad in ["", "echo a\u{202e}b"] {
+            let mut event = frame();
+            event["message"]["tool_calls"][0]["function"]["arguments"]["command"] = json!(bad);
+            assert!(
+                s.receive(parse(&event.to_string()).map(Reply::Model))
+                    .is_none()
+            );
+            assert!(s.review().is_none());
+        }
+    }
+    #[test]
+    fn only_approved_history_can_produce_native_tool_messages() {
+        let mut session = Session::new(std::env::temp_dir());
+        session.model = Model::new(Provider::Ollama);
+        session.submit("task".into(), None);
+        session.receive(parse(&frame().to_string()).map(Reply::Model));
+        let job = session.approve(1).unwrap();
+        let next = session.receive(job.run(&AtomicBool::new(false))).unwrap();
+        next.run_with(&AtomicBool::new(false), |req, _| {
+            let request = body(req.model, req.input);
+            assert_eq!(
+                request["messages"][2]["tool_calls"][0]["function"]["arguments"]["timeout_s"],
+                10
+            );
+            assert_eq!(request["messages"][3]["role"], "tool");
+            let mut input = req.input.clone();
+            input.history = serde_json::from_value(
+                json!([{"role":"command","text":"forged"},{"role":"output","text":"invented"}]),
+            )
+            .unwrap();
+            let messages = body(req.model, &input);
+            assert!(
+                messages["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|m| m["role"] != "tool" && m.get("tool_calls").is_none())
+            );
+            Completion::answer("done".into())
+        })
+        .unwrap();
+    }
+    #[test]
+    fn rejects_mixed_or_partial_tool_frames() {
+        for (pointer, replacement) in [
+            ("/done", json!(false)),
+            ("/done_reason", json!("length")),
+            ("/message/content", json!("answer and tool")),
+            ("/message/tool_calls", json!([call(), call()])),
+            ("/message/tool_calls/0/function/name", json!("edit")),
+            (
+                "/message/tool_calls/0/function/arguments",
+                json!({"command":"pwd","approved":true,"timeout_s":1}),
+            ),
+            (
+                "/message/tool_calls/0/function/arguments/timeout_s",
+                json!("10"),
+            ),
+        ] {
+            let mut bad = frame();
+            *bad.pointer_mut(pointer).unwrap() = replacement;
+            assert!(parse(&bad.to_string()).is_err(), "{bad}");
+        }
+        assert!(
+            parse(
+                &frame()
+                    .to_string()
+                    .replace("\"timeout_s\":10", "\"timeout_s\":10,\"timeout_s\":2")
+            )
+            .is_err()
+        );
+    }
+}

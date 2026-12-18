@@ -4,9 +4,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-ff917a)](LICENSE)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024-282930?logo=rust)](Cargo.toml)
 
-**A native Rust desktop for coding with Claude Code, Codex and Ollama.** Run conversations in parallel, inspect Git changes beside the chat and decide exactly which scripts can run.
+**An independent one-shell Rust harness with a native desktop.** Run conversations in parallel, inspect Git changes beside the chat and decide exactly which scripts can run.
 
-[Quick start](#quick-start) · [Providers](#connect-a-model) · [Command approvals](#command-approvals) · [Privacy](#what-leaves-your-machine) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
+[Quick start](#quick-start) · [Harness](#the-independent-harness) · [Providers](#connect-a-model) · [Command approvals](#command-approvals) · [Privacy](#what-leaves-your-machine) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
 
 ![Molt showing project sessions, a proposed git diff command with Deny and Run once buttons, and a staged Rust diff](docs/workbench.png)
 
@@ -14,7 +14,7 @@
 
 Molt takes the one-shell idea from [Microsoft Freehand](https://github.com/microsoft/FreeHand) and builds it into a native desktop. Rust manages the transcript, model context and command execution. There’s no Electron runtime, Python service, Molt account or background agent to keep running.
 
-> **0.2.0 · In development.** Build from source. The macOS arm64 build has been tested locally. [CI](https://github.com/bluepe4u/Molt/actions) targets macOS, Windows and Linux. Live provider compatibility, cross-platform desktop testing and matched CPU/RAM comparisons are still being verified. There are no official installers yet.
+> **0.3.0 · In development.** Build from source. The macOS arm64 build has been tested locally. [CI](https://github.com/bluepe4u/Molt/actions) targets macOS, Windows and Linux. Live provider compatibility, cross-platform desktop testing and matched CPU/RAM comparisons are still being verified. There are no official installers yet.
 
 ## Quick start
 
@@ -53,6 +53,31 @@ sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev libx
 4. If the model proposes a script, check the **actual** script, folder, shell and timeout. Choose **Run once** to send the result to that provider, or **Deny** to end the request.
 
 Prefer to start without commands? Choose **Plan**, attach a short text file with **+**, and ask the model to explain it.
+
+## The independent harness
+
+Molt owns the loop, not the window or the model provider. It sends the working conversation, a [short runtime description](src/prompt.txt) and a meter. The model either answers or proposes one shell script. Molt validates the proposal, asks for a decision, runs only an approved script and returns the result. There is no built-in planning strategy or automatic summarizer.
+
+| Route | Who does what? |
+| --- | --- |
+| **Direct · Ollama** | Molt sends native chat messages and a single `shell` function to the local endpoint. Use a model supporting tools for Ask or Auto inspect. Plan sends no tool definition. Text that looks like JSON is still an answer. |
+| **Subscription bridges · Claude Code and Codex** | Molt runs the outer loop and reviews scripts. The official CLIs handle inference and authentication. They use a strict text proposal rather than the direct tool protocol. They are not raw model APIs. |
+| **Provider-assisted · Ultracode** | After confirmation, Claude Code can also orchestrate its own workflow agents. That inner loop is not the minimal Molt harness. |
+
+**Try it without the desktop.** The [terminal example](examples/headless.rs) uses the same [Rust library](src/lib.rs), not a separate agent. The first command runs offline. The second requires a running local Ollama server, `curl` and the named model already installed. Substitute your own model and trusted folder.
+
+```sh
+cargo test --locked --no-default-features
+cargo run --locked --no-default-features --example headless -- qwen3-coder:30b . "List the top-level files and explain the layout."
+```
+
+The example hosts one task in memory. Read the script, directory and timeout before typing the displayed `run N` confirmation. Each repeat needs another decision. Piped input cannot approve. No Claude Code, Codex, display server or Molt account is needed. For an offline replacement backend see [the harness tests](tests/harness.rs).
+
+### Working context is not history
+
+Each approved script gets a **temporary plaintext copy** of the working context at `$MOLT_TRANSCRIPT` (PowerShell: `$env:MOLT_TRANSCRIPT`). The model can use its one shell to remove, condense or reorder earlier entries in that file. The next request includes the edited prefix plus the actual command and result. A valid reply commits the edit. A bad edit, failed inference or cancellation leaves the prior accepted context in place. The original chat stays visible. Compare entry counts in **Settings → Context**.
+
+The file is private to the job by design, not a sandbox: a script and programs it starts can read the working conversation. Molt removes the temporary directory on normal completion. See the [protocol and limitations](docs/implementation.md#independent-harness-before-streaming) and [0.2 backup and downgrade instructions](docs/versioning.md#storage-and-protocol-versions).
 
 ## Connect a model
 
@@ -134,7 +159,7 @@ Claude Code controls sign-in, entitlement, retention and billing. One request ca
 | **Plan** | Answer using the conversation and attachments you provide. Tool requests are blocked. |
 | **Auto inspect** · opt-in | Read limited directory listings and [supported source files](src/files.rs) through native Rust operations. Only literal `pwd`, `ls`, `ls relative/path` and `cat relative/file` requests qualify. Other scripts still need approval. Resets on restart. |
 
-A completed script's status and output go back to the selected provider. Output is capped at 32 KiB per stream. **Stop** or **Esc** cancels the active task or denies a pending review. A model-written summary can replace older context without erasing the visible transcript.
+A completed script's status and output go back to the selected provider. Output is capped at 32 KiB per stream. **Stop** or **Esc** cancels the active task or denies a pending review. Editing working context cannot grant approval or rewrite the visible transcript.
 
 > **Approval is not a sandbox.** A decision covers the whole script, including programs it starts. It runs with your permissions and environment, not just inside the chosen folder. Stop cannot undo changes. Use an isolated environment for untrusted work.
 
@@ -142,7 +167,7 @@ A completed script's status and output go back to the selected provider. Output 
 
 - **Model requests:** the chosen provider receives the task, working directory, shell type, relevant conversation context, usage meter and any text you attach. Approved command results and Auto inspect reads can include secrets. Check local servers’ upstream routing and retention settings, too.
 - **Workbench:** previewing a file or browsing a Git diff doesn't add it to the conversation. Choose **Add text to draft** to include a UTF-8 file up to 64 KiB. Review the draft before sending.
-- **Local history:** Molt stores drafts, settings, conversations and command output as **plaintext** in `~/.molt/sessions.json`. Neither archiving nor moving to Trash deletes the underlying data. Only one window writes at a time. Neither running tasks nor approvals resume after restart.
+- **Local history:** Molt stores drafts, settings, conversations and command output as **plaintext** in `~/.molt/sessions.json`. Upgrading from 0.2 also keeps a plaintext `sessions.pre-schema-1.json` backup. Neither archiving nor moving to Trash deletes the underlying data. Only one window writes at a time. Neither running tasks nor approvals resume after restart.
 
 ## Around the desktop
 
@@ -179,9 +204,9 @@ Molt is named for the way a crab sheds its old shell. **Pip** splits the shell a
 
 ## Development and performance
 
-The stripped macOS arm64 **0.2.0 client measured 5.42 MiB**, including the UI, fonts and harness. This excludes Claude Code, Codex, local model servers and weights. See [measurements and methodology](docs/performance.md) for the comparison with Freehand and the open CPU/RAM checks.
+The stripped macOS arm64 **0.3.0 client measured 5.59 MiB**, including the UI, fonts and harness. This excludes Claude Code, Codex, local model servers and weights. See [measurements and methodology](docs/performance.md) for the comparison with Freehand and the open CPU/RAM checks.
 
-The [roadmap](ROADMAP.md) targets streaming and rich replies next. This build does not include an embedded terminal, checkpoints, remote Git operations or installers. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
+The [roadmap](ROADMAP.md) prioritizes harness qualification and direct inference before streaming and rich replies. This build does not include an embedded terminal, checkpoints, remote Git operations or installers. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
 
 ```sh
 cargo fmt --check

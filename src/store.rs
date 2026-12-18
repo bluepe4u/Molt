@@ -4,17 +4,43 @@ use eframe::egui::Context;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
-    io,
+    io::{self, Write},
     path::Path,
     sync::mpsc,
     thread,
 };
 
 #[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(deny_unknown_fields)]
 pub struct Snapshot {
     pub chats: Vec<Chat>,
     pub active: usize,
     pub prefs: Preferences,
+}
+
+const SCHEMA: u32 = 1;
+const BACKUP: &str = "sessions.pre-schema-1.json";
+
+// Nest the data: a 0.2 reader must fail rather than silently erase working prefixes.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Versioned<T> {
+    schema: u32,
+    data: T,
+}
+
+fn backup(root: &Path, bytes: &[u8]) -> io::Result<()> {
+    let path = root.join(BACKUP);
+    let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    match tmp.persist_noclobber(&path) {
+        Ok(_) => Ok(()),
+        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists && fs::read(&path)? == bytes => {
+            Ok(())
+        }
+        Err(e) => Err(e.error),
+    }
 }
 
 pub struct Store {
@@ -25,7 +51,13 @@ pub struct Store {
 
 fn write(root: &Path, saved: &Snapshot) -> io::Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(root)?;
-    serde_json::to_writer(&mut tmp, saved)?;
+    serde_json::to_writer(
+        &mut tmp,
+        &Versioned {
+            schema: SCHEMA,
+            data: saved,
+        },
+    )?;
     tmp.as_file().sync_all()?;
     tmp.persist(root.join("sessions.json"))?;
     Ok(())
@@ -37,8 +69,26 @@ fn load(root: &Path) -> Result<Snapshot, String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Snapshot::default()),
         Err(e) => return Err(e.to_string()),
     };
-    let mut saved: Snapshot =
-        serde_json::from_slice(&bytes).map_err(|e| format!("Cannot restore sessions.json: {e}"))?;
+    #[derive(Deserialize)]
+    struct Header {
+        #[serde(default)]
+        schema: Option<u32>,
+    }
+    let decode_error = |e| format!("Cannot restore sessions.json: {e}");
+    let header: Header = serde_json::from_slice(&bytes).map_err(decode_error)?;
+    let mut saved: Snapshot = match header.schema {
+        None => serde_json::from_slice(&bytes).map_err(decode_error)?,
+        Some(SCHEMA) => {
+            serde_json::from_slice::<Versioned<Snapshot>>(&bytes)
+                .map_err(decode_error)?
+                .data
+        }
+        Some(n) => {
+            return Err(format!(
+                "Unsupported sessions schema {n}. Update Molt before opening it."
+            ));
+        }
+    };
     // Early 0.2 builds stored the CLI shortcut instead of its two independent settings.
     for model in std::iter::once(&mut saved.prefs.model)
         .chain(&mut saved.prefs.favorites)
@@ -55,6 +105,10 @@ fn load(root: &Path) -> Result<Snapshot, String> {
     }
     for chat in &mut saved.chats {
         chat.session.restored()?;
+    }
+    if header.schema.is_none() {
+        backup(root, &bytes)
+            .map_err(|e| format!("Cannot back up legacy sessions to {BACKUP}: {e}"))?;
     }
     Ok(saved)
 }
@@ -107,6 +161,40 @@ mod tests {
         agent::{Completion, Policy, Reply},
         provider::Provider,
     };
+    #[test]
+    fn upgrade_is_repeatable_and_future_data_is_never_overwritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let path = dir.join("sessions.json");
+        let mut saved = Snapshot {
+            chats: vec![Chat::new(dir.to_owned())],
+            ..Default::default()
+        };
+        saved.chats[0].draft = "legacy".into();
+        let mut data = serde_json::to_value(saved).unwrap();
+        let session = data["chats"][0]["session"].as_object_mut().unwrap();
+        session.remove("prefix");
+        session.insert("memory".into(), "summary".into());
+        let original = data.to_string();
+        fs::write(&path, &original).unwrap();
+        // Crash between backup and first save: loading again must be safe.
+        load(dir).unwrap();
+        let migrated = load(dir).unwrap();
+        assert_eq!(migrated.chats[0].session.context().items[0].text, "summary");
+        write(dir, &migrated).unwrap();
+        assert_eq!(fs::read_to_string(dir.join(BACKUP)).unwrap(), original);
+        assert_eq!(load(dir).unwrap().chats[0].draft, "legacy");
+        assert!(serde_json::from_slice::<Snapshot>(&fs::read(&path).unwrap()).is_err());
+        for invalid in [r#"{"schema":2,"data":{}}"#, r#"{"schema":1,"data":null}"#] {
+            fs::write(&path, invalid).unwrap();
+            assert!(Store::open(dir, Context::default()).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
+        }
+        data["chats"][0]["draft"] = "different".into();
+        fs::write(&path, data.to_string()).unwrap();
+        assert!(load(dir).is_err());
+        assert_eq!(fs::read_to_string(dir.join(BACKUP)).unwrap(), original);
+    }
     #[test]
     fn legacy_ultracode_migrates_without_consent() {
         let tmp = tempfile::tempdir().unwrap();

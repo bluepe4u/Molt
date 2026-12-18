@@ -222,6 +222,7 @@ fn parse(text: &str) -> Result<Completion, String> {
             } if started && answer.is_none() && !text.trim().is_empty() => answer = Some(text),
             Event::End { usage } if started && events.next().is_none() => {
                 return Ok(Completion {
+                    intent: Intent::Bridge,
                     kind: "result".into(),
                     subtype: "success".into(),
                     is_error: false,

@@ -4,6 +4,13 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+### 0.3.0 independent harness
+
+- Run the same Rust agent loop with or without the desktop. The terminal example supports direct Ollama inference with an interactive decision per shell script.
+- Edit working context through `MOLT_TRANSCRIPT` during a reviewed script. Retain the real command/output tail, reject malformed edits and keep the original visible history. Compare counts in Settings → Context.
+- Send one native `shell` function to Ollama in Ask and Auto inspect. Choose a tool-capable model or use Plan for answers without tools. CLI subscription bridges retain their text protocol.
+- Store accepted context in schema 1 and [back up legacy sessions](docs/versioning.md#storage-and-protocol-versions) before upgrading. No live review, consent or tentative edit resumes on restart.
+
 ### 0.2.0 workbench milestone
 
 - Keep approval buttons clear, fit Git tabs in narrow drawers and shorten long labels by measured width. Align settings controls, toolbars and menus across dark and light themes.

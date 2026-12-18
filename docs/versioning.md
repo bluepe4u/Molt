@@ -7,10 +7,10 @@ Molt versions the **desktop and its harness together**. Windows, Linux and macOS
 | Level | What it decides | Example |
 | --- | --- | --- |
 | Product goal | Which user workflow must improve? | Review a coding task without surrendering control. |
-| Milestone | Which version owns the outcome and exit test? | `0.3.0` — live conversations. |
-| Feature | Which independently reviewable capability contributes? | Stream local provider replies. |
-| Issue | Which observable behavior is missing? | Cancellation discards a partial command frame. |
-| Commit | Which small change proves progress? | `test(provider): reject a truncated final frame` |
+| Milestone | Which version owns the outcome and exit test? | `0.3.0` — independent one-shell harness. |
+| Feature | Which independently reviewable capability contributes? | Adopt model-edited context. |
+| Issue | Which observable behavior is missing? | A rejected edit must preserve the last accepted context. |
+| Commit | Which small change proves progress? | `test(harness): roll back edits on provider rejection` |
 
 Use one GitHub milestone per targeted version when tracking work there. Assign an issue to one milestone and one area (`harness`, `providers`, `desktop`, `storage`, `workbench` or `release`). Include an acceptance test, dependencies and platforms. **P0** interrupts planned work, **P1** blocks the target release, **P2** can move out. Split large features by observable behavior, not by a quota of commits. Maintain the sequence in the [roadmap](../ROADMAP.md); record implemented changes in the [changelog](../CHANGELOG.md).
 
@@ -29,13 +29,15 @@ The compatibility promise covers documented launch arguments, provider selection
 
 ### Storage and protocol versions
 
-The 0.2 snapshot has **no schema field**. Treat it as legacy input, not a format named after the app version. Introduce an independent integer schema revision with the first format change. Back up before migration, validate the result, replace atomically and refuse to overwrite unknown newer formats. Document the supported upgrade path and how to restore the backup for a downgrade. An internal schema bump with a lossless migration need not be a major product change.
+Molt 0.3 writes schema **1** as `{ "schema": 1, "data": ... }` in `~/.molt/sessions.json`. The independent schema number is not the app version. Existing 0.2 snapshots have no schema field. Molt validates them and makes an exact, private `~/.molt/sessions.pre-schema-1.json` backup before the first schema-1 save. Legacy summaries and drafts remain available. The next ordinary atomic save writes the envelope; the old application cannot read it as an empty legacy workspace. An identical backup is reusable after interruption. A conflicting backup, malformed data or unsupported schema opens a temporary, non-saving window with a warning; preserve both files and resolve the conflict before using the desktop.
+
+**Downgrade:** quit Molt. Save a separate copy of the new `sessions.json`, then copy `sessions.pre-schema-1.json` back to `sessions.json` before starting 0.2. The backup contains **only** pre-upgrade work. Before upgrading again after changes in 0.2, archive the original backup under another name. Protect both files as plaintext history. New installations that never loaded a 0.2 file have no downgrade backup.
 
 Keep provider protocol fixtures tied to their adapter and record tested CLI/server versions in release notes. Never relax tool restrictions or silently change provider to preserve compatibility.
 
 ## Build, tag and release states
 
-- **Development:** `main` may carry an untagged target version such as today's `0.2.0`. Identify test builds by version **and commit SHA**. A release-profile build is not a published release. Main-branch changes go under **Unreleased**.
+- **Development:** `main` may carry an untagged target version such as today's `0.3.0`. Identify test builds by version **and commit SHA**. A release-profile build is not a published release. Main-branch changes go under **Unreleased**.
 - **Preview:** if sharing previews, use `0.3.0-alpha.1` for incomplete features, `0.3.0-beta.1` for feature-complete testing and `0.3.0-rc.1` for release candidates. Increment the suffix for each replacement. Skip unnecessary stages. A candidate accepts only release blockers; a fix requires another candidate.
 - **Release:** `0.3.0` is the final package version; `v0.3.0` is its annotated Git tag. Prerelease tags also match their manifest, e.g. `v0.3.0-rc.1`. Use `molt-v0.3.0-<target-triple>.<extension>` for artifacts. Never move a published tag or replace a published binary in place.
 - **Maintenance:** fix the latest supported line on `main`. If `main` already contains work for a later minor, branch from the released tag for the patch and carry the fix forward. Do not promise multiple supported minor lines before 1.0.

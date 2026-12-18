@@ -39,7 +39,11 @@ impl CodexPanel {
         let stop = Arc::new(AtomicBool::new(false));
         let signal = stop.clone();
         let handle = std::thread::spawn(move || {
-            let status = crate::provider::codex_connection(sign_in, &signal);
+            let status = if cfg!(test) {
+                CodexStatus::SignedOut
+            } else {
+                crate::provider::codex_connection(sign_in, &signal)
+            };
             let _ = tx.send(status);
             ctx.request_repaint();
         });
@@ -688,13 +692,22 @@ impl Molt {
             Context => {
                 section(ui, "Context management");
                 group(ui, |ui| {
-                    preview(
+                    setting(
                         ui,
-                        "Summarize automatically",
-                        "Off. The model manages its own context. Original history stays visible.",
-                        "Off · Preview",
+                        "Working context",
+                        "The model can edit earlier messages through a reviewed shell command.",
+                        |ui| {
+                            ui.label(format!("{} entries", self.session().context_len()));
+                        },
                     );
-                    preview(ui, "Apply to", "", "New conversations");
+                    setting(
+                        ui,
+                        "Conversation history",
+                        "Context edits do not change your original messages or command history.",
+                        |ui| {
+                            ui.label(format!("{} entries", self.session().history.len()));
+                        },
+                    );
                     setting(
                         ui,
                         "Last model input",
@@ -705,7 +718,7 @@ impl Molt {
                     );
                 });
                 ui.weak(
-                    "A summary loses detail and costs tokens. Automatic compaction is not enabled.",
+                    "No automatic summarization. Molt keeps the last accepted context if an edit fails.",
                 );
             }
             Mcp => {

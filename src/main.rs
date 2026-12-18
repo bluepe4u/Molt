@@ -1,9 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-mod agent;
+use molt::{agent, files, now, process, provider};
 mod art;
-mod files;
-mod process;
-mod provider;
 mod store;
 mod ui;
 mod workbench;
@@ -21,16 +18,10 @@ use std::{
         mpsc,
     },
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 use store::{Snapshot, Store};
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
 #[derive(Clone, Serialize, Deserialize)]
 struct Chat {
     session: Session,
@@ -311,7 +302,14 @@ impl Molt {
         let flag = stop.clone();
         let ctx = ctx.clone();
         let handle = thread::spawn(move || {
-            let _ = tx.send(job.run(&flag));
+            let result = if cfg!(test) {
+                job.run_with(&flag, |_, _| {
+                    Err("Live providers disabled during desktop tests".into())
+                })
+            } else {
+                job.run(&flag)
+            };
+            let _ = tx.send(result);
             ctx.request_repaint();
         });
         self.workers.insert(

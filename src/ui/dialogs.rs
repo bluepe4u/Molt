@@ -218,7 +218,7 @@ impl Molt {
             result: None,
         });
         let ctx = ctx.clone();
-        if !self.session().model.is_fable() {
+        if cfg!(test) || !self.session().model.is_fable() {
             return;
         }
         std::thread::spawn(move || {

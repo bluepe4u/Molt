@@ -1,11 +1,15 @@
 //! The only path from a model reply to a shell job is Session::approve.
+mod context;
 pub use crate::provider::Completion;
 use crate::{
     files::Inspect,
     process::capture,
-    provider::{self, Consent, Limit, Model},
+    provider::{self, Consent, Intent, Limit, Model},
 };
+pub use context::Transcript;
+use context::{MAX_INPUT, Workspace};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::{path::PathBuf, process::Command, sync::atomic::AtomicBool, time::Duration};
@@ -63,7 +67,9 @@ fn proposal(text: &str) -> Result<Option<Proposal>, String> {
     if value.get("molt").is_none() {
         return Ok(None);
     }
-    let p: Proposal = serde_json::from_str(text).map_err(|_| "Invalid Molt proposal")?;
+    validate(serde_json::from_str(text).map_err(|_| "Invalid Molt proposal")?)
+}
+fn validate(p: Proposal) -> Result<Option<Proposal>, String> {
     if p.molt != "shell"
         || !(1..=600).contains(&p.timeout_s)
         || p.command.trim().is_empty()
@@ -88,7 +94,12 @@ pub enum Role {
 }
 
 #[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct Entry {
+    // Only a real approval creates this marker. Disk and model edits are data,
+    // never synthetic provider tool events, even when they use the command role.
+    #[serde(skip)]
+    pub(crate) shell_timeout: Option<u64>,
     pub role: Role,
     pub text: String,
 }
@@ -113,8 +124,13 @@ pub struct Session {
     pub meter: Meter,
     #[serde(skip)]
     pending: Option<Proposal>,
+    // Before schema 1 the only editable prefix was a single summary (memory).
     memory: Option<String>,
     from: usize,
+    #[serde(default)]
+    prefix: Transcript,
+    #[serde(skip)]
+    candidate: Option<(Transcript, usize)>,
     #[serde(skip)]
     steps: usize,
     #[serde(skip)]
@@ -141,27 +157,63 @@ impl Session {
         &self.cwd
     }
     fn push(&mut self, role: Role, text: String) {
-        self.history.push(Entry { role, text });
+        self.history.push(Entry {
+            role,
+            text,
+            shell_timeout: None,
+        });
     }
     pub fn submit(&mut self, text: String, consent: Option<Consent>) -> Job {
+        self.pending = None;
+        self.candidate = None;
         self.consent = consent;
         self.steps = 0;
         self.push(Role::User, text);
         self.ask()
     }
+    /// The accepted working set. The full visible history remains append-only.
+    pub fn context(&self) -> Transcript {
+        let mut view = self.prefix.clone();
+        if let Some(memory) = &self.memory {
+            view.items.push(Entry {
+                role: Role::Notice,
+                text: memory.clone(),
+                shell_timeout: None,
+            });
+        }
+        view.items.extend_from_slice(&self.history[self.from..]);
+        view
+    }
+    pub fn context_len(&self) -> usize {
+        self.prefix.items.len()
+            + usize::from(self.memory.is_some())
+            + self.history.len().saturating_sub(self.from)
+    }
+    fn input(&self) -> Input {
+        let (history, memory) = if let Some((prefix, from)) = &self.candidate {
+            let mut items = prefix.items.clone();
+            items.extend_from_slice(&self.history[*from..]);
+            (items, None)
+        } else {
+            let mut items = self.prefix.items.clone();
+            items.extend_from_slice(&self.history[self.from..]);
+            (items, self.memory.clone())
+        };
+        Input {
+            mode: self.policy.label(),
+            cwd: self.cwd.to_string_lossy().into_owned(),
+            shell: SHELL,
+            memory,
+            history,
+            meter: self.meter.clone(),
+            calls_left: MAX_CALLS - self.steps,
+        }
+    }
     fn ask(&mut self) -> Job {
         self.steps += 1;
-        let input = json!({
-            "mode": self.policy.label(), "cwd":self.cwd.to_string_lossy(), "shell":SHELL, "memory":self.memory,
-            "history":&self.history[self.from..], "meter":self.meter, "calls_left":MAX_CALLS-self.steps
-        });
         Job {
             cwd: self.cwd.clone(),
-            action: Action::Ask(
-                input.to_string().into_bytes(),
-                self.model.clone(),
-                self.consent,
-            ),
+            action: Action::Ask(self.input(), self.model.clone(), self.consent),
         }
     }
     pub fn review(&self) -> Option<&Proposal> {
@@ -173,11 +225,16 @@ impl Session {
             return None;
         }
         let p = self.pending.take()?;
+        let view = self.context();
         self.remember(p.memory);
-        self.push(Role::Command, p.command.clone());
+        self.history.push(Entry {
+            role: Role::Command,
+            text: p.command.clone(),
+            shell_timeout: Some(p.timeout_s),
+        });
         Some(Job {
             cwd: self.cwd.clone(),
-            action: Action::Run(p.command, p.timeout_s),
+            action: Action::Run(p.command, p.timeout_s, view),
         })
     }
     fn remember(&mut self, memory: Option<String>) {
@@ -187,11 +244,18 @@ impl Session {
                 .iter()
                 .rposition(|entry| entry.role == Role::User)
                 .unwrap_or(0);
+            self.prefix = Transcript::default();
             self.memory = Some(memory);
         }
     }
     pub fn end(&mut self, message: String) {
         self.consent = None;
+        if self.candidate.take().is_some() {
+            self.push(
+                Role::Notice,
+                "Context edit not confirmed. Previous context retained.".into(),
+            );
+        }
         if let Some(p) = self.pending.take() {
             self.push(Role::Notice, format!("Not run: {}", p.command));
         }
@@ -221,7 +285,24 @@ impl Session {
                         *m.list_usd.get_or_insert(0.) += cost;
                     }
                 }
-                match proposal(&c.result) {
+                let next = match c.intent {
+                    Intent::Bridge => proposal(&c.result),
+                    Intent::Answer => Ok(None),
+                    Intent::Shell { command, timeout_s } => validate(Proposal {
+                        molt: "shell".into(),
+                        command,
+                        timeout_s,
+                        memory: None,
+                    }),
+                };
+                if next.is_ok()
+                    && let Some((prefix, from)) = self.candidate.take()
+                {
+                    self.prefix = prefix;
+                    self.from = from;
+                    self.memory = None;
+                }
+                match next {
                     Ok(Some(_)) if self.policy == Policy::Plan => {
                         self.end("Plan mode blocked a command. Nothing ran.".into())
                     }
@@ -249,31 +330,85 @@ impl Session {
                     Err(e) => self.end(e),
                 }
             }
+            Ok(Reply::Shell { output, edit }) => {
+                // The file predates the newly approved command. Always retain that
+                // command and its real result outside the rewritten prefix.
+                let from = self.history.len().saturating_sub(1);
+                self.push(Role::Output, output);
+                match edit {
+                    Ok(Some(prefix)) if self.steps < MAX_CALLS => {
+                        self.candidate = Some((prefix, from));
+                    }
+                    Ok(Some(_)) => {
+                        self.push(Role::Notice, "Step limit: context edit not applied.".into())
+                    }
+                    Err(reason) => self.push(Role::Notice, reason),
+                    Ok(None) => (),
+                }
+                return self.after_output();
+            }
             Ok(Reply::Output(text)) => {
                 self.push(Role::Output, text);
-                if self.steps < MAX_CALLS {
-                    return Some(self.ask());
-                }
-                self.end("Step limit reached. Send a message to continue.".into());
+                return self.after_output();
             }
             Err(e) => self.end(e),
         }
         None
     }
+    fn after_output(&mut self) -> Option<Job> {
+        if self.steps < MAX_CALLS {
+            return Some(self.ask());
+        }
+        self.end("Step limit reached. Send a message to continue.".into());
+        None
+    }
 }
 
+/// One model request. The transcript is data, not a source of permissions.
+#[derive(Clone, Serialize)]
+pub struct Input {
+    pub mode: &'static str,
+    pub cwd: String,
+    pub shell: &'static str,
+    pub memory: Option<String>,
+    pub history: Vec<Entry>,
+    pub meter: Meter,
+    pub calls_left: usize,
+}
+impl Input {
+    pub(crate) fn encode(&self) -> Result<Vec<u8>, String> {
+        let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        if bytes.len() > MAX_INPUT {
+            return Err("Context limit reached. Start a new conversation.".into());
+        }
+        Ok(bytes)
+    }
+}
+
+/// Borrowed for exactly one inference. Never contains a job or a shell grant.
+pub struct Request<'a> {
+    pub model: &'a Model,
+    pub input: &'a Input,
+    pub(crate) encoded: Vec<u8>,
+    pub cwd: &'a std::path::Path,
+    pub(crate) consent: Option<Consent>,
+}
 pub struct Job {
     cwd: PathBuf,
     action: Action,
 }
 enum Action {
-    Ask(Vec<u8>, Model, Option<Consent>),
+    Ask(Input, Model, Option<Consent>),
     Inspect(Inspect),
-    Run(String, u64),
+    Run(String, u64, Transcript),
 }
 pub enum Reply {
     Model(Completion),
     Output(String),
+    Shell {
+        output: String,
+        edit: Result<Option<Transcript>, String>,
+    },
 }
 
 impl Job {
@@ -281,11 +416,20 @@ impl Job {
         matches!(self.action, Action::Run(..))
     }
     pub fn run(self, stop: &AtomicBool) -> Result<Reply, String> {
-        match self.action {
+        self.run_with(stop, provider::ask)
+    }
+    /// Replace only inference. The host still owns the loop, review and shell.
+    pub fn run_with(
+        self,
+        stop: &AtomicBool,
+        infer: impl FnOnce(Request<'_>, &AtomicBool) -> Result<Completion, String>,
+    ) -> Result<Reply, String> {
+        let cancelled = || stop.load(std::sync::atomic::Ordering::Relaxed);
+        if cancelled() {
+            return Err("Stopped".into());
+        }
+        let reply = match self.action {
             Action::Inspect(request) => {
-                if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    return Err("Stopped".into());
-                }
                 let mut output = request.run(&self.cwd)?;
                 if output.len() > 32768 {
                     output.truncate(output.floor_char_boundary(32768));
@@ -293,13 +437,25 @@ impl Job {
                 }
                 Ok(Reply::Output(output))
             }
-            Action::Ask(bytes, model, consent) => {
-                if bytes.len() > 2_000_000 {
-                    return Err("Context limit reached. Start a new conversation.".into());
+            Action::Ask(input, model, consent) => {
+                if !model.valid() || !model.authorized(consent) {
+                    return Err("Invalid model or unconfirmed request.".into());
                 }
-                provider::ask(&model, consent, &self.cwd, bytes, stop).map(Reply::Model)
+                let bytes = input.encode()?;
+                infer(
+                    Request {
+                        model: &model,
+                        input: &input,
+                        encoded: bytes,
+                        cwd: &self.cwd,
+                        consent,
+                    },
+                    stop,
+                )
+                .map(Reply::Model)
             }
-            Action::Run(script, secs) => {
+            Action::Run(script, secs, view) => {
+                let workspace = Workspace::create(&view)?;
                 #[cfg(unix)]
                 let mut cmd = {
                     let mut c = Command::new(SHELL);
@@ -324,7 +480,8 @@ impl Job {
                     ]);
                     c
                 };
-                cmd.current_dir(self.cwd);
+                cmd.current_dir(self.cwd)
+                    .env("MOLT_TRANSCRIPT", &workspace.path);
                 let out = capture(cmd, None, 32768, Duration::from_secs(secs), stop)
                     .map_err(|e| format!("{SHELL}: {e}"))?;
                 let err = if out.stderr.is_empty() {
@@ -332,11 +489,22 @@ impl Job {
                 } else {
                     format!("\nstderr:\n{}", out.stderr)
                 };
-                Ok(Reply::Output(format!(
-                    "{}\n{}{}",
-                    out.status, out.stdout, err
-                )))
+                let edit = match workspace.read_edit() {
+                    Ok(Some(_)) if !out.status.success() => {
+                        Err("Command failed. Context edit discarded.".into())
+                    }
+                    edit => edit,
+                };
+                Ok(Reply::Shell {
+                    output: format!("{}\n{}{}", out.status, out.stdout, err),
+                    edit,
+                })
             }
+        };
+        if cancelled() {
+            Err("Stopped".into())
+        } else {
+            reply
         }
     }
 }
@@ -389,12 +557,12 @@ mod tests {
         let job = s.approve(2).unwrap();
         assert!(s.approve(2).is_none());
         assert_eq!(job.cwd, s.cwd());
-        assert!(matches!(&job.action,Action::Run(command,10) if command==SCRIPT));
+        assert!(matches!(&job.action,Action::Run(command,10,_) if command==SCRIPT));
         let result = job.run(&AtomicBool::new(false)).unwrap();
         let Action::Ask(bytes, _, _) = s.receive(Ok(result)).unwrap().action else {
             panic!()
         };
-        let input: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let input: serde_json::Value = serde_json::to_value(bytes).unwrap();
         assert_eq!(input["memory"], "summary");
         assert_eq!(input["history"][0]["text"], "current task");
         assert!(
@@ -443,7 +611,7 @@ mod tests {
     #[test]
     fn offline_cli_round_trip() {
         // The fixture is the child, not a mock of capture: test the real argv, stdin and exit status.
-        let fixture = |mode: &str, bytes| {
+        let fixture = |mode: &str, input: Input| {
             let mut child = Command::new("/bin/bash");
             child.args([
                 "--noprofile",
@@ -460,7 +628,7 @@ mod tests {
                 child,
                 &model,
                 &std::env::temp_dir(),
-                bytes,
+                input.encode().unwrap(),
                 &AtomicBool::new(false),
             )
             .map(Reply::Model)

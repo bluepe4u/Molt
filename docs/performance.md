@@ -6,6 +6,8 @@ macOS 26.3.1, arm64, Rust 1.99.0, `cargo build --release --locked`, Freehand Des
 
 | Component | Bytes |
 | --- | ---: |
+| Molt 0.3.0 desktop and independent harness | 5,863,504 |
+| Molt 0.3.0 headless example (separate host, no desktop feature) | 894,480 |
 | Molt 0.2.0 confirmed workflows and ChatGPT settings | 5,687,008 |
 | Molt 0.2.0 grouped picker, Fable review and Codex | 5,653,808 |
 | Molt 0.2.0 model picker and composer | 5,552,848 |
@@ -19,7 +21,9 @@ macOS 26.3.1, arm64, Rust 1.99.0, `cargo build --release --locked`, Freehand Des
 | Claude Code 2.1.332, separate user installation | 383,795,280 |
 | Codex CLI 0.178.0, separate executable | 294,045,600 |
 
-The 5.42 MiB 0.2 client is smaller than Freehand’s agent alone. It is **not** smaller than the launcher stub. The installed Freehand `.app` occupied 332,992 KiB (`du -sk`). Molt needs no app bundle here, but a new installation of Claude Code adds significant disk use. These measurements do not show a smaller combined install for someone without the CLI. The optional local servers and their model weights are separate installations, not included here. Include the selected server and its workers during active trials.
+The separate 0.85 MiB terminal example was built with `cargo build --release --locked --no-default-features --example headless`. It has no window, desktop store or Git workbench and is not a like-for-like desktop comparison. Its offline smoke test used a synthetic `curl` shim and temporary directory, not a live model.
+
+The 5.59 MiB 0.3 client is smaller than Freehand’s agent alone. It is **not** smaller than the launcher stub. The installed Freehand `.app` occupied 332,992 KiB (`du -sk`). Molt needs no app bundle here, but a new installation of Claude Code adds significant disk use. These measurements do not show a smaller combined install for someone without the CLI. The optional local servers and their model weights are separate installations, not included here. Include the selected server and its workers during active trials.
 
 ## CPU and memory — acceptance pending
 
