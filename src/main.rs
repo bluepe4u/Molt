@@ -126,7 +126,7 @@ struct Worker {
 #[derive(PartialEq, Clone, Copy)]
 enum Dialog {
     Settings,
-    Fable,
+    ConfirmTurn,
     Search,
     Plan,
     Actions,

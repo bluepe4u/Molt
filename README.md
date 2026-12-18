@@ -71,7 +71,7 @@ Hover over a row to star it, or use **⌘D / Ctrl+D** on the highlighted result.
 
 The model lists are offline catalogs, not proof of access. A fresh install starts with Sonnet 5.5 at High. Older chats keep their saved aliases or exact model IDs. If the CLI rejects a version, choose one your account supports; Molt won’t retry with another model.
 
-**Fable billing.** [Claude Code print mode can spend usage credits without prompting](https://code.claude.com/docs/en/model-config#fable-and-usage-credits). Molt checks `claude auth status --json` before sending. **Max** users review their subscription route. **Pro** users must explicitly choose **Use credits for this turn**. Consent covers that message and its follow-ups (up to 32 model calls), not the next message or any shell command. Cancel keeps the draft. Molt rechecks the tier before each call and blocks unverified plans, changed tiers and ambiguous API overrides. Claude controls actual limits, extra usage and charges; Molt cannot check a credit balance.
+**Fable billing.** [Claude Code print mode can spend usage credits without prompting](https://code.claude.com/docs/en/model-config#fable-and-usage-credits). Molt checks `claude auth status --json` before sending. **Max** users review their subscription route. **Pro** users must explicitly choose **Use credits for this turn**. Consent covers that message and its follow-ups (up to 32 Molt requests, excluding internal workflow calls), not the next message or any shell command. Cancel keeps the draft. Molt rechecks the tier before each call and blocks unverified plans, changed tiers and ambiguous API overrides. Claude controls actual limits, extra usage and charges; Molt cannot check a credit balance.
 
 <details>
 <summary>See the Pro confirmation with a simulated account</summary>
@@ -80,7 +80,9 @@ The model lists are offline catalogs, not proof of access. A fresh install start
 
 </details>
 
-**Ultracode.** For Claude models that support Extra high, the effort footer offers [Ultracode](https://code.claude.com/docs/en/model-config#adjust-effort-level). This requests `--effort ultracode` (Extra high plus workflow orchestration), which can increase token usage. Choosing another effort disables the preset. **Native tools stay disabled**: Claude may run at Extra high without dynamic workflows. Molt does not authorize unattended workflow scripts.
+**Ultracode.** On Claude Code 2.1.284+ and models supporting Extra high, toggle [Ultracode](https://code.claude.com/docs/en/model-config#adjust-effort-level) independently of effort. All displayed levels, including **Max**, remain selectable. Molt remembers the setting, not permission. Confirm each message to let Claude run [autonomous workflows](https://code.claude.com/docs/en/workflows) during that turn and its follow-ups. On Fable Pro, the same prompt also asks for credit consent. Cancel keeps your draft.
+
+Workflow agents reason over supplied context without native shell or file tools. Each proposed shell command still requires **Run once**. A workflow can make many internal calls, consume substantial tokens and leave scripts and transcripts under Claude Code’s data directory. Neither the Molt request limit nor its token goal caps that cost. Claude decides when to start a workflow; availability depends on your account and managed policies.
 
 **Codex.** Molt requires a ChatGPT login in the CLI’s standard file-backed store. It checks the sign-in type, not your plan balance, and does not read the credential file itself. Codex runs ephemeral, read-only requests in a temporary directory with user config, rules, native shell, code host, hooks and plugins disabled. Only a successful, complete text answer can propose a Molt command. Older CLIs that reject these flags must be updated. The CLI protocol was checked with Codex 0.178.0 and a local mock server, not a paid account.
 
@@ -116,7 +118,7 @@ Subscription access and API billing are separate. Eligibility and promotional cr
 <details>
 <summary>How Claude Code authentication, costs and plan limits work</summary>
 
-Molt starts a fresh `claude -p` process for each inference. It disables built-in tools and project customizations, and requests no CLI session persistence. Use a CLI supporting `--safe-mode`, `--restricted` and `--permission-prompts none`. Managed organizational policies can still apply.
+Molt starts a fresh `claude -p` process for each inference. It disables project customizations and built-in tools (except `Workflow` after explicit Ultracode confirmation), and requests no CLI session persistence. Use a CLI supporting `--safe-mode`, `--restricted` and `--permission-prompts none`. Managed organizational policies can still apply.
 
 Claude Code controls sign-in, entitlement, retention and billing. One request can take multiple model calls. **Settings → Usage** separates local token totals and reported cost estimates from Claude limit snapshots. A token goal is not a spending cap, and a missing provider event doesn't mean zero usage. Check `/usage` inside Claude Code for current limits. Review [Anthropic’s terms](https://code.claude.com/docs/en/legal-and-compliance) for your use.
 

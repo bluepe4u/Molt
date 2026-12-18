@@ -1,6 +1,7 @@
 //! Provider transports. Providers return text, never native tool calls.
 mod codex;
 mod fable;
+mod workflow;
 use crate::process::capture;
 pub use fable::{Tier, check_tier};
 use serde::{Deserialize, Serialize};
@@ -134,7 +135,6 @@ pub fn effort_name(effort: &str) -> &'static str {
         "high" => "High",
         "xhigh" => "Extra high",
         "max" => "Max",
-        "ultracode" => "Ultracode",
         _ => "Auto",
     }
 }
@@ -144,6 +144,8 @@ pub struct Model {
     pub provider: Provider,
     pub id: String,
     pub effort: String,
+    #[serde(default)]
+    pub ultracode: bool,
 }
 impl Default for Model {
     fn default() -> Self {
@@ -154,6 +156,7 @@ impl Model {
     pub fn new(provider: Provider) -> Self {
         Self {
             provider,
+            ultracode: false,
             id: provider.catalog().next().expect("provider default").into(),
             effort: if !provider.models().is_empty() {
                 "high"
@@ -173,10 +176,11 @@ impl Model {
     }
     pub fn valid(&self) -> bool {
         Self::valid_id(&self.id)
-            && (matches!(
+            && matches!(
                 self.effort.as_str(),
                 "auto" | "low" | "medium" | "high" | "xhigh" | "max"
-            ) || (self.effort == "ultracode" && self.supports_ultracode()))
+            )
+            && (!self.ultracode || self.supports_ultracode())
     }
     pub fn is_fable(&self) -> bool {
         self.provider == Provider::Claude && self.id.to_ascii_lowercase().contains("fable")
@@ -216,9 +220,8 @@ impl Model {
             ..self.clone()
         };
         let levels = result.efforts();
-        if !levels.contains(&self.effort.as_str())
-            && !(self.effort == "ultracode" && result.supports_ultracode())
-        {
+        result.ultracode &= result.supports_ultracode();
+        if !levels.contains(&self.effort.as_str()) {
             result.effort = if levels.is_empty() { "auto" } else { "high" }.into();
         }
         result
@@ -406,9 +409,25 @@ pub fn discover_ollama() -> Result<Vec<String>, String> {
     model_ids(&out.stdout)
 }
 
+/// A per-turn grant, never serialized with the model preference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Consent {
+    Fable(Tier),
+    Workflows(Option<Tier>),
+}
+impl Model {
+    pub fn authorized(&self, grant: Option<Consent>) -> bool {
+        match grant {
+            None => !self.ultracode && !self.is_fable(),
+            Some(Consent::Fable(_)) => !self.ultracode && self.is_fable(),
+            Some(Consent::Workflows(tier)) => self.ultracode && self.is_fable() == tier.is_some(),
+        }
+    }
+}
+
 pub fn ask(
     model: &Model,
-    tier: Option<Tier>,
+    consent: Option<Consent>,
     cwd: &Path,
     bytes: Vec<u8>,
     stop: &AtomicBool,
@@ -419,12 +438,18 @@ pub fn ask(
     if !model.valid() {
         return Err("Select a valid model in the composer.".into());
     }
+    if !model.authorized(consent) {
+        return Err("Confirm this turn before submitting.".into());
+    }
     let url = match model.provider {
         Provider::OpenAI => return codex::ask(model, bytes, stop),
         Provider::Claude => {
             let cli = executable("claude")?;
-            if model.is_fable() {
-                fable::verify(tier, fable::status(&cli, cwd, stop)?)?;
+            if model.ultracode {
+                workflow::check_version(&cli, stop)?;
+            }
+            if let Some(Consent::Fable(tier) | Consent::Workflows(Some(tier))) = consent {
+                fable::verify(Some(tier), fable::status(&cli, cwd, stop)?)?;
             }
             return ask_claude(Command::new(cli), model, cwd, bytes, stop);
         }
@@ -478,12 +503,24 @@ pub(crate) fn ask_claude(
     if model.effort != "auto" {
         cmd.args(["--effort", &model.effort]);
     }
-    cmd.current_dir(cwd).args([
+    let workspace;
+    if model.ultracode {
+        workspace = tempfile::tempdir().map_err(|e| format!("Workflow workspace: {e}"))?;
+        cmd.current_dir(workspace.path())
+            .env("CLAUDE_CODE_SUBAGENT_MODEL", &model.id)
+            .env_remove("CLAUDE_CODE_EFFORT_LEVEL")
+            .arg("--settings")
+            .arg(json!({"ultracode":true,"availableModels":[model.id]}).to_string())
+            .args(["--allowedTools", "Workflow"]);
+    } else {
+        cmd.current_dir(cwd);
+    }
+    cmd.args([
         "-p",
         "--output-format",
         "stream-json",
         "--tools",
-        "",
+        if model.ultracode { "Workflow" } else { "" },
         "--strict-mcp-config",
         "--safe-mode",
         "--restricted",
@@ -511,7 +548,11 @@ pub(crate) fn ask_claude(
             detail.trim()
         ));
     }
-    Completion::parse(&out.stdout)
+    if model.ultracode {
+        workflow::parse(&out.stdout)
+    } else {
+        Completion::parse(&out.stdout)
+    }
 }
 
 #[cfg(test)]

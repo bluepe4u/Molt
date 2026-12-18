@@ -3,7 +3,7 @@ pub use crate::provider::Completion;
 use crate::{
     files::Inspect,
     process::capture,
-    provider::{self, Limit, Model, Tier},
+    provider::{self, Consent, Limit, Model},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -118,7 +118,7 @@ pub struct Session {
     #[serde(skip)]
     steps: usize,
     #[serde(skip)]
-    fable_tier: Option<Tier>,
+    consent: Option<Consent>,
 }
 
 impl Session {
@@ -143,8 +143,8 @@ impl Session {
     fn push(&mut self, role: Role, text: String) {
         self.history.push(Entry { role, text });
     }
-    pub fn submit(&mut self, text: String, tier: Option<Tier>) -> Job {
-        self.fable_tier = tier;
+    pub fn submit(&mut self, text: String, consent: Option<Consent>) -> Job {
+        self.consent = consent;
         self.steps = 0;
         self.push(Role::User, text);
         self.ask()
@@ -160,7 +160,7 @@ impl Session {
             action: Action::Ask(
                 input.to_string().into_bytes(),
                 self.model.clone(),
-                self.fable_tier,
+                self.consent,
             ),
         }
     }
@@ -191,7 +191,7 @@ impl Session {
         }
     }
     pub fn end(&mut self, message: String) {
-        self.fable_tier = None;
+        self.consent = None;
         if let Some(p) = self.pending.take() {
             self.push(Role::Notice, format!("Not run: {}", p.command));
         }
@@ -243,7 +243,7 @@ impl Session {
                         }
                     }
                     Ok(None) => {
-                        self.fable_tier = None;
+                        self.consent = None;
                         self.push(Role::Assistant, c.result)
                     }
                     Err(e) => self.end(e),
@@ -267,7 +267,7 @@ pub struct Job {
     action: Action,
 }
 enum Action {
-    Ask(Vec<u8>, Model, Option<Tier>),
+    Ask(Vec<u8>, Model, Option<Consent>),
     Inspect(Inspect),
     Run(String, u64),
 }
@@ -293,11 +293,11 @@ impl Job {
                 }
                 Ok(Reply::Output(output))
             }
-            Action::Ask(bytes, model, tier) => {
+            Action::Ask(bytes, model, consent) => {
                 if bytes.len() > 2_000_000 {
                     return Err("Context limit reached. Start a new conversation.".into());
                 }
-                provider::ask(&model, tier, &self.cwd, bytes, stop).map(Reply::Model)
+                provider::ask(&model, consent, &self.cwd, bytes, stop).map(Reply::Model)
             }
             Action::Run(script, secs) => {
                 #[cfg(unix)]
@@ -423,13 +423,19 @@ mod tests {
         let mut session = Session::new(std::env::temp_dir());
         session.model = Model::default().with_id("fable");
         assert!(session.model.is_fable());
-        let first = session.submit("review".into(), Some(Tier::Pro));
-        assert!(matches!(first.action, Action::Ask(_, _, Some(Tier::Pro))));
+        let first = session.submit("review".into(), Some(Consent::Fable(provider::Tier::Pro)));
+        assert!(matches!(
+            first.action,
+            Action::Ask(_, _, Some(Consent::Fable(provider::Tier::Pro)))
+        ));
         let after = session.receive(Ok(Reply::Output("result".into()))).unwrap();
-        assert!(matches!(after.action, Action::Ask(_, _, Some(Tier::Pro))));
+        assert!(matches!(
+            after.action,
+            Action::Ask(_, _, Some(Consent::Fable(provider::Tier::Pro)))
+        ));
         let saved = serde_json::to_string(&session).unwrap();
         let restored: Session = serde_json::from_str(&saved).unwrap();
-        assert_eq!(restored.fable_tier, None);
+        assert_eq!(restored.consent, None);
         let next = session.submit("another".into(), None);
         assert!(matches!(next.action, Action::Ask(_, _, None)));
     }
@@ -448,12 +454,8 @@ mod tests {
             ]);
             child.env_remove("BASH_ENV");
             let mut model = Model::default().with_id("claude-fable-5-2");
-            model.effort = if mode == "ultra" {
-                "ultracode"
-            } else {
-                "xhigh"
-            }
-            .into();
+            model.ultracode = mode == "ultra";
+            model.effort = if model.ultracode { "max" } else { "xhigh" }.into();
             provider::ask_claude(
                 child,
                 &model,

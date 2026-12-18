@@ -493,13 +493,7 @@ impl ModelPicker {
             search.request_focus();
         }
         ui.add_space(4.);
-        if let Some(effort) = effort_bar(ui, selected, c, reduced) {
-            picked = Some(Model {
-                effort: effort.into(),
-                ..selected.clone()
-            });
-        }
-        picked
+        effort_bar(ui, selected, c, reduced).or(picked)
     }
 }
 fn highlight(ctx: &Context, id: Id, hot: bool, reduced: bool) -> f32 {
@@ -524,34 +518,48 @@ fn heading(ui: &mut Ui, label: &str, c: Palette) -> Rect {
     );
     r
 }
-fn effort_bar(ui: &mut Ui, model: &Model, c: Palette, reduced: bool) -> Option<&'static str> {
+fn effort_bar(ui: &mut Ui, model: &Model, c: Palette, reduced: bool) -> Option<Model> {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 66.), Sense::hover());
     let p = ui.painter();
     p.hline(r.x_range(), r.top(), Stroke::new(1_f32, c.edge));
-    text(p, r.min + vec2(10., 16.), "Reasoning effort", 11.5, c.faint);
+    if model.ultracode {
+        text(
+            p,
+            r.min + vec2(10., 16.),
+            "All levels available",
+            11.5,
+            c.accent,
+        );
+    } else {
+        text(p, r.min + vec2(10., 16.), "Reasoning effort", 11.5, c.faint);
+    }
     let bar = Rect::from_min_max(r.min + vec2(4., 31.), r.max - vec2(4., 2.));
     if model.supports_ultracode() {
         let rect = Rect::from_min_size(r.right_top() + vec2(-104., 3.), vec2(100., 24.));
-        let active = model.effort == "ultracode";
+        let active = model.ultracode;
         let hit = row(ui, "ultracode", rect, true);
         let tint = chip(ui, &hit, reduced, c);
-        let at = rect.left_center() + vec2(12., 0.);
-        p.circle_stroke(
-            at,
-            5.,
-            Stroke::new(1.2_f32, if active { c.accent } else { tint }),
+        let at = rect.left_center() + vec2(16., 0.);
+        p.rect_filled(
+            Rect::from_center_size(at, vec2(24., 14.)),
+            7.,
+            if active { c.accent } else { c.faint },
         );
-        if active {
-            p.circle_filled(at, 3., c.accent);
-        }
+        p.circle_filled(
+            at + vec2(if active { 5. } else { -5. }, 0.),
+            5.,
+            Color32::WHITE,
+        );
         text(
             p,
-            at + vec2(11., 0.),
+            at + vec2(17., 0.),
             "Ultracode",
             12.,
             if active { c.ink } else { tint },
         );
-        if hit.on_hover_text("Request Claude Code Ultracode (Extra high). Can use more tokens. Molt keeps native tools disabled, so automatic workflows may not run. Select another effort to turn it off.").clicked(){return Some(if active {"xhigh"} else {"ultracode"});}
+        if hit.on_hover_text("Let Claude orchestrate autonomous workflows after confirmation. Works with every effort shown, including Max. May use significantly more tokens.").clicked() {
+            return Some(Model { ultracode: !active, ..model.clone() });
+        }
     }
     let levels = model.efforts();
     if levels.is_empty() {
@@ -613,7 +621,10 @@ fn effort_bar(ui: &mut Ui, model: &Model, c: Palette, reduced: bool) -> Option<&
             if active { c.ink } else { tint },
         );
         if hit.clicked() {
-            return Some(level);
+            return Some(Model {
+                effort: level.into(),
+                ..model.clone()
+            });
         }
     }
     None

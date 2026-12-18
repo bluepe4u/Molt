@@ -39,6 +39,17 @@ fn load(root: &Path) -> Result<Snapshot, String> {
     };
     let mut saved: Snapshot =
         serde_json::from_slice(&bytes).map_err(|e| format!("Cannot restore sessions.json: {e}"))?;
+    // Early 0.2 builds stored the CLI shortcut instead of its two independent settings.
+    for model in std::iter::once(&mut saved.prefs.model)
+        .chain(&mut saved.prefs.favorites)
+        .chain(&mut saved.prefs.recent)
+        .chain(saved.chats.iter_mut().map(|chat| &mut chat.session.model))
+    {
+        if model.effort == "ultracode" && model.supports_ultracode() {
+            model.effort = "xhigh".into();
+            model.ultracode = true;
+        }
+    }
     if saved.active >= saved.chats.len() || !saved.prefs.model.valid() {
         return Err("Invalid saved workspace".into());
     }
@@ -96,6 +107,29 @@ mod tests {
         agent::{Completion, Policy, Reply},
         provider::Provider,
     };
+    #[test]
+    fn legacy_ultracode_migrates_without_consent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut saved = Snapshot::default();
+        saved.prefs.model.effort = "ultracode".into();
+        saved.prefs.recent.push(saved.prefs.model.clone());
+        let mut chat = Chat::new(tmp.path().to_owned());
+        chat.session.model = saved.prefs.model.clone();
+        saved.chats.push(chat);
+        let data = serde_json::to_string(&saved)
+            .unwrap()
+            .replace(r#","ultracode":false"#, "");
+        fs::write(tmp.path().join("sessions.json"), data).unwrap();
+        let loaded = load(tmp.path()).unwrap();
+        for m in [
+            &loaded.prefs.model,
+            &loaded.prefs.recent[0],
+            &loaded.chats[0].session.model,
+        ] {
+            assert_eq!(m.effort, "xhigh");
+            assert!(m.ultracode && !m.authorized(None));
+        }
+    }
     #[test]
     fn restore_drafts_not_authority() {
         let tmp = tempfile::tempdir().unwrap();

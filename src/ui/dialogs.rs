@@ -2,11 +2,11 @@ use super::panels::item;
 use super::*;
 use crate::{
     Policy,
-    provider::{self, Model, Tier},
+    provider::{self, Consent, Model, Tier, effort_name},
 };
 use std::sync::mpsc;
 
-struct FableCheck {
+struct TurnCheck {
     chat: usize,
     model: Model,
     reply: mpsc::Receiver<Result<Tier, String>>,
@@ -17,7 +17,7 @@ pub(crate) struct Overlay {
     pub(crate) anchor: Option<Rect>,
     pub(crate) session: Option<usize>,
     viewport: Option<Rect>,
-    fable: Option<FableCheck>,
+    turn: Option<TurnCheck>,
     pub(crate) cursor: usize,
     pub(crate) connections: bool,
     pub(crate) connection: Option<usize>,
@@ -65,7 +65,7 @@ impl Molt {
         let (w, h): (f32, f32) = match dialog {
             Dialog::Settings => (1120., 800.),
             Dialog::Search => (650., 620.),
-            Dialog::Fable => (435., 280.),
+            Dialog::ConfirmTurn => (450., 410.),
             Dialog::Model => (340., 460.),
             Dialog::Project => (320., 260.),
             Dialog::Plan => (295., 215.),
@@ -124,7 +124,7 @@ impl Molt {
             0.
         } else if dialog == Dialog::Model {
             6.
-        } else if matches!(dialog, Dialog::Search | Dialog::Fable) {
+        } else if matches!(dialog, Dialog::Search | Dialog::ConfirmTurn) {
             16.
         } else {
             9.
@@ -170,9 +170,13 @@ impl Molt {
                     if picked.provider != old_model.provider && session.policy == Policy::Inspect {
                         session.policy = Policy::Ask;
                     }
+                    let toggled =
+                        picked.ultracode != old_model.ultracode && picked.id == old_model.id;
                     self.prefs.remember(&picked);
                     session.model = picked;
-                    ui.close();
+                    if !toggled {
+                        ui.close();
+                    }
                 }
                 return;
             }
@@ -187,7 +191,7 @@ impl Molt {
                 });
         });
         if response.should_close() && self.dialog == Some(dialog) {
-            self.overlay.fable = None;
+            self.overlay.turn = None;
             self.dialog = None;
             self.focus = true;
         }
@@ -198,16 +202,19 @@ impl Molt {
             self.dirty();
         }
     }
-    pub(super) fn start_fable_check(&mut self, ctx: &Context) {
+    pub(super) fn start_turn_check(&mut self, ctx: &Context) {
         let (tx, rx) = mpsc::channel();
         let cwd = self.session().cwd().to_owned();
-        self.overlay.fable = Some(FableCheck {
+        self.overlay.turn = Some(TurnCheck {
             chat: self.active,
             model: self.session().model.clone(),
             reply: rx,
             result: None,
         });
         let ctx = ctx.clone();
+        if !self.session().model.is_fable() {
+            return;
+        }
         std::thread::spawn(move || {
             let _ = tx.send(provider::check_tier(&cwd));
             ctx.request_repaint();
@@ -215,21 +222,21 @@ impl Molt {
     }
     #[cfg(test)]
     pub(super) fn simulate_tier(&mut self, tier: Result<Tier, String>) {
-        self.overlay.fable.as_mut().unwrap().result = Some(tier);
+        self.overlay.turn.as_mut().unwrap().result = Some(tier);
     }
-    fn fable_dialog(&mut self, ui: &mut Ui) {
-        let Some(check) = &mut self.overlay.fable else {
+    fn turn_dialog(&mut self, ui: &mut Ui) {
+        let Some(check) = &mut self.overlay.turn else {
             ui.close();
             return;
         };
         if check.chat != self.active
             || check.model != self.chats[self.active].session.model
-            || !check.model.is_fable()
+            || check.model.authorized(None)
         {
             ui.close();
             return;
         }
-        if check.result.is_none() {
+        if check.model.is_fable() && check.result.is_none() {
             check.result = match check.reply.try_recv() {
                 Ok(t) => Some(t),
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -240,7 +247,18 @@ impl Molt {
         }
         ui.label(RichText::new(check.model.label()).size(17.).strong());
         ui.add_space(6.);
+        let ultra = check.model.ultracode;
+        if ultra {
+            ui.strong(format!(
+                "Ultracode · {} effort",
+                effort_name(&check.model.effort)
+            ));
+            ui.label("Allow Claude to run autonomous workflows for this message and its follow-ups? Parallel agents can use many more tokens. Claude Code may save workflow scripts and transcripts locally.");
+            ui.weak("Agents have no shell or project tools. Each proposed shell command still needs separate approval.");
+            ui.add_space(6.);
+        }
         let action = match &check.result {
+            _ if !check.model.is_fable() => Some((Consent::Workflows(None), "Allow for this turn")),
             None => {
                 ui.weak("Checking your Claude subscription…");
                 None
@@ -249,25 +267,40 @@ impl Molt {
                 ui.label(reason);
                 None
             }
-            Some(Ok(Tier::Pro)) => {
-                ui.strong("Claude Pro · Usage credits required");
-                ui.label("Fable is not included in your Pro subscription. Sending uses separately billed credits for this message and all follow-ups, up to 32 model calls. Molt cannot check your credit balance or cap the cost.");
-                Some((Tier::Pro, "Use credits for this turn"))
-            }
-            Some(Ok(Tier::Max)) => {
-                ui.strong("Claude Max · Subscription");
-                ui.label("This request and its follow-ups use Claude Code. Plan limits and any extra usage settings on your account still apply.");
-                Some((Tier::Max, "Send with Max"))
+            Some(Ok(tier)) => {
+                let label = match tier {
+                    Tier::Pro => {
+                        ui.strong("Claude Pro · Usage credits required");
+                        ui.label("Fable uses separately billed credits for this turn, including all follow-ups and any subagents. Molt cannot check your credit balance or cap the cost.");
+                        if ultra {
+                            "Allow workflows and use credits"
+                        } else {
+                            "Use credits for this turn"
+                        }
+                    }
+                    Tier::Max => {
+                        ui.strong("Claude Max · Subscription");
+                        ui.label("This request and its follow-ups use Claude Code. Plan limits and any extra usage settings on your account still apply.");
+                        if ultra {
+                            "Allow workflows with Max"
+                        } else {
+                            "Send with Max"
+                        }
+                    }
+                };
+                let grant = if ultra {
+                    Consent::Workflows(Some(*tier))
+                } else {
+                    Consent::Fable(*tier)
+                };
+                Some((grant, label))
             }
         };
-        if check.model.effort == "ultracode" {
-            ui.weak("Ultracode can use more tokens. Native tools stay restricted.");
-        }
         ui.add_space(12.);
         let mut confirmed = None;
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some((tier, label)) = action
+                if let Some((consent, label)) = action
                     && ui
                         .add(
                             Button::new(RichText::new(label).font(bold(13.)).color(COAL))
@@ -277,7 +310,7 @@ impl Molt {
                         )
                         .clicked()
                 {
-                    confirmed = Some(tier);
+                    confirmed = Some(consent);
                 }
                 if ui
                     .add_sized([75., 32.], Button::new("Cancel").corner_radius(8.))
@@ -287,15 +320,15 @@ impl Molt {
                 }
             });
         });
-        if let Some(tier) = confirmed {
-            self.overlay.fable = None;
-            self.send_draft(ui.ctx(), Some(tier));
+        if let Some(consent) = confirmed {
+            self.overlay.turn = None;
+            self.send_draft(ui.ctx(), Some(consent));
             ui.close();
         }
     }
     fn menu_content(&mut self, ui: &mut Ui, dialog: Dialog) {
         match dialog {
-            Dialog::Fable => self.fable_dialog(ui),
+            Dialog::ConfirmTurn => self.turn_dialog(ui),
             Dialog::Project => {
                 ui.add_enabled_ui(false, |ui| {
                     item(ui, "Conversation", "Its own folder  ·  Preview", false);

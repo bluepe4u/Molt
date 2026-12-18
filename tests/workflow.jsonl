@@ -1,0 +1,8 @@
+{"type":"system","subtype":"init","tools":["Workflow"],"mcp_servers":[]}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call1","name":"Workflow"}]}}
+{"type":"system","subtype":"task_started","task_type":"local_workflow","tool_use_id":"call1","run_id":"run1"}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call1","content":"Workflow launched"}]}}
+{"type":"system","subtype":"task_notification","status":"completed","run_id":"run1"}
+{"type":"system","subtype":"init","tools":["Workflow"],"mcp_servers":[]}
+{"type":"result","subtype":"success","stop_reason":"end_turn","is_error":false,"result":"{\"molt\":\"shell\",\"command\":\"echo intermediate\",\"timeout_s\":10}"}
+{"type":"result","subtype":"success","stop_reason":"end_turn","is_error":false,"origin":{"kind":"task-notification","runId":"run1"},"result":"final answer","modelUsage":{"claude-sonnet-5-5":{"inputTokens":40,"outputTokens":16}}}

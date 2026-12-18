@@ -1057,10 +1057,14 @@ impl Molt {
             "Review the Git action first"
         } else if running {
             "Esc stops"
+        } else if self.session().model.ultracode {
+            if self.session().model.is_fable() {
+                "Ultracode · Fable billing review"
+            } else {
+                "Ultracode · Confirm before sending"
+            }
         } else if self.session().model.is_fable() {
             "Fable · Max or Pro usage credits"
-        } else if self.session().model.effort == "ultracode" {
-            "Ultracode requested · Tools restricted"
         } else {
             "Enter sends · Shift+Enter new line"
         };
@@ -1098,18 +1102,18 @@ impl Molt {
             && self.bench.confirm.is_none()
             && (clicked || send_key)
         {
-            if self.session().model.is_fable() {
-                self.open(Dialog::Fable);
-                self.start_fable_check(ui.ctx());
+            if !self.session().model.authorized(None) {
+                self.open(Dialog::ConfirmTurn);
+                self.start_turn_check(ui.ctx());
             } else {
                 self.send_draft(ui.ctx(), None);
             }
         }
     }
-    fn send_draft(&mut self, ctx: &Context, tier: Option<crate::provider::Tier>) {
+    fn send_draft(&mut self, ctx: &Context, consent: Option<crate::provider::Consent>) {
         if self.running(self.active)
             || self.bench.confirm.is_some()
-            || self.session().model.is_fable() != tier.is_some()
+            || !self.session().model.authorized(consent)
         {
             return;
         }
@@ -1118,7 +1122,9 @@ impl Molt {
             return;
         }
         self.prefs.remember(&chat.session.model);
-        let job = chat.session.submit(std::mem::take(&mut chat.draft), tier);
+        let job = chat
+            .session
+            .submit(std::mem::take(&mut chat.draft), consent);
         self.launch(ctx, self.active, job);
         self.focus = true;
     }
@@ -1244,6 +1250,14 @@ mod tests {
             repeat: false,
             modifiers,
         }
+    }
+    fn press_enter(app: &mut Molt, ctx: &Context) -> FullOutput {
+        let event = key(Key::Enter, Modifiers::NONE);
+        let mut release = event.clone();
+        if let Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        frame(app, ctx, vec![event, release])
     }
     fn fixture() -> (Context, Molt) {
         let ctx = Context::default();
@@ -1440,14 +1454,6 @@ mod tests {
         let (ctx, mut app) = fixture();
         app.chats[0].session.model = crate::Model::default().with_id("claude-fable-5-2");
         app.chats[0].draft = "keep until confirmed".into();
-        let press_enter = |app: &mut Molt, ctx: &Context| {
-            let event = key(Key::Enter, Modifiers::NONE);
-            let mut release = event.clone();
-            if let Event::Key { pressed, .. } = &mut release {
-                *pressed = false;
-            }
-            frame(app, ctx, vec![event, release])
-        };
         for outcome in [
             Ok(Tier::Pro),
             Ok(Tier::Max),
@@ -1456,7 +1462,7 @@ mod tests {
         ] {
             frame(&mut app, &ctx, vec![]);
             press_enter(&mut app, &ctx);
-            assert!(app.dialog == Some(Dialog::Fable));
+            assert!(app.dialog == Some(Dialog::ConfirmTurn));
             app.simulate_tier(outcome.clone());
             for _ in 0..4 {
                 frame(&mut app, &ctx, vec![]);
@@ -1484,6 +1490,48 @@ mod tests {
         assert!(app.chats[0].draft.is_empty());
     }
     #[test]
+    fn workflow_confirmation_preserves_drafts_and_combines_credit_review() {
+        for fable in [true, false] {
+            let (ctx, mut app) = fixture();
+            let mut m = crate::Model::default();
+            if fable {
+                m = m.with_id("claude-fable-5-2");
+            }
+            m.ultracode = true;
+            m.effort = "max".into();
+            app.chats[0].session.model = m;
+            app.chats[0].draft = "check this".into();
+            for cancel in [true, false] {
+                frame(&mut app, &ctx, vec![]);
+                press_enter(&mut app, &ctx);
+                assert!(app.dialog == Some(Dialog::ConfirmTurn));
+                if fable {
+                    app.simulate_tier(Ok(crate::provider::Tier::Pro));
+                }
+                for _ in 0..4 {
+                    frame(&mut app, &ctx, vec![]);
+                }
+                let view = press_enter(&mut app, &ctx);
+                center(&view, "Ultracode · Max effort");
+                let action = if fable {
+                    "Allow workflows and use credits"
+                } else {
+                    "Allow for this turn"
+                };
+                center(&view, action);
+                assert!(app.session().history.is_empty());
+                if cancel {
+                    click(&mut app, &ctx, "Cancel");
+                    assert_eq!(app.chats[0].draft, "check this");
+                    assert!(app.workers.is_empty());
+                } else {
+                    click(&mut app, &ctx, action);
+                    assert_eq!(app.session().history[0].text, "check this");
+                }
+            }
+        }
+    }
+    #[test]
     fn more_models_and_ultracode_do_not_send_or_leak_to_openai() {
         use crate::provider::Provider;
         let (ctx, mut app) = fixture();
@@ -1494,11 +1542,16 @@ mod tests {
         assert_eq!(app.session().model.id, "claude-fable-5-1");
         click(&mut app, &ctx, "Claude Fable 5.1");
         click(&mut app, &ctx, "Ultracode");
-        assert_eq!(app.session().model.effort, "ultracode");
-        assert_eq!(
-            app.session().model.with_id("claude-opus-4-6").effort,
-            "high"
-        );
+        assert!(app.session().model.ultracode);
+        assert_eq!(app.session().model.effort, "high");
+        assert!(app.dialog == Some(Dialog::Model));
+        let frame_out = frame(&mut app, &ctx, vec![]);
+        center(&frame_out, "All levels available");
+        click(&mut app, &ctx, "Max");
+        assert!(app.session().model.ultracode);
+        assert_eq!(app.session().model.effort, "max");
+        assert!(!app.session().model.with_id("claude-opus-4-6").ultracode);
+        assert_eq!(app.session().model.with_id("claude-opus-4-6").effort, "max");
         click(&mut app, &ctx, "Claude Fable 5.1");
         for _ in 0..4 {
             frame(&mut app, &ctx, vec![]);
@@ -1508,6 +1561,7 @@ mod tests {
         assert_eq!(app.session().model.provider, Provider::OpenAI);
         assert_eq!(app.session().model.effort, "high");
         assert!(!app.session().model.supports_ultracode());
+        assert!(!app.session().model.ultracode);
         assert_eq!(app.chats[0].draft, "unsent");
         assert!(app.workers.is_empty());
     }

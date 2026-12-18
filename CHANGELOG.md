@@ -11,7 +11,8 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 - Pick a versioned Claude model (including Fable and older releases) or reasoning effort directly in the composer. Search by keyboard, star favorites and return to recent choices. Preserve previously saved aliases and IDs. New installations default to Claude Sonnet 5.5 at High.
 - Show the current branch for ordinary Git checkouts. Fade model highlights on pointer exit unless reduced motion is enabled.
 - Group current models by provider. Keep older versions under **More models** or look them up directly in search.
-- Check Fable subscription tiers before dispatch, confirm Pro usage credits for a single turn and block unknown tiers. Request Ultracode on compatible Claude models without enabling autonomous tools.
+- Check Fable subscription tiers before dispatch, confirm Pro usage credits for a single turn and block unknown tiers.
+- Combine Ultracode with any displayed effort including Max. Confirm each turn before Claude runs isolated workflows; native shell and file tools stay disabled. Restore the former Ultracode preset as Extra high with the switch on.
 - Run independent conversations with Claude Code, Codex (ChatGPT sign-in) and Ollama. Choose a model and reasoning effort where supported, or list local models on demand.
 - Match the reference desktop with a centered composer, anchored pickers, favorites, turn navigation, Go anywhere, a filtered Activity drawer and eleven Settings pages. Format assistant prose separately from literal command review.
 - Show the four-family connection catalog. Gemini / Antigravity and explicit cloud API routes are previews. Retire LM Studio without redirecting old chats.

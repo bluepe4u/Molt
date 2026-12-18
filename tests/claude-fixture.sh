@@ -1,11 +1,18 @@
 # Invoked by the Unix unit test as bash -c <fixture> <mode> <CLI arguments...>.
 set -eu
 effort=xhigh
-if [[ $0 == ultra ]]; then effort=ultracode; fi
+tools=
+if [[ $0 == ultra ]]; then effort=max; tools=Workflow; fi
 [[ $1 == --model && $2 == claude-fable-5-2 && $3 == --effort && $4 == "$effort" ]] || exit 10
 shift 4
+if [[ $0 == ultra ]]; then
+    [[ $1 == --settings && $2 == '{"availableModels":["claude-fable-5-2"],"ultracode":true}' ]] || exit 18
+    [[ $3 == --allowedTools && $4 == Workflow && $CLAUDE_CODE_SUBAGENT_MODEL == claude-fable-5-2 ]] || exit 19
+    printf '%s\n' '{"type":"system","subtype":"init","tools":["Workflow"],"mcp_servers":[]}'
+    shift 4
+fi
 [[ $# == 15 && ${15} == --verbose && $1 == -p && $2 == --output-format && $3 == stream-json ]] || exit 11
-[[ $4 == --tools && -z $5 && $6 == --strict-mcp-config ]] || exit 12
+[[ $4 == --tools && $5 == "$tools" && $6 == --strict-mcp-config ]] || exit 12
 [[ $7 == --safe-mode && $8 == --restricted && $9 == --permission-prompts && ${10} == none ]] || exit 13
 [[ ${11} == --disable-slash-commands && ${12} == --no-session-persistence ]] || exit 14
 [[ ${13} == --system-prompt && ${14} == *Molt* && ${14} != *'offline task'* ]] || exit 15
