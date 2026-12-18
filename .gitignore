@@ -1,0 +1,15 @@
+/target/
+/dist/
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.env
+.env.*
+!.env.example
+
+# Local assistant state and Python measurement cache
+/.claude/
+/.molt/
+__pycache__/
