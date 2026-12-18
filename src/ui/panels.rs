@@ -160,7 +160,7 @@ impl Molt {
             .filter(|&idx| {
                 let chat = &self.chats[idx];
                 !chat.archived
-                    && !chat.session.history.is_empty()
+                    && (!chat.session.history.is_empty() || chat.tree.is_some())
                     && match filter {
                         0 => self.running(idx),
                         1 => chat.session.history.last().is_some_and(|e| {
@@ -226,7 +226,10 @@ impl Molt {
                 );
                 let meta = format!(
                     "{}  ·  {}  ·  {} call{}",
-                    folder(session.cwd()),
+                    chat.tree
+                        .as_ref()
+                        .map(|tree| tree.branch())
+                        .unwrap_or_else(|| folder(session.cwd())),
                     session.model.label(),
                     session.meter.calls,
                     if session.meter.calls == 1 { "" } else { "s" }
@@ -242,7 +245,10 @@ impl Molt {
                 let note = if review {
                     "Waiting for your approval"
                 } else {
-                    &session.history.last().unwrap().text
+                    session
+                        .history
+                        .last()
+                        .map_or("Ready in isolated worktree", |e| e.text.as_str())
                 };
                 line(
                     p,

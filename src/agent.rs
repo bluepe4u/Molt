@@ -203,6 +203,32 @@ impl Session {
     pub fn cwd(&self) -> &std::path::Path {
         &self.cwd
     }
+    /// Branch a settled conversation. Copy the accepted context as plain data,
+    /// never the runtime, grants, account snapshots or native replay metadata.
+    pub fn fork(&self) -> Option<Self> {
+        if self.pending.is_some() || self.turn_model.is_some() || self.candidate.is_some() {
+            return None;
+        }
+        let mut branch = Self {
+            model: self.model.clone(),
+            policy: if self.policy == Policy::Plan {
+                Policy::Plan
+            } else {
+                Policy::Ask
+            },
+            history: self.history.clone(),
+            memory: self.memory.clone(),
+            from: self.from,
+            prefix: self.prefix.clone(),
+            bound: self.bound,
+            ..Self::new(self.cwd.clone())
+        };
+        for entry in branch.history.iter_mut().chain(&mut branch.prefix.items) {
+            entry.shell_timeout = None;
+            entry.native_call = None;
+        }
+        Some(branch)
+    }
     fn push(&mut self, role: Role, text: String) {
         self.history.push(Entry {
             role,

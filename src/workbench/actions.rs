@@ -1,0 +1,117 @@
+//! Workbench writes are transient user decisions, never model actions.
+use super::{changes::Hunk, checkpoints::Change, *};
+#[derive(Debug)]
+pub(crate) enum Action {
+    Git(Vec<String>),
+    Hunk(Hunk),
+    Create(Tree, String),
+    Remove(Tree, String),
+    Restore(Change),
+    Forget { interrupted: bool },
+}
+pub(crate) enum Effect {
+    Refresh(View),
+    Created(PathBuf, Tree),
+    Removed(Tree),
+}
+impl Action {
+    pub(super) fn describe(&self) -> String {
+        match self {
+            Self::Git(args) => format!("git {}",serde_json::to_string_pretty(args).unwrap()),
+            Self::Hunk(h) => format!("git apply --cached --whitespace=nowarn {}-\n\n{}", if h.staged {"--reverse "}else{""},h.patch),
+            Self::Create(tree,head) => format!(
+                "Create a worktree and chat from commit {head}. Uncommitted files stay here.\n\nBranch: {}\nDirectory: {}",
+                tree.branch(),tree.path().unwrap_or_default().display()
+            ),
+            Self::Remove(tree,head) => format!(
+                "Remove only this clean checkout at {head}. Branch {} and chat history are retained. Clear any unwanted local checkpoints before removing.\n\nReturn to: {}",
+                tree.branch(),tree.parent.display()
+            ),
+            Self::Restore(change) => format!(
+                "Restore the earlier version of {} in the working folder only. The index is unchanged. Refuses newer edits.\n\n− before / + after\n{}",
+                change.path.display(),change.preview()
+            ),
+            Self::Forget{interrupted:true} => "Permanently discard the interrupted pre-command copy. Save any needed text first. Completed checkpoints and project files are unchanged.".into(),
+            Self::Forget{interrupted:false} => "Permanently delete completed checkpoints for this folder across all chats. Project files are unchanged.".into(),
+        }
+    }
+    fn apply(self, root: &Path, store: Option<&Path>) -> Result<Effect, String> {
+        let next = match self {
+            Self::Git(args) => {
+                repository(root)?;
+                git(root, &args)?;
+                View::Changes
+            }
+            Self::Hunk(h) => {
+                repository(root)?;
+                let staged = h.staged;
+                h.apply(root)?;
+                View::Diff(staged)
+            }
+            Self::Create(tree, head) if tree.parent == root => {
+                return Ok(Effect::Created(tree.create(&head)?, tree));
+            }
+            Self::Create(_, _) => return Err("Wrong worktree parent.".into()),
+            Self::Remove(tree, head) => {
+                tree.remove(root, &head)?;
+                return Ok(Effect::Removed(tree));
+            }
+            Self::Restore(change) => {
+                change.restore(root, store.ok_or("Storage unavailable.")?)?;
+                View::Changes
+            }
+            Self::Forget { interrupted } => {
+                let store = store.ok_or("Storage unavailable.")?;
+                checkpoints::forget(root, store, interrupted)?;
+                View::Checkpoints(store.to_owned())
+            }
+        };
+        Ok(Effect::Refresh(next))
+    }
+}
+
+pub(crate) struct Write {
+    pub root: PathBuf,
+    other: Option<PathBuf>,
+    rx: mpsc::Receiver<Result<Effect, String>>,
+    handle: thread::JoinHandle<()>,
+}
+pub(crate) fn overlaps(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+impl Write {
+    pub fn touches(&self, path: &Path) -> bool {
+        overlaps(path, &self.root) || self.other.as_ref().is_some_and(|p| overlaps(p, path))
+    }
+    pub fn start(ctx: &Context, root: PathBuf, store: Option<PathBuf>, action: Action) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        let source = root.clone();
+        let other = match &action {
+            Action::Create(t, _) => t.path().ok(),
+            Action::Remove(t, _) => Some(t.parent.clone()),
+            _ => None,
+        };
+        let handle = thread::spawn(move || {
+            let _ = tx.send(action.apply(&source, store.as_deref()));
+            ctx.request_repaint();
+        });
+        Self {
+            root,
+            other,
+            rx,
+            handle,
+        }
+    }
+    pub fn poll(&self) -> Option<Result<Effect, String>> {
+        match self.rx.try_recv() {
+            Ok(effect) => Some(effect),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(_) => Some(Err("Workspace worker stopped.".into())),
+        }
+    }
+    pub fn finish(self) -> Option<Result<Effect, String>> {
+        let _ = self.handle.join();
+        self.rx.try_recv().ok()
+    }
+}

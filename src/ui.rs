@@ -243,10 +243,8 @@ impl Molt {
                         .vline(r.left(), r.y_range(), Stroke::new(1_f32, c.edge));
                     if let Some(filter) = self.activity {
                         self.activity_panel(ui, r, filter)
-                    } else if let Some(attach) = self.bench.panel(&mut space(ui, r.shrink(14.))) {
-                        self.chats[self.active].draft.push_str(&attach);
-                        self.focus = true;
-                        self.dirty();
+                    } else {
+                        self.workspace_panel(&mut space(ui, r.shrink(14.)));
                     }
                 }
                 self.header(ui, main, nav);
@@ -998,6 +996,7 @@ impl Molt {
         let left = r.left();
         let valid = self.prefs.enabled(&self.session().model);
         let ready = valid
+            && !self.workspace_locked()
             && self.bench.confirm.is_none()
             && !self.chats[self.active].draft.trim().is_empty();
         let send = row(
@@ -1044,11 +1043,15 @@ impl Molt {
                 .branch_hint(ui.ctx(), self.chats[self.active].session.cwd());
         }
         let branch = if self.bench.branch.is_empty() {
-            "Git".into()
+            self.chats[self.active]
+                .tree
+                .as_ref()
+                .map(|t| t.branch())
+                .unwrap_or_else(|| "Git".into())
         } else {
             self.bench.branch.clone()
         };
-        let branch_w = if self.bench.branch.is_empty() {
+        let branch_w = if branch == "Git" {
             68.
         } else {
             (p.layout_no_wrap(branch.clone(), FontId::proportional(12.5), c.muted)
@@ -1168,7 +1171,13 @@ impl Molt {
             self.popup(Dialog::Model, picker);
         }
         let m = &self.session().meter;
-        let hint = if !valid && self.session().model.provider.protocol().is_some() {
+        let hint = if self.chats[self.active].retired {
+            "Removed worktree · history only"
+        } else if self.workspace_locked() {
+            "Workspace update in progress"
+        } else if self.writer() && !running {
+            "Folder busy · use a worktree"
+        } else if !valid && self.session().model.provider.protocol().is_some() {
             "Reconnect this API in Settings → Models"
         } else if !valid {
             "Select a supported provider in a new chat"
@@ -1233,6 +1242,7 @@ impl Molt {
     }
     fn send_draft(&mut self, ctx: &Context, consent: Option<crate::provider::Consent>) {
         if self.running(self.active)
+            || self.workspace_locked()
             || self.bench.confirm.is_some()
             || !self.prefs.enabled(&self.session().model)
             || !self.session().model.authorized(consent)
@@ -1306,13 +1316,17 @@ impl Molt {
             ui,
             Rect::from_min_max(r.left_bottom() + vec2(16., -46.), r.max - vec2(12., 12.)),
         );
+        let blocked = self.workspace_locked() || self.writer();
         let mut run = false;
         let mut deny = false;
         controls.push_id(("buttons", review_id), |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 run = ui
                     .add_enabled(
-                        readable && self.dialog.is_none() && self.bench.confirm.is_none(),
+                        !blocked
+                            && readable
+                            && self.dialog.is_none()
+                            && self.bench.confirm.is_none(),
                         Button::new(RichText::new("Run once").font(bold(14.)).color(COAL))
                             .fill(if self.prefs.light { CORAL } else { c.accent })
                             .corner_radius(9.)
@@ -1328,7 +1342,11 @@ impl Molt {
                     )
                     .clicked();
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let note = if readable {
+                    let note = if blocked {
+                        "Folder busy · wait for writer."
+                    } else if self.chats[self.active].checkpoint {
+                        "Checkpoint on · output shared."
+                    } else if readable {
                         "Output is sent to the provider."
                     } else {
                         "Unsupported characters. Deny to continue."
@@ -1340,6 +1358,7 @@ impl Molt {
         if deny {
             self.stop();
         } else if run
+            && !blocked
             && readable
             && self.dialog.is_none()
             && self.bench.confirm.is_none()
@@ -2134,11 +2153,43 @@ mod tests {
         for tab in ["Changes", "Files", "Git", "Preview"] {
             bounds(&output, tab);
         }
-        app.bench.confirm = Some(vec!["add".into(), "example".into()]);
+        app.bench.confirm = Some(crate::workbench::Action::Git(vec![
+            "add".into(),
+            "example".into(),
+        ]));
         frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
         assert!(app.bench.confirm.is_none());
         assert!(app.session().review().is_some());
         assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn recovery_and_worktrees_fit_the_minimum_drawer() {
+        let (ctx, mut app) = fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let store = root.join("store");
+        app.store = Some(crate::Store::open(&store, ctx.clone()).unwrap().0);
+        let project = root.join("project");
+        std::fs::create_dir(&project).unwrap();
+        app.new_chat(project);
+        app.work(&ctx, View::Changes);
+        let output = frame(&mut app, &ctx, vec![]);
+        for name in ["Status", "Working diff", "Staged", "Recovery"] {
+            bounds(&output, name);
+        }
+        click(&mut app, &ctx, "Recovery");
+        let output = frame(&mut app, &ctx, vec![]);
+        bounds(&output, "Checkpoint before each approved shell");
+        assert!(!app.chats[app.active].checkpoint);
+        click(&mut app, &ctx, "Checkpoint before each approved shell");
+        assert!(app.chats[app.active].checkpoint);
+        click(&mut app, &ctx, "Git");
+        let output = frame(&mut app, &ctx, vec![]);
+        let left = bounds(&output, "Branches");
+        let right = bounds(&output, "Worktrees");
+        assert!(left.right() < right.left());
+        click(&mut app, &ctx, "Worktrees");
+        assert!(app.write.is_none());
     }
     #[test]
     fn appearance_segments_work_in_both_directions() {

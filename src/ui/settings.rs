@@ -500,7 +500,8 @@ impl Molt {
         use DataAction::*;
         section(ui, "Local data");
         ui.weak("Plaintext in ~/.molt · One manual backup, kept until you replace or delete it. Migration backups are separate.");
-        let idle = self.workers.is_empty()
+        let idle = self.write.is_none()
+            && self.workers.is_empty()
             && self
                 .chats
                 .iter()
@@ -570,6 +571,7 @@ impl Molt {
     }
     pub(crate) fn empty_trash(&mut self) {
         if self.data_busy
+            || self.write.is_some()
             || !self.workers.is_empty()
             || self.chats[self.active].trashed
             || self.chats.iter().any(|c| c.session.review().is_some())

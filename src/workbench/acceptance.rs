@@ -1,0 +1,348 @@
+//! All projects, remotes (none), storage and provider replies are test-local.
+use super::*;
+use crate::{
+    Chat, Molt, Store,
+    agent::{Completion, Reply, Session},
+};
+use std::{fs, time::Instant};
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    vault: PathBuf,
+}
+impl Fixture {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("project one");
+        let vault = base.join("vault");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&vault).unwrap();
+        run(&root, &["init"]).unwrap();
+        for (name, value) in [
+            ("user.name", "Test"),
+            ("user.email", "test@example.invalid"),
+            ("core.autocrlf", "false"),
+            ("commit.gpgsign", "false"),
+            ("core.hooksPath", ".disabled-hooks"),
+        ] {
+            run(&root, &["config", "--local", name, value]).unwrap();
+        }
+        fs::write(root.join("text.txt"), "one\n").unwrap();
+        fs::write(root.join(".gitignore"), "ignored.tmp\n").unwrap();
+        run(&root, &["add", "--", "text.txt", ".gitignore"]).unwrap();
+        run(&root, &["commit", "-m", "seed"]).unwrap();
+        Self {
+            _temp: tmp,
+            root,
+            vault,
+        }
+    }
+    fn task(&self, task: &str) -> Tree {
+        Tree {
+            parent: self.root.clone(),
+            task: task.into(),
+        }
+    }
+    fn capture(&self) -> Capture {
+        Capture::begin(
+            &self.root,
+            &self.vault,
+            "Test · call 1".into(),
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+    }
+}
+#[test]
+fn checkpoint_exclusions_restore_stale_delete_and_forget() {
+    let f = Fixture::new();
+    let r = &f.root;
+    let file = r.join("text.txt");
+    let erased = r.join("deleted.txt");
+    fs::write(&erased, "before deletion").unwrap();
+    for name in [
+        ".env",
+        "account.pem",
+        "credentials.json",
+        "private_key.txt",
+        "untracked.txt",
+    ] {
+        fs::write(r.join(name), "excluded").unwrap();
+    }
+    fs::write(r.join("binary.dat"), [0, 3, 4]).unwrap();
+    fs::write(r.join("big.txt"), vec![b'x'; 128 * 1024 + 1]).unwrap();
+    run(
+        r,
+        &[
+            "add",
+            "-f",
+            "--",
+            "binary.dat",
+            "big.txt",
+            "deleted.txt",
+            ".env",
+            "account.pem",
+            "credentials.json",
+            "private_key.txt",
+        ],
+    )
+    .unwrap();
+    assert!(Capture::begin(r, r, "invalid".into(), &AtomicBool::new(false)).is_err());
+    assert!(Capture::begin(r, &f.vault, "stopped".into(), &AtomicBool::new(true)).is_err());
+    let capture = f.capture();
+    fs::write(&file, "two\n").unwrap();
+    fs::remove_file(&erased).unwrap();
+    fs::write(r.join(".env"), "changed").unwrap();
+    fs::write(r.join("untracked.txt"), "changed").unwrap();
+    capture.finish().unwrap();
+    let points = checkpoints::load(r, &f.vault).unwrap();
+    let point = &points[0];
+    assert_eq!(point.files.len(), 2);
+    assert_eq!(point.skipped, 7);
+    let edit = &point.files[1];
+    assert!(edit.preview().contains("- one\n+ two"));
+    let deletion = &point.files[0];
+    fs::write(&erased, "new occupant").unwrap();
+    assert!(deletion.restore(r, &f.vault).is_err());
+    fs::remove_file(&erased).unwrap();
+    deletion.restore(r, &f.vault).unwrap();
+    assert_eq!(fs::read_to_string(&erased).unwrap(), "before deletion");
+    fs::write(&file, "newer").unwrap();
+    assert!(edit.restore(r, &f.vault).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "newer");
+    fs::write(&file, "two\n").unwrap();
+    edit.restore(r, &f.vault).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "one\n");
+    assert_eq!(fs::read_to_string(r.join(".env")).unwrap(), "changed");
+    checkpoints::forget(r, &f.vault, false).unwrap();
+    fs::write(&file, "two\n").unwrap();
+    assert!(edit.restore(r, &f.vault).is_err());
+    assert!(checkpoints::load(r, &f.vault).unwrap().is_empty());
+}
+#[cfg(unix)]
+#[test]
+fn restore_refuses_linked_parent_or_file() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    let r = &f.root;
+    let dir = r.join("source");
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("main.rs");
+    fs::write(&path, "old").unwrap();
+    run(r, &["add", "--", "source"]).unwrap();
+    let capture = f.capture();
+    fs::write(&path, "new").unwrap();
+    capture.finish().unwrap();
+    let points = checkpoints::load(r, &f.vault).unwrap();
+    let edit = &points[0].files[0];
+    let outside = f.vault.join("main.rs");
+    fs::rename(&path, &outside).unwrap();
+    symlink(&outside, &path).unwrap();
+    assert!(edit.restore(r, &f.vault).is_err());
+    fs::remove_file(&path).unwrap();
+    fs::remove_dir(&dir).unwrap();
+    symlink(&f.vault, &dir).unwrap();
+    assert!(edit.restore(r, &f.vault).is_err());
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "new");
+}
+#[test]
+fn hunk_review_is_exact_and_index_only() {
+    let f = Fixture::new();
+    let r = &f.root;
+    let file = r.join("name [1].txt");
+    let old = (0..25).map(|i| format!("line {i}\n")).collect::<String>();
+    fs::write(&file, &old).unwrap();
+    run(r, &["add", "--", "name [1].txt"]).unwrap();
+    run(r, &["commit", "-m", "base"]).unwrap();
+    let edited = old
+        .replace("line 0\n", "first\n")
+        .replace("line 24\n", "second\n");
+    fs::write(&file, &edited).unwrap();
+    let text = changes::diff(r, false).unwrap();
+    let hunks = changes::hunks(&text);
+    assert_eq!(hunks.len(), 2);
+    let selected = |index| changes::Hunk::select(&text, hunks[index], false).unwrap();
+    let stale = selected(0);
+    let second = selected(1);
+    assert!(!second.patch.contains("+first"));
+    second.apply(r).unwrap();
+    assert!(stale.apply(r).is_err());
+    let cached = changes::diff(r, true).unwrap();
+    assert!(cached.contains("+second"));
+    assert!(!cached.contains("+first"));
+    changes::Hunk::select(&cached, changes::hunks(&cached)[0], true)
+        .unwrap()
+        .apply(r)
+        .unwrap();
+    assert!(changes::diff(r, true).unwrap().is_empty());
+    assert_eq!(fs::read_to_string(&file).unwrap(), edited);
+    for xy in ["DD", "AU", "UD", "UA", "DU", "AA", "UU"] {
+        assert!(changes::conflict(xy));
+    }
+    assert!(!changes::conflict("MM"));
+}
+#[test]
+fn cleanup_refuses_unowned_dirty_ignored_hidden_and_moved_head() {
+    let f = Fixture::new();
+    let head = projects::commit(&f.root).unwrap();
+    for name in ["-option", "../escape", "a/b", "", ".git", "a:b"] {
+        assert!(f.task(name).path().is_err());
+    }
+    let tree = f.task("one");
+    let root = tree.create(&head).unwrap();
+    assert!(tree.create(&head).is_err());
+    assert!(tree.remove(&f.root, &head).is_err());
+    assert!(f.task("two").remove(&root, &head).is_err());
+    for name in ["untracked.txt", "ignored.tmp"] {
+        fs::write(root.join(name), "mine").unwrap();
+        assert!(tree.remove(&root, &head).is_err());
+        fs::remove_file(root.join(name)).unwrap();
+    }
+    run(&root, &["update-index", "--assume-unchanged", "text.txt"]).unwrap();
+    assert!(tree.remove(&root, &head).is_err());
+    run(
+        &root,
+        &["update-index", "--no-assume-unchanged", "text.txt"],
+    )
+    .unwrap();
+    fs::write(root.join("text.txt"), "mine").unwrap();
+    assert!(tree.remove(&root, &head).is_err());
+    run(&root, &["commit", "-am", "rescue"]).unwrap();
+    assert!(tree.remove(&root, &head).is_err());
+    tree.remove(&root, &projects::commit(&root).unwrap())
+        .unwrap();
+    assert!(!root.exists());
+    assert_eq!(
+        run(&f.root, &["show", "molt/one:text.txt"]).unwrap(),
+        "mine"
+    );
+}
+fn propose(session: &mut Session, script: &str) {
+    session.submit("offline task".into(), None);
+    let text = serde_json::json!({"molt":"shell","command":script,"timeout_s":60});
+    let result = serde_json::json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
+    session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+    assert!(session.review().is_some());
+}
+#[test]
+fn two_chats_stop_one_restart_inspect_both_diffs_and_fork() {
+    let f = Fixture::new();
+    let ctx = Context::default();
+    let mut app = Molt::new(&ctx, f.root.clone());
+    app.store = Some(Store::open(&f.vault, ctx.clone()).unwrap().0);
+    let head = projects::commit(&f.root).unwrap();
+    for task in ["alpha", "beta"] {
+        let tree = f.task(task);
+        let path = tree.create(&head).unwrap();
+        app.complete_write(&ctx, f.root.clone(), Ok(Effect::Created(path, tree)));
+        app.select(0);
+    }
+    assert_eq!(app.chats.len(), 3);
+    for idx in [1, 2] {
+        let chat = &mut app.chats[idx];
+        chat.checkpoint = true;
+        let script = if cfg!(windows) {
+            format!(
+                "Set-Content -Encoding Ascii text.txt task{idx}{}",
+                if idx == 1 {
+                    "; Start-Sleep -Seconds 40"
+                } else {
+                    ""
+                }
+            )
+        } else {
+            format!(
+                "echo task{idx} > text.txt{}",
+                if idx == 1 { "; sleep 40" } else { "" }
+            )
+        };
+        propose(&mut chat.session, &script);
+        assert!(chat.session.fork().is_none());
+        assert!(chat.session.approve(2).is_none());
+    }
+    app.select(1);
+    let job = app.chats[1].session.approve(1).unwrap();
+    app.launch(&ctx, 1, job);
+    assert!(app.writer());
+    app.new_chat(app.session().cwd().to_owned());
+    assert!(app.writer());
+    app.select(2);
+    assert!(!app.writer());
+    assert!(app.session().review().unwrap().command.contains("task2"));
+    let job = app.chats[2].session.approve(1).unwrap();
+    app.launch(&ctx, 2, job);
+    let end = Instant::now() + Duration::from_secs(30);
+    app.select(1);
+    while !fs::read_to_string(app.session().cwd().join("text.txt"))
+        .unwrap_or_default()
+        .contains("task1")
+    {
+        assert!(Instant::now() < end, "first shell did not write");
+        thread::sleep(Duration::from_millis(25));
+    }
+    app.stop();
+    app.select(2);
+    while !app.workers.is_empty() {
+        app.poll(&ctx);
+        assert!(Instant::now() < end);
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(app.chats[1].session.history.last().unwrap().text, "Stopped");
+    assert!(
+        app.session()
+            .history
+            .iter()
+            .any(|e| e.role == crate::agent::Role::Output)
+    );
+    app.fork_chat(2);
+    assert_ne!(app.active, 2);
+    assert_eq!(app.session().meter.calls, 0);
+    assert!(app.session().usage.is_empty());
+    assert!(!app.chats[app.active].checkpoint);
+    assert_eq!(
+        app.session().context_len(),
+        app.chats[2].session.context_len()
+    );
+    drop(app);
+    let (_store, mut saved) = Store::open(&f.vault, ctx).unwrap();
+    for idx in [1, 2] {
+        let chat = &mut saved.chats[idx];
+        assert!(!chat.checkpoint);
+        assert!(chat.session.approve(1).is_none());
+        let tree = chat.tree.as_ref().unwrap();
+        let root = chat.session.cwd();
+        assert_eq!(tree.path().unwrap(), root);
+        let Data::Text(diff) = query(root, &View::Diff(false)).unwrap() else {
+            panic!()
+        };
+        assert!(diff.contains(&format!("+task{idx}")));
+        assert!(!diff.contains(&format!("+task{}", 3 - idx)));
+        assert_eq!(checkpoints::load(root, &f.vault).unwrap()[0].files.len(), 1);
+    }
+    assert!(changes::diff(&f.root, false).unwrap().is_empty());
+    assert!(
+        !serde_json::to_string(&Chat::new(f.root.clone()))
+            .unwrap()
+            .contains("checkpoint")
+    );
+}
+
+#[test]
+fn interrupted_copy_is_durable_read_only_and_cannot_be_replaced() {
+    let f = Fixture::new();
+    drop(f.capture());
+    fs::write(f.root.join("text.txt"), "unexpected").unwrap();
+    let saved = checkpoints::pending(&f.root, &f.vault).unwrap().unwrap();
+    assert_eq!(saved.files().next(), Some((Path::new("text.txt"), "one\n")));
+    assert!(Capture::begin(&f.root, &f.vault, "second".into(), &AtomicBool::new(false)).is_err());
+    assert!(checkpoints::load(&f.root, &f.vault).unwrap().is_empty());
+    checkpoints::forget(&f.root, &f.vault, true).unwrap();
+    assert_eq!(
+        fs::read_to_string(f.root.join("text.txt")).unwrap(),
+        "unexpected"
+    );
+    f.capture().finish().unwrap();
+    assert!(checkpoints::pending(&f.root, &f.vault).unwrap().is_none());
+}

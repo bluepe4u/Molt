@@ -90,6 +90,7 @@ fn manage(root: &Path, task: Task) -> Result<(String, Vec<Chat>), String> {
             let mut chats = backup.data.chats;
             for chat in &mut chats {
                 chat.session.restored()?;
+                chat.tree = None;
                 chat.session.usage.clear();
                 chat.session.limits.clear();
                 chat.archived = true;
@@ -114,6 +115,7 @@ fn manage(root: &Path, task: Task) -> Result<(String, Vec<Chat>), String> {
 }
 
 pub struct Store {
+    pub root: std::path::PathBuf,
     tx: mpsc::SyncSender<Task>,
     updates: mpsc::Receiver<Update>,
     handle: thread::JoinHandle<()>,
@@ -212,6 +214,7 @@ impl Store {
         let (tx, rx) = mpsc::sync_channel(1);
         let (report, updates) = mpsc::channel();
         let root = root.to_path_buf();
+        let location = root.clone();
         let handle = thread::spawn(move || {
             let _lock = lock;
             for task in rx {
@@ -228,6 +231,7 @@ impl Store {
         });
         Ok((
             Self {
+                root: location,
                 tx,
                 updates,
                 handle,

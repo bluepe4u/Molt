@@ -25,6 +25,12 @@ use store::{Snapshot, Store};
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Chat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tree: Option<workbench::Tree>,
+    #[serde(default)]
+    retired: bool,
+    #[serde(skip)]
+    checkpoint: bool,
     session: Session,
     draft: String,
     elapsed: Duration,
@@ -39,6 +45,9 @@ struct Chat {
 impl Chat {
     fn new(cwd: PathBuf) -> Self {
         Self {
+            tree: None,
+            retired: false,
+            checkpoint: false,
             session: Session::new(cwd),
             draft: String::new(),
             elapsed: Duration::ZERO,
@@ -170,6 +179,7 @@ struct Molt {
     search: String,
     collapsed: BTreeSet<PathBuf>,
     bench: workbench::Workbench,
+    write: Option<workbench::Write>,
 }
 impl Molt {
     fn new(ctx: &Context, cwd: PathBuf) -> Self {
@@ -200,6 +210,7 @@ impl Molt {
             search: String::new(),
             collapsed: BTreeSet::new(),
             bench: Default::default(),
+            write: None,
         };
         let mut saved = Snapshot::default();
         if !cfg!(test) {
@@ -264,6 +275,7 @@ impl Molt {
     fn new_chat(&mut self, cwd: PathBuf) {
         let idx = if let Some(idx) = self.chats.iter().position(|c| {
             !c.archived
+                && !c.retired
                 && c.session.cwd() == cwd
                 && c.session.history.is_empty()
                 && c.draft.is_empty()
@@ -271,7 +283,13 @@ impl Molt {
         }) {
             idx
         } else {
+            let assigned = self
+                .chats
+                .iter()
+                .find(|c| !c.retired && c.session.cwd() == cwd && c.tree.is_some())
+                .and_then(|c| c.tree.clone());
             let mut chat = Chat::new(cwd);
+            chat.tree = assigned;
             chat.session.model = self.prefs.model.clone();
             if self.prefs.plan {
                 chat.session.policy = Policy::Plan;
@@ -281,9 +299,29 @@ impl Molt {
         };
         self.select(idx);
     }
+    fn fork_chat(&mut self, idx: usize) {
+        if self.running(idx) || self.chats[idx].retired {
+            return;
+        }
+        let Some(session) = self.chats[idx].session.fork() else {
+            return;
+        };
+        let mut chat = Chat::new(session.cwd().to_owned());
+        chat.tree = self.chats[idx].tree.clone();
+        chat.session = session;
+        chat.title = format!(
+            "Fork · {}",
+            self.chats[idx].title().chars().take(80).collect::<String>()
+        );
+        self.chats.push(chat);
+        self.select(self.chats.len() - 1);
+    }
     fn projects(&self) -> Vec<PathBuf> {
         let mut projects = Vec::new();
         for c in &self.chats {
+            if c.retired {
+                continue;
+            }
             let p = c.session.cwd();
             if !projects.iter().any(|o: &PathBuf| o == p) {
                 projects.push(p.to_owned());
@@ -350,15 +388,50 @@ impl Molt {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let ctx = ctx.clone();
+        let chat = &self.chats[idx];
+        let protected = shell && chat.checkpoint;
+        let root = chat.session.cwd().to_owned();
+        let vault = self.store.as_ref().map(|s| s.root.clone());
+        // Never put the user's first prompt (the implicit chat title) in the file journal.
+        let label = format!(
+            "{} · call {}",
+            chat.tree
+                .as_ref()
+                .map_or_else(|| "Shell".into(), |t| t.branch()),
+            chat.session.meter.calls
+        );
         let handle = thread::spawn(move || {
-            let result = if cfg!(test) {
-                job.run_with(&flag, |_, _| {
-                    Err("Live providers disabled during desktop tests".into())
-                })
-            } else {
-                let wake = ctx.clone();
-                job.run_streaming(&flag, move |delta| stream.publish(&wake, delta))
-            };
+            let result = (|| {
+                let checkpoint = if protected {
+                    Some(
+                        workbench::Capture::begin(
+                            &root,
+                            vault
+                                .as_deref()
+                                .ok_or("Checkpoint storage unavailable. Command not run.")?,
+                            label,
+                            &flag,
+                        )
+                        .map_err(|e| format!("Command not run. Checkpoint failed: {e}"))?,
+                    )
+                } else {
+                    None
+                };
+                let result = if cfg!(test) {
+                    job.run_with(&flag, |_, _| {
+                        Err("Live providers disabled during desktop tests".into())
+                    })
+                } else {
+                    let wake = ctx.clone();
+                    job.run_streaming(&flag, move |delta| stream.publish(&wake, delta))
+                };
+                if let Some(checkpoint) = checkpoint {
+                    checkpoint.finish().map_err(|e| {
+                        format!("Command may have changed files. Checkpoint unavailable: {e}")
+                    })?;
+                }
+                result
+            })();
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -396,6 +469,9 @@ impl Molt {
         }
         for (idx, result) in ready {
             let mut worker = self.workers.remove(&idx).unwrap();
+            if worker.shell && self.session().cwd() == self.chats[idx].session.cwd() {
+                self.bench.reload_points(ctx);
+            }
             worker.mailbox.update(&mut worker.preview);
             let offset = self.chats[idx].session.history.len();
             if matches!(result, Ok(Reply::Shell { .. })) {
@@ -436,6 +512,112 @@ impl Molt {
             self.dirty();
         }
         self.bench.poll(ctx);
+        if let Some(result) = self.write.as_ref().and_then(workbench::Write::poll) {
+            let source = self.write.take().unwrap().root;
+            self.complete_write(ctx, source, result);
+        }
+    }
+    fn workspace_locked(&self) -> bool {
+        self.chats[self.active].retired
+            || self
+                .write
+                .as_ref()
+                .is_some_and(|w| w.touches(self.session().cwd()))
+    }
+    fn writer(&self) -> bool {
+        self.workers.iter().any(|(i, w)| {
+            w.shell && workbench::overlaps(self.chats[*i].session.cwd(), self.session().cwd())
+        })
+    }
+    fn occupied(&self, path: &std::path::Path) -> bool {
+        self.chats
+            .iter()
+            .enumerate()
+            .any(|(i, c)| self.running(i) && workbench::overlaps(c.session.cwd(), path))
+    }
+    fn workspace_panel(&mut self, ui: &mut Ui) {
+        use workbench::Action;
+        let root = self.session().cwd().to_owned();
+        let vault = self.store.as_ref().map(|s| s.root.clone());
+        let blocked = self.write.is_some()
+            || self.data_busy
+            || self.chats[self.active].retired
+            || self.occupied(&root);
+        if let Some(text) =
+            self.bench
+                .panel(ui, &mut self.chats[self.active], vault.as_deref(), blocked)
+        {
+            self.chats[self.active].draft.push_str(&text);
+            self.focus = true;
+            self.dirty();
+        }
+        if let Some(action) = self.bench.submitted.take() {
+            let unsafe_target = match &action {
+                Action::Remove(tree, _) => {
+                    self.occupied(&tree.parent)
+                        || self.chats[self.active].tree.as_ref() != Some(tree)
+                }
+                Action::Create(tree, _) => !tree.path().is_ok_and(|p| !self.occupied(&p)),
+                _ => false,
+            };
+            if blocked || unsafe_target {
+                self.warning =
+                    Some("Finish related tasks and reviews before changing this workspace.".into());
+                return;
+            }
+            self.write = Some(workbench::Write::start(ui.ctx(), root, vault, action));
+        }
+    }
+    fn complete_write(
+        &mut self,
+        ctx: &Context,
+        root: PathBuf,
+        result: Result<workbench::Effect, String>,
+    ) {
+        use workbench::Effect;
+        let here = self.session().cwd() == root;
+        match result {
+            Err(e) => self.warning = Some(e),
+            Ok(Effect::Refresh(view)) => {
+                if here && self.bench.open {
+                    self.bench.show_view(ctx, &root, view);
+                }
+            }
+            Ok(Effect::Created(path, tree)) => {
+                let mut chat = Chat::new(path);
+                chat.title = tree.branch();
+                chat.tree = Some(tree);
+                chat.session.model = self.prefs.model.clone();
+                if self.prefs.plan {
+                    chat.session.policy = Policy::Plan;
+                }
+                self.chats.push(chat);
+                if here && self.dialog.is_none() {
+                    self.select(self.chats.len() - 1);
+                } else {
+                    self.warning = Some("Worktree created. Open the new task in Activity.".into());
+                }
+                self.dirty();
+            }
+            Ok(Effect::Removed(tree)) => {
+                for chat in &mut self.chats {
+                    if chat.session.cwd().starts_with(&root) {
+                        chat.tree = None;
+                        chat.retired = true;
+                        chat.archived = true;
+                        chat.checkpoint = false;
+                    }
+                }
+                if self.session().cwd().starts_with(&root) {
+                    self.new_chat(tree.parent.clone());
+                }
+                self.warning = Some(format!(
+                    "Worktree removed. Kept branch {} and chat history.",
+                    tree.branch()
+                ));
+                self.dirty();
+            }
+        }
     }
     fn stop(&mut self) {
         if let Some(worker) = self.workers.get(&self.active) {
@@ -491,6 +673,12 @@ impl Drop for Molt {
             w.stop.store(true, Ordering::Relaxed);
         }
         self.overlay.shutdown();
+        if let Some(write) = self.write.take() {
+            let root = write.root.clone();
+            if let Some(result) = write.finish() {
+                self.complete_write(&Context::default(), root, result);
+            }
+        }
         for (idx, w) in std::mem::take(&mut self.workers) {
             let _ = w.handle.join();
             self.chats[idx].session.end("Stopped on exit.".into());

@@ -83,7 +83,7 @@ impl Molt {
             Dialog::Policy => (360., 310.),
             Dialog::Rename => (325., 130.),
             Dialog::Actions => (272., 278.),
-            Dialog::Session => (215., 218.),
+            Dialog::Session => (215., 253.),
         };
         let width = w.min(screen.width() - 36.);
         let height = h.min(screen.height() - 36.);
@@ -452,6 +452,17 @@ impl Molt {
             self.open(Dialog::Rename);
             self.overlay.session = Some(idx);
             self.search = shorten(self.chats[idx].title(), 90);
+            return;
+        }
+        if ui
+            .add_enabled_ui(
+                !busy && !self.chats[idx].retired && !self.chats[idx].session.history.is_empty(),
+                |ui| action(ui, Icon::Branch, "Fork conversation").clicked(),
+            )
+            .inner
+        {
+            self.fork_chat(idx);
+            ui.close();
             return;
         }
         let chat = &mut self.chats[idx];

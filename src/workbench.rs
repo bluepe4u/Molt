@@ -1,4 +1,11 @@
 //! Person-only file and Git workbench. Nothing here feeds the model automatically.
+mod actions;
+mod checkpoints;
+pub(crate) use actions::{Action, Effect, Write, overlaps};
+pub(crate) use checkpoints::Capture;
+mod changes;
+mod panels;
+mod projects;
 use crate::{
     art::Icon,
     files,
@@ -7,6 +14,7 @@ use crate::{
     ui::panels::{segments, tool},
 };
 use eframe::egui::*;
+pub(crate) use projects::Tree;
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -22,17 +30,20 @@ pub enum View {
     #[default]
     Changes,
     Diff(bool),
+    Checkpoints(PathBuf),
+    Worktrees,
     History,
     Branches,
     Web,
     Terminal,
     Git,
 }
-#[derive(Debug)]
 enum Data {
     Files(Vec<(String, bool)>),
     Status(String, Vec<(String, String)>),
     Text(String),
+    Points(Vec<checkpoints::Point>, Option<checkpoints::Pending>),
+    Trees(String, String),
 }
 #[derive(Default)]
 pub struct Workbench {
@@ -42,14 +53,36 @@ pub struct Workbench {
     view: View,
     data: Option<Result<Data, String>>,
     rx: Option<mpsc::Receiver<Result<Data, String>>>,
-    pub confirm: Option<Vec<String>>,
+    pub confirm: Option<Action>,
+    pub submitted: Option<Action>,
+    task: String,
     message: String,
     new_branch: String,
     filter: String,
     root: PathBuf,
 }
 fn git(root: &Path, args: &[String]) -> Result<String, String> {
+    invoke(root, args, None)
+}
+fn invoke(root: &Path, args: &[String], input: Option<Vec<u8>>) -> Result<String, String> {
+    if root.canonicalize().as_deref().ok() != Some(root) {
+        return Err("Project moved. Reopen the repository root.".into());
+    }
     let mut cmd = Command::new(executable("git")?);
+    for var in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_PREFIX",
+        "GIT_NAMESPACE",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+    ] {
+        cmd.env_remove(var);
+    }
     cmd.current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -64,7 +97,7 @@ fn git(root: &Path, args: &[String]) -> Result<String, String> {
         .args(args);
     let output = capture(
         cmd,
-        None,
+        input,
         262144,
         Duration::from_secs(25),
         &AtomicBool::new(false),
@@ -73,14 +106,36 @@ fn git(root: &Path, args: &[String]) -> Result<String, String> {
     if !output.status.success() {
         return Err(format!("Git: {}{}", output.stderr, output.stdout));
     }
+    if output.stdout.contains('\u{fffd}') || output.stdout.ends_with("\n[output truncated]") {
+        return Err(
+            "Git result exceeds 256 KiB or contains invalid text. Narrow the change set.".into(),
+        );
+    }
     Ok(output.stdout)
+}
+fn run(root: &Path, args: &[&str]) -> Result<String, String> {
+    git(
+        root,
+        &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+    )
+}
+fn repository(root: &Path) -> Result<(), String> {
+    if run(root, &["rev-parse", "--is-inside-work-tree"])?.trim() != "true"
+        || !run(root, &["rev-parse", "--show-prefix"])?
+            .trim()
+            .is_empty()
+    {
+        return Err("Open the Git repository root.".into());
+    }
+    Ok(())
 }
 fn query(root: &Path, view: &View) -> Result<Data, String> {
     let run = |a: &[&str]| git(root, &a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-    if !matches!(view, View::Files(_) | View::Preview(_))
-        && !run(&["rev-parse", "--show-prefix"])?.trim().is_empty()
-    {
-        return Err("Open the Git repository root to use the Git workbench.".into());
+    if !matches!(
+        view,
+        View::Files(_) | View::Preview(_) | View::Checkpoints(_)
+    ) {
+        repository(root)?;
     }
     Ok(match view {
         View::Web | View::Terminal => unreachable!(),
@@ -114,14 +169,15 @@ fn query(root: &Path, view: &View) -> Result<Data, String> {
             }
             Data::Status(branch, changes)
         }
-        View::Diff(staged) => {
-            let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", "--no-color"];
-            if *staged {
-                args.push("--cached")
-            };
-            args.push("--");
-            Data::Text(run(&args)?)
-        }
+        View::Diff(staged) => Data::Text(changes::diff(root, *staged)?),
+        View::Checkpoints(store) => Data::Points(
+            checkpoints::load(root, store)?,
+            checkpoints::pending(root, store)?,
+        ),
+        View::Worktrees => Data::Trees(
+            projects::commit(root)?,
+            run(&["worktree", "list", "--porcelain"])?,
+        ),
         View::History => Data::Text(run(&[
             "log",
             "-30",
@@ -173,9 +229,9 @@ impl Workbench {
         self.open = true;
         self.root = root.to_owned();
         self.view = view;
-        self.load(ctx, None);
+        self.load(ctx);
     }
-    fn load(&mut self, ctx: &Context, action: Option<Vec<String>>) {
+    fn load(&mut self, ctx: &Context) {
         self.data = None;
         self.confirm = None;
         self.rx = None;
@@ -189,9 +245,7 @@ impl Workbench {
         let view = self.view.clone();
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let data = action
-                .map_or(Ok(()), |args| git(&root, &args).map(|_| ()))
-                .and_then(|_| query(&root, &view));
+            let data = query(&root, &view);
             let _ = tx.send(data);
             ctx.request_repaint();
         });
@@ -213,15 +267,26 @@ impl Workbench {
         self.rx = None;
         self.data = Some(data);
     }
-    pub fn panel(&mut self, ui: &mut Ui) -> Option<String> {
+    pub fn reload_points(&mut self, ctx: &Context) {
+        if self.open && matches!(self.view, View::Checkpoints(_)) {
+            self.load(ctx);
+        }
+    }
+    pub fn panel(
+        &mut self,
+        ui: &mut Ui,
+        chat: &mut crate::Chat,
+        store: Option<&Path>,
+        blocked: bool,
+    ) -> Option<String> {
         let mut next = None;
         let mut attach = None;
         ui.spacing_mut().item_spacing = vec2(5., 7.);
         ui.horizontal(|ui| {
             let current = match self.view {
-                View::Changes | View::Diff(_) => 0,
+                View::Changes | View::Diff(_) | View::Checkpoints(_) => 0,
                 View::Files(_) | View::Preview(_) => 1,
-                View::History | View::Branches | View::Git => 2,
+                View::History | View::Branches | View::Git | View::Worktrees => 2,
                 View::Web => 3,
                 View::Terminal => 4,
             };
@@ -255,17 +320,23 @@ impl Workbench {
         });
         ui.separator();
         match &self.view {
-            View::Changes | View::Diff(_) => {
-                let views = [View::Changes, View::Diff(false), View::Diff(true)];
-                if let Some(i) = segments(
+            View::Changes | View::Diff(_) | View::Checkpoints(_) => {
+                let views = [
+                    View::Changes,
+                    View::Diff(false),
+                    View::Diff(true),
+                    View::Checkpoints(store.unwrap_or(Path::new("")).to_owned()),
+                ];
+                if let Some(i) = crate::ui::panels::segment_bar(
                     ui,
-                    &["Status", "Working diff", "Staged"],
+                    &["Status", "Working diff", "Staged", "Recovery"],
                     views.iter().position(|v| *v == self.view).unwrap_or(0),
+                    if store.is_some() { 4 } else { 3 },
                 ) {
                     next = Some(views[i].clone());
                 }
             }
-            View::History | View::Branches | View::Git => {
+            View::History | View::Branches | View::Git | View::Worktrees => {
                 if !self.branch.is_empty() {
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(18.), Sense::hover());
@@ -285,15 +356,18 @@ impl Workbench {
                 let active = match self.view {
                     View::History => 1,
                     View::Branches => 2,
+                    View::Worktrees => 3,
                     _ => 0,
                 };
                 if let Some(i) = crate::ui::panels::segment_bar(
                     ui,
-                    &["Changes", "History", "Branches", "Remotes", "Worktrees"],
+                    &["Changes", "History", "Branches", "Worktrees", "Remotes"],
                     active,
-                    3,
+                    4,
                 ) {
-                    next = Some([View::Git, View::History, View::Branches][i].clone());
+                    next = Some(
+                        [View::Git, View::History, View::Branches, View::Worktrees][i].clone(),
+                    );
                 }
             }
             View::Web | View::Terminal => {
@@ -352,33 +426,57 @@ impl Workbench {
                     .desired_width(f32::INFINITY),
             );
         }
-        if let Some(args) = &self.confirm {
-            ui.label("Confirm Git action");
+        if blocked {
+            ui.weak("Writes paused · finish active jobs and reviews first.");
+        }
+        if let Some(action) = &self.confirm {
+            ui.label("Confirm workspace action");
             ui.small("Uses your Git configuration and hooks. Check the folder and each argument.");
             let mut cancel = false;
             let mut apply = false;
             ui.horizontal(|ui| {
                 cancel = ui.button("Cancel").clicked();
-                apply = ui.button("Apply once").clicked();
+                apply = ui
+                    .add_enabled(!blocked, Button::new("Apply once"))
+                    .clicked();
             });
             ScrollArea::vertical().show(ui, |ui| {
-                ui.monospace(format!(
-                    "{}\ngit {}",
-                    self.root.display(),
-                    serde_json::to_string_pretty(args).unwrap()
-                ));
+                ui.add(
+                    Label::new(
+                        RichText::new(format!("{}\n\n{}", self.root.display(), action.describe()))
+                            .monospace(),
+                    )
+                    .selectable(true)
+                    .wrap(),
+                );
             });
             if cancel {
                 self.confirm = None;
-            } else if apply {
-                let action = self.confirm.take();
-                self.view = View::Changes;
-                self.load(ui.ctx(), action);
+            } else if apply && !blocked {
+                self.submitted = self.confirm.take();
             }
             return None;
         }
+        if matches!(self.view, View::Checkpoints(_)) {
+            ui.checkbox(
+                &mut chat.checkpoint,
+                "Checkpoint before each approved shell",
+            );
+            ui.weak("This chat until restart. Shared local plaintext. Tracked text only · 128 KiB/file · 4 MiB total. Hidden, sensitive-name and build files skipped. Not a full backup.");
+            ui.separator();
+        }
         if let Some(Ok(Data::Status(branch, changes))) = &self.data {
             let count = changes.len();
+            let conflicts = changes
+                .iter()
+                .filter(|(xy, _)| changes::conflict(xy))
+                .count();
+            if conflicts > 0 {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!("{conflicts} unresolved · resolve conflicts before committing"),
+                );
+            }
             let status = format!("{count} change{}", if count == 1 { "" } else { "s" });
             let title = if self.view == View::Git {
                 status
@@ -398,14 +496,19 @@ impl Workbench {
                 );
                 if ui
                     .add_enabled(
-                        !self.message.trim().is_empty()
+                        conflicts == 0
+                            && !self.message.trim().is_empty()
                             && changes.iter().any(|(s, _)| !s.starts_with([' ', '?'])),
                         Button::new("Commit"),
                     )
                     .on_hover_text("Commit staged files")
                     .clicked()
                 {
-                    self.confirm = Some(vec!["commit".into(), "-m".into(), self.message.clone()]);
+                    self.confirm = Some(Action::Git(vec![
+                        "commit".into(),
+                        "-m".into(),
+                        self.message.clone(),
+                    ]));
                 }
             });
             ui.separator();
@@ -425,8 +528,11 @@ impl Workbench {
                     )
                     .clicked()
                 {
-                    self.confirm =
-                        Some(vec!["switch".into(), "-c".into(), self.new_branch.clone()]);
+                    self.confirm = Some(Action::Git(vec![
+                        "switch".into(),
+                        "-c".into(),
+                        self.new_branch.clone(),
+                    ]));
                 }
             });
         }
@@ -442,6 +548,25 @@ impl Workbench {
                         }
                         Some(Err(e)) => {
                             ui.label(e);
+                        }
+                        Some(Ok(Data::Points(points, pending))) => {
+                            panels::recovery(
+                                ui,
+                                points,
+                                pending.as_ref(),
+                                &mut self.confirm,
+                                blocked,
+                            );
+                        }
+                        Some(Ok(Data::Trees(head, list))) => {
+                            panels::worktrees(
+                                ui,
+                                chat,
+                                head,
+                                list,
+                                &mut self.task,
+                                &mut self.confirm,
+                            );
                         }
                         Some(Ok(Data::Files(files))) => {
                             if files.is_empty() {
@@ -515,7 +640,14 @@ impl Workbench {
                             }
                             for (code, path) in changes {
                                 ui.horizontal(|ui| {
-                                    ui.monospace(code);
+                                    if changes::conflict(code) {
+                                        ui.colored_label(ui.visuals().warn_fg_color, code)
+                                            .on_hover_text(
+                                                "Unresolved conflict · resolve before staging",
+                                            );
+                                    } else {
+                                        ui.monospace(code);
+                                    }
                                     ui.allocate_ui_with_layout(
                                         vec2(ui.available_width() - 70., 24.),
                                         Layout::left_to_right(Align::Center),
@@ -529,8 +661,11 @@ impl Workbench {
                                             .on_hover_text("Stage file")
                                             .clicked()
                                     {
-                                        self.confirm =
-                                            Some(vec!["add".into(), "--".into(), path.clone()]);
+                                        self.confirm = Some(Action::Git(vec![
+                                            "add".into(),
+                                            "--".into(),
+                                            path.clone(),
+                                        ]));
                                     }
                                     if !code.starts_with([' ', '?'])
                                         && ui
@@ -538,8 +673,11 @@ impl Workbench {
                                             .on_hover_text("Unstage file")
                                             .clicked()
                                     {
-                                        self.confirm =
-                                            Some(vec!["reset".into(), "--".into(), path.clone()]);
+                                        self.confirm = Some(Action::Git(vec![
+                                            "reset".into(),
+                                            "--".into(),
+                                            path.clone(),
+                                        ]));
                                     }
                                 });
                             }
@@ -564,13 +702,30 @@ impl Workbench {
                                         )
                                         .clicked()
                                     {
-                                        self.confirm =
-                                            Some(vec!["switch".into(), "--".into(), branch.into()])
+                                        self.confirm = Some(Action::Git(vec![
+                                            "switch".into(),
+                                            "--".into(),
+                                            branch.into(),
+                                        ]))
                                     }
                                 }
                             } else if matches!(self.view, View::Diff(_)) {
                                 ui.spacing_mut().item_spacing.y = 0.;
-                                for line in text.lines() {
+                                let hunks = changes::hunks(text);
+                                let staged = self.view == View::Diff(true);
+                                for (at, line) in text.lines().enumerate() {
+                                    if hunks.binary_search(&at).is_ok()
+                                        && ui
+                                            .small_button(if staged {
+                                                "Unstage hunk…"
+                                            } else {
+                                                "Stage hunk…"
+                                            })
+                                            .clicked()
+                                    {
+                                        self.confirm = changes::Hunk::select(text, at, staged)
+                                            .map(Action::Hunk);
+                                    }
                                     let dark = ui.visuals().dark_mode;
                                     let color = if line.starts_with('+') {
                                         if dark {
@@ -622,7 +777,7 @@ impl Workbench {
         }
         if let Some(view) = next {
             self.view = view;
-            self.load(ui.ctx(), None);
+            self.load(ui.ctx());
         }
         attach
     }
@@ -677,3 +832,6 @@ mod tests {
         assert!(diff.is_empty());
     }
 }
+
+#[cfg(test)]
+mod acceptance;
