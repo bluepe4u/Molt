@@ -43,13 +43,86 @@ fn backup(root: &Path, bytes: &[u8]) -> io::Result<()> {
     }
 }
 
+const MANUAL: &str = "sessions.manual.json";
+
+pub enum Task {
+    Save(Snapshot),
+    Backup(Snapshot),
+    Export(Box<Chat>),
+    Recover,
+    Forget,
+}
+pub enum Update {
+    SaveFailed(String),
+    Finished(Result<(String, Vec<Chat>), String>),
+}
+
+fn manage(root: &Path, task: Task) -> Result<(String, Vec<Chat>), String> {
+    let path = root.join(MANUAL);
+    let message = match task {
+        Task::Save(_) => unreachable!(),
+        Task::Backup(snapshot) => {
+            write_named(root, MANUAL, &snapshot).map_err(|e| e.to_string())?;
+            "Manual backup saved.".into()
+        }
+        Task::Export(chat) => {
+            let mut file = tempfile::Builder::new()
+                .prefix("conversation-")
+                .suffix(".json")
+                .tempfile_in(root)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_writer_pretty(&mut file, &chat).map_err(|e| e.to_string())?;
+            file.as_file().sync_all().map_err(|e| e.to_string())?;
+            let (_, path) = file.keep().map_err(|e| e.error.to_string())?;
+            format!("Exported to {}", path.display())
+        }
+        Task::Recover => {
+            let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if !meta.is_file() {
+                return Err("Manual backup must be a regular file.".into());
+            }
+            let backup: Versioned<Snapshot> =
+                serde_json::from_reader(File::open(&path).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            if backup.schema != SCHEMA || backup.data.active >= backup.data.chats.len() {
+                return Err("Unsupported backup.".into());
+            }
+            let mut chats = backup.data.chats;
+            for chat in &mut chats {
+                chat.session.restored()?;
+                chat.session.usage.clear();
+                chat.session.limits.clear();
+                chat.archived = true;
+                chat.trashed = true;
+                chat.pinned = false;
+                chat.title = format!("Recovered · {}", chat.title());
+            }
+            return Ok((
+                format!(
+                    "{} copies added to Trash. Open a copy to restore it.",
+                    chats.len()
+                ),
+                chats,
+            ));
+        }
+        Task::Forget => {
+            fs::remove_file(path).map_err(|e| e.to_string())?;
+            "Manual backup removed.".into()
+        }
+    };
+    Ok((message, Vec::new()))
+}
+
 pub struct Store {
-    tx: mpsc::SyncSender<Snapshot>,
-    errors: mpsc::Receiver<String>,
+    tx: mpsc::SyncSender<Task>,
+    updates: mpsc::Receiver<Update>,
     handle: thread::JoinHandle<()>,
 }
 
 fn write(root: &Path, saved: &Snapshot) -> io::Result<()> {
+    write_named(root, "sessions.json", saved)
+}
+fn write_named(root: &Path, name: &str, saved: &Snapshot) -> io::Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(root)?;
     serde_json::to_writer(
         &mut tmp,
@@ -59,7 +132,7 @@ fn write(root: &Path, saved: &Snapshot) -> io::Result<()> {
         },
     )?;
     tmp.as_file().sync_all()?;
-    tmp.persist(root.join("sessions.json"))?;
+    tmp.persist(root.join(name))?;
     Ok(())
 }
 fn load(root: &Path) -> Result<Snapshot, String> {
@@ -137,27 +210,42 @@ impl Store {
             .map_err(|_| "Another window owns Molt storage. This window is temporary.")?;
         let saved = load(root)?;
         let (tx, rx) = mpsc::sync_channel(1);
-        let (report, errors) = mpsc::channel();
+        let (report, updates) = mpsc::channel();
         let root = root.to_path_buf();
         let handle = thread::spawn(move || {
             let _lock = lock;
-            for snapshot in rx {
-                if let Err(e) = write(&root, &snapshot) {
-                    let _ = report.send(format!("Session save failed: {e}"));
-                    ctx.request_repaint();
-                }
+            for task in rx {
+                let update = match task {
+                    Task::Save(snapshot) => match write(&root, &snapshot) {
+                        Ok(()) => continue,
+                        Err(e) => Update::SaveFailed(format!("Session save failed: {e}")),
+                    },
+                    action => Update::Finished(manage(&root, action)),
+                };
+                let _ = report.send(update);
+                ctx.request_repaint();
             }
         });
-        Ok((Self { tx, errors, handle }, saved))
+        Ok((
+            Self {
+                tx,
+                updates,
+                handle,
+            },
+            saved,
+        ))
     }
     pub fn save(&self, snapshot: Snapshot) -> bool {
-        self.tx.try_send(snapshot).is_ok()
+        self.queue(Task::Save(snapshot))
     }
-    pub fn error(&self) -> Option<String> {
-        self.errors.try_recv().ok()
+    pub fn queue(&self, task: Task) -> bool {
+        self.tx.try_send(task).is_ok()
+    }
+    pub fn update(&self) -> Option<Update> {
+        self.updates.try_recv().ok()
     }
     pub fn finish(self, snapshot: Snapshot) {
-        let _ = self.tx.send(snapshot);
+        let _ = self.tx.send(Task::Save(snapshot));
         drop(self.tx);
         let _ = self.handle.join();
     }
@@ -265,6 +353,42 @@ mod tests {
         assert_eq!(restored.chats[0].session.model, m);
         assert!(!restored.prefs.enabled(&m));
         assert_eq!(restored.chats[0].session.history[0].text, "task");
+    }
+    #[test]
+    fn exports_and_backup_recovery_cannot_restore_authority_or_replace_the_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut chat = Chat::new(dir.to_owned());
+        chat.draft = "unsent fixture".into();
+        chat.session.policy = Policy::Inspect;
+        chat.session.submit("task".into(), None);
+        let proposal = serde_json::json!({"molt":"shell","command":"echo fixture","timeout_s":2});
+        let frame = serde_json::json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":proposal.to_string()});
+        chat.session
+            .receive(Completion::parse(&frame.to_string()).map(Reply::Model));
+        assert!(chat.session.review().is_some());
+        let saved = Snapshot {
+            chats: vec![chat.clone()],
+            ..Default::default()
+        };
+        write(dir, &saved).unwrap();
+        let original = fs::read(dir.join("sessions.json")).unwrap();
+        manage(dir, Task::Backup(saved.clone())).unwrap();
+        manage(dir, Task::Backup(saved)).unwrap();
+        let (_, copies) = manage(dir, Task::Recover).unwrap();
+        let copy = &copies[0];
+        assert!(copy.trashed && copy.archived && copy.session.review().is_none());
+        assert_eq!(copy.session.policy, Policy::Ask);
+        assert!(copy.session.usage.is_empty());
+        assert_eq!(copy.draft, "unsent fixture");
+        let (note, _) = manage(dir, Task::Export(Box::new(chat))).unwrap();
+        let text = fs::read_to_string(note.strip_prefix("Exported to ").unwrap()).unwrap();
+        assert!(text.contains("unsent fixture") && !text.contains("echo fixture"));
+        fs::write(dir.join(MANUAL), b"{").unwrap();
+        assert!(manage(dir, Task::Recover).is_err());
+        manage(dir, Task::Forget).unwrap();
+        assert!(!dir.join(MANUAL).exists());
+        assert_eq!(fs::read(dir.join("sessions.json")).unwrap(), original);
     }
     #[test]
     fn restore_drafts_not_authority() {

@@ -1,6 +1,6 @@
 # Molt roadmap
 
-**Current: 0.4.0 in development · Native inference contracts now, streaming next.**
+**Current: 0.5.0 in development · Live conversations and context inspection.**
 
 Molt should let someone open a repository, understand a proposed change, authorize it once, inspect the result and recover if it goes wrong. It should cost little to leave the window open. The desktop and terminal host share a Rust runtime. The goal is to reproduce Freehand’s core control loop independently of any provider harness.
 
@@ -13,8 +13,9 @@ Molt should let someone open a repository, understand a proposed change, authori
 | 0.1.0 · One shell | Historical prototype, not tagged | Native desktop, Claude Code, model-managed context, command review and cancellation. |
 | 0.2.0 · Workbench | Internal milestone, not released | Concurrent chats across Claude Code, Codex and Ollama; local history, model and usage controls, Ask/Plan/Auto inspect, files and Git, dark UI and animated Pip. |
 | 0.3.0 · Independent harness | Internal milestone, not released | GUI-free library, one-shell review, editable context and native Ollama tool requests. |
-| 0.4.0 · Provider contracts | Current source, not released | Native Anthropic, OpenAI and Gemini protocols via direct HTTPS with OS credential storage or explicitly configured local gateways. |
-| 0.5–0.9 · Daily use | Proposed sequence | Streaming, local data ownership, recovery, parallel projects, distribution and compatibility. |
+| 0.4.0 · Provider contracts | Internal milestone, not released | Native Anthropic, OpenAI and Gemini protocols via direct HTTPS with OS credential storage or explicitly configured local gateways. |
+| 0.5.0 · Live conversations | Current source, not released | Bounded desktop streaming, reviewed command output, input inspection, local exports and backup recovery. |
+| 0.6–0.9 · Daily use | Proposed sequence | Checkpoints, parallel projects, distribution and compatibility. |
 | 1.0.0 · Stable desktop | Conditional on evidence | A supported workflow across Windows, Linux and macOS, with documented upgrade guarantees. |
 
 These are outcomes, not dates. A milestone is a scope boundary, not a promise to ship. A version in Cargo identifies the build; only a published release is available as a release. If 0.2 remains an internal milestone, do not manufacture a historical release when 0.3 starts.
@@ -48,7 +49,7 @@ The 0.3 macOS arm64 client measured **5.59 MiB** and passed 59 offline tests. Th
 
 All five rows remain release checks. P0 failures interrupt feature development. No historical tag is implied by moving to the next development milestone.
 
-## Now — 0.4.0 · Direct inference and provider contracts
+## 0.4.0 · Direct inference and provider contracts
 
 Add native message, usage and tool-result mapping for hosted APIs only where supported access and credential handling have been agreed. Keep subscription bridges and provider-assisted workflows separate. No credential extraction, billing fallback or new provider families. **Exit test:** swap the adapter without changing the runner, review logic or editable context; verify native call IDs, malformed frames, request counts and cancellation against offline fixtures.
 
@@ -58,7 +59,7 @@ Add native message, usage and tool-result mapping for hosted APIs only where sup
 
 CLI usage has a separate [API-equivalent comparison](docs/direct-api.md#api-equivalent-for-cli-usage). Manual checks cover Claude sign-in and tier and Codex account, quota windows and reported credits. Claude quota events remain anonymous observations. Verify both CLIs with authorized accounts, including account changes and missing data; this is separate from the native inference exit test.
 
-## Next — 0.5.0 · Live conversations and context inspection
+## Now — 0.5.0 · Live conversations and context inspection
 
 **User outcome:** see an answer as it arrives, stop it immediately, and copy code without confusing a preview with a command.
 
@@ -70,6 +71,8 @@ CLI usage has a separate [API-equivalent comparison](docs/direct-api.md#api-equi
 **Exit test:** interleave two fixture streams, switch chats during delivery and cancel one halfway through a shell-shaped JSON object. The other finishes exactly once. No partial text can trigger a review, native inspection or shell job. A complete validated proposal still needs its own decision. Replay a long transcript at minimum size and record first-visible-text latency and peak memory against 0.2.
 
 Include a read-only preview of the next model input and attachments. Add recovery, export, permanent deletion and backup retention controls before introducing checkpoints. Test an interrupted 0.2 migration and ensure old readers cannot rewrite new data.
+
+**Implementation status:** the desktop has text deltas for ordinary Claude Code and Ollama, completed items for Codex, and complete replies for Ultracode and hosted API routes. No partial output is actionable. Offline checks include the cancellation race, scrollback and restoration, backup replacement and an [810 × 580 replay against 0.2](docs/performance.md#offline-live-conversation-replay). Live-provider and three-platform qualification remain distinct. The replay is not an OS-level CPU/RAM acceptance result.
 
 ## Later — proposed feature milestones
 

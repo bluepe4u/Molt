@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use molt::{agent, files, now, process, provider};
 mod art;
+mod live;
 mod store;
 mod ui;
 mod workbench;
@@ -120,6 +121,8 @@ impl Preferences {
     }
 }
 struct Worker {
+    mailbox: live::Mailbox,
+    preview: live::Preview,
     handle: thread::JoinHandle<()>,
     stop: Arc<AtomicBool>,
     inbox: mpsc::Receiver<Result<Reply, String>>,
@@ -144,12 +147,19 @@ struct Molt {
     chats: Vec<Chat>,
     active: usize,
     workers: BTreeMap<usize, Worker>,
+    interrupted: BTreeMap<usize, live::Preview>,
+    // UI-only delivery metadata. Never enters history, context or exports.
+    shell_times: BTreeMap<(usize, usize), Duration>,
+    summaries: BTreeMap<usize, (usize, String)>,
+    acknowledged: Option<(usize, Instant)>,
     splash: Option<Instant>,
     wave: Option<Instant>,
     sidebar: bool,
     focus: bool,
     prefs: Preferences,
     store: Option<Store>,
+    data_busy: bool,
+    data_note: Option<String>,
     save_due: Option<Instant>,
     warning: Option<String>,
     dialog: Option<Dialog>,
@@ -168,12 +178,18 @@ impl Molt {
             chats: vec![],
             active: 0,
             workers: BTreeMap::new(),
+            interrupted: BTreeMap::new(),
+            shell_times: BTreeMap::new(),
+            summaries: BTreeMap::new(),
+            acknowledged: None,
             splash: Some(Instant::now()),
             wave: None,
             sidebar: true,
             focus: true,
             prefs: Preferences::default(),
             store: None,
+            data_busy: false,
+            data_note: None,
             save_due: None,
             warning: None,
             dialog: None,
@@ -207,7 +223,7 @@ impl Molt {
             if let Some(idx) = app
                 .chats
                 .iter()
-                .rposition(|c| !c.archived && c.session.cwd() == cwd)
+                .rposition(|c| !c.archived && !c.trashed && c.session.cwd() == cwd)
             {
                 app.active = idx
             } else {
@@ -291,8 +307,23 @@ impl Molt {
         let Some(store) = self.store.as_ref() else {
             return;
         };
-        if let Some(e) = store.error() {
-            self.warning = Some(e);
+        while let Some(update) = store.update() {
+            match update {
+                store::Update::SaveFailed(e) => self.warning = Some(e),
+                store::Update::Finished(result) => {
+                    self.data_busy = false;
+                    self.data_note = Some(match result {
+                        Ok((note, chats)) => {
+                            if !chats.is_empty() {
+                                self.chats.extend(chats);
+                                self.save_due = Some(Instant::now());
+                            }
+                            note
+                        }
+                        Err(e) => format!("Data action failed: {e}"),
+                    });
+                }
+            }
         }
         if let Some(due) = self.save_due {
             if due <= Instant::now() && store.save(self.snapshot()) {
@@ -311,7 +342,11 @@ impl Molt {
         self.dirty();
         ctx.request_repaint();
         let shell = job.running_shell();
-        let (tx, inbox) = mpsc::channel();
+        self.interrupted.remove(&idx);
+        self.acknowledged = None;
+        let mailbox = live::Mailbox::default();
+        let stream = mailbox.clone();
+        let (tx, inbox) = mpsc::sync_channel(1);
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let ctx = ctx.clone();
@@ -321,7 +356,8 @@ impl Molt {
                     Err("Live providers disabled during desktop tests".into())
                 })
             } else {
-                job.run(&flag)
+                let wake = ctx.clone();
+                job.run_streaming(&flag, move |delta| stream.publish(&wake, delta))
             };
             let _ = tx.send(result);
             ctx.request_repaint();
@@ -329,6 +365,8 @@ impl Molt {
         self.workers.insert(
             idx,
             Worker {
+                mailbox,
+                preview: Default::default(),
                 handle,
                 stop,
                 inbox,
@@ -339,7 +377,8 @@ impl Molt {
     }
     fn poll(&mut self, ctx: &Context) {
         let mut ready = Vec::new();
-        for (&idx, worker) in &self.workers {
+        for (&idx, worker) in &mut self.workers {
+            worker.mailbox.update(&mut worker.preview);
             let chat = &mut self.chats[idx];
             chat.session.meter.elapsed_s = (chat.elapsed + worker.start.elapsed()).as_secs();
             let result = match worker.inbox.try_recv() {
@@ -356,12 +395,41 @@ impl Molt {
             ready.push((idx, result));
         }
         for (idx, result) in ready {
-            self.workers.remove(&idx);
+            let mut worker = self.workers.remove(&idx).unwrap();
+            worker.mailbox.update(&mut worker.preview);
+            let offset = self.chats[idx].session.history.len();
+            if matches!(result, Ok(Reply::Shell { .. })) {
+                self.shell_times
+                    .insert((idx, offset), worker.start.elapsed());
+            }
+            if result.is_err() && !worker.preview.empty() {
+                self.interrupted
+                    .insert(idx, std::mem::take(&mut worker.preview));
+            }
             if let Some(job) = self.chats[idx].session.receive(result) {
                 self.launch(ctx, idx, job)
             } else {
                 self.chats[idx].unread = idx != self.active;
+                if !worker.preview.summary.is_empty()
+                    && self.chats[idx]
+                        .session
+                        .history
+                        .get(offset)
+                        .is_some_and(|e| e.role == agent::Role::Assistant)
+                {
+                    self.summaries.insert(idx, (offset, worker.preview.summary));
+                }
                 if idx == self.active {
+                    let session = self.session();
+                    if !self.reduced()
+                        && (session.review().is_some()
+                            || session
+                                .history
+                                .last()
+                                .is_some_and(|entry| entry.role == agent::Role::Assistant))
+                    {
+                        self.acknowledged = Some((idx, Instant::now()));
+                    }
                     self.focus = true;
                 }
             }
@@ -473,6 +541,101 @@ mod tests {
     use super::*;
     use agent::Completion;
     #[test]
+    fn interleaved_streams_stop_beats_queued_proposal_and_usage_is_terminal() {
+        use agent::Delta;
+        let ctx = Context::default();
+        let mut app = Molt::new(&ctx, std::env::temp_dir());
+        app.new_chat(std::env::temp_dir().join("another"));
+        let mut senders = vec![];
+        for idx in 0..2 {
+            let session = &mut app.chats[idx].session;
+            session.policy = Policy::Inspect;
+            session.submit("offline task".into(), None);
+            let (tx, inbox) = mpsc::sync_channel(1);
+            senders.push(tx);
+            app.workers.insert(
+                idx,
+                Worker {
+                    mailbox: Default::default(),
+                    preview: Default::default(),
+                    handle: thread::spawn(|| {}),
+                    stop: Arc::new(AtomicBool::new(false)),
+                    inbox,
+                    shell: false,
+                    start: Instant::now(),
+                },
+            );
+        }
+        let a = app.workers[&0].mailbox.clone();
+        let b = app.workers[&1].mailbox.clone();
+        a.publish(&ctx, Delta::Text(r#"{"molt":"shell","command":"#));
+        b.publish(&ctx, Delta::Text("hello "));
+        app.poll(&ctx);
+        app.select(0);
+        a.publish(&ctx, Delta::Text("ls"));
+        b.publish(&ctx, Delta::Text("world"));
+        app.poll(&ctx);
+        assert!(app.workers[&0].preview.text.ends_with("ls"));
+        assert_eq!(app.workers[&1].preview.text, "hello world");
+        assert!(
+            app.chats
+                .iter()
+                .all(|c| c.session.review().is_none() && c.session.meter.calls == 0)
+        );
+        assert!(
+            !serde_json::to_string(&app.snapshot())
+                .unwrap()
+                .contains("hello world")
+        );
+        let terminal = |text: &str| {
+            Completion::parse(&serde_json::json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text,"usage":{"input_tokens":7,"output_tokens":3}}).to_string()).map(Reply::Model)
+        };
+        senders[0]
+            .send(terminal(r#"{"molt":"shell","command":"ls","timeout_s":1}"#))
+            .unwrap();
+        app.stop();
+        app.select(1);
+        senders[1].send(terminal("hello world")).unwrap();
+        app.poll(&ctx);
+        a.publish(&ctx, Delta::Text("late"));
+        app.poll(&ctx);
+        assert!(app.workers.is_empty());
+        assert_eq!(app.chats[0].session.meter.calls, 0);
+        assert_eq!(app.chats[0].session.history.last().unwrap().text, "Stopped");
+        assert!(app.chats[0].session.approve(1).is_none());
+        assert!(app.interrupted[&0].text.ends_with("ls"));
+        assert!(
+            !serde_json::to_string(&app.snapshot())
+                .unwrap()
+                .contains("command")
+        );
+        assert_eq!(app.session().history[1].text, "hello world");
+        assert_eq!(
+            (app.session().meter.tokens, app.session().meter.calls),
+            (10, 1)
+        );
+    }
+    #[test]
+    fn trash_cannot_reindex_a_pending_review_and_preserves_active_chat() {
+        let ctx = Context::default();
+        let mut app = Molt::new(&ctx, std::env::temp_dir());
+        app.chats[0].trashed = true;
+        app.chats[0].archived = true;
+        app.new_chat(std::env::temp_dir());
+        let s = &mut app.chats[1].session;
+        s.submit("keep me".into(), None);
+        let cmd = serde_json::json!({"molt":"shell","command":"echo pending","timeout_s":1});
+        let frame = serde_json::json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":cmd.to_string()});
+        s.receive(Completion::parse(&frame.to_string()).map(Reply::Model));
+        app.empty_trash();
+        assert_eq!(app.chats.len(), 2);
+        app.stop();
+        app.empty_trash();
+        assert_eq!((app.active, app.chats.len()), (0, 1));
+        assert_eq!(app.session().history[0].text, "keep me");
+        assert!(app.session().review().is_none());
+    }
+    #[test]
     fn concurrent_replies_stay_with_their_project() {
         let ctx = Context::default();
         let mut app = Molt::new(&ctx, std::env::temp_dir());
@@ -488,6 +651,8 @@ mod tests {
             app.workers.insert(
                 idx,
                 Worker {
+                    mailbox: Default::default(),
+                    preview: Default::default(),
                     inbox,
                     stop: Arc::new(AtomicBool::new(false)),
                     handle: thread::spawn(|| {}),

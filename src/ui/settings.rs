@@ -253,7 +253,7 @@ const PAGES: [(Page, &str, &str, &str); 11] = [
         Context,
         "",
         "Context",
-        "What happens when a long conversation outgrows the model’s context window.",
+        "Inspect what the next request will include and compare it with the full history.",
     ),
     (
         Mcp,
@@ -277,13 +277,13 @@ const PAGES: [(Page, &str, &str, &str); 11] = [
         Workspaces,
         "",
         "Workspaces",
-        "Project folders used by your conversations.",
+        "Project folders, conversation exports and local backups.",
     ),
     (
         Trash,
         "",
         "Trash",
-        "Restore conversations you moved here. Nothing is permanently deleted.",
+        "Restore conversations or permanently empty Trash.",
     ),
     (About, "Molt", "About", ""),
 ];
@@ -474,6 +474,122 @@ fn card(ui: &mut Ui, idx: usize, title: &str, sub: &str, selected: bool) -> Resp
     hit.on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(format!("{title}\n{sub}"))
 }
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum DataAction {
+    Export,
+    Backup,
+    Recover,
+    Forget,
+    Empty,
+}
+
+impl DataAction {
+    fn confirmation(self, count: usize) -> String {
+        match self {
+            Self::Export => "Export the open chat as plaintext JSON, including its draft, working context, project path and command output?".into(),
+            Self::Backup => "Replace sessions.manual.json with all current chats (including Trash), drafts and preferences?".into(),
+            Self::Recover => "Add all manual backup chats to Trash as new copies? Current chats and preferences stay intact. Duplicate usage totals are excluded.".into(),
+            Self::Forget => "Permanently remove sessions.manual.json? Current sessions and migration backups are unaffected.".into(),
+            Self::Empty => format!("Permanently remove {count} trashed conversations? Backups and exports are not erased."),
+        }
+    }
+}
+impl Molt {
+    fn local_data(&mut self, ui: &mut Ui, trash: bool) {
+        use crate::store::Task;
+        use DataAction::*;
+        section(ui, "Local data");
+        ui.weak("Plaintext in ~/.molt · One manual backup, kept until you replace or delete it. Migration backups are separate.");
+        let idle = self.workers.is_empty()
+            && self
+                .chats
+                .iter()
+                .all(|chat| chat.session.review().is_none());
+        let count = self.chats.iter().filter(|chat| chat.trashed).count();
+        let enabled = idle && self.store.is_some() && !self.data_busy;
+        if self.store.is_none() {
+            ui.weak("Unavailable in a temporary window.");
+        } else if !idle {
+            ui.weak("Finish all active turns and reviews first.");
+        } else if self.data_busy {
+            ui.weak("Working…");
+        }
+        if let Some(note) = &self.data_note {
+            ui.add(Label::new(note).selectable(true).wrap());
+        }
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (action, label) in [
+                    (Export, "Export chat…"),
+                    (Backup, "Save backup…"),
+                    (Recover, "Recover…"),
+                    (Forget, "Delete backup…"),
+                    (Empty, "Empty Trash…"),
+                ] {
+                    if (trash && action != Empty) || (!trash && action == Empty) {
+                        continue;
+                    }
+                    if ui
+                        .add_enabled(action != Empty || count > 0, Button::new(label))
+                        .clicked()
+                    {
+                        self.overlay.data = Some(action);
+                    }
+                }
+            });
+            if let Some(action) = self.overlay.data {
+                ui.label(action.confirmation(count));
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        self.overlay.data = None;
+                    }
+                    let yes = if matches!(action, Empty | Forget) {
+                        "Delete permanently"
+                    } else {
+                        "Confirm"
+                    };
+                    if ui.button(yes).clicked() && enabled {
+                        self.overlay.data = None;
+                        let task = match action {
+                            Export => Task::Export(Box::new(self.chats[self.active].clone())),
+                            Backup => Task::Backup(self.snapshot()),
+                            Recover => Task::Recover,
+                            Forget => Task::Forget,
+                            Empty => {
+                                self.empty_trash();
+                                return;
+                            }
+                        };
+                        self.data_busy = self.store.as_ref().is_some_and(|store| store.queue(task));
+                        self.data_note =
+                            (!self.data_busy).then(|| "Storage busy. Please try again.".into());
+                    }
+                });
+            }
+        });
+    }
+    pub(crate) fn empty_trash(&mut self) {
+        if self.data_busy
+            || !self.workers.is_empty()
+            || self.chats[self.active].trashed
+            || self.chats.iter().any(|c| c.session.review().is_some())
+        {
+            return;
+        }
+        self.active -= self.chats[..self.active]
+            .iter()
+            .filter(|c| c.trashed)
+            .count();
+        self.chats.retain(|c| !c.trashed);
+        self.acknowledged = None;
+        self.interrupted.clear();
+        self.summaries.clear();
+        self.shell_times.clear();
+        self.data_note = None;
+        self.dirty();
+    }
+}
+
 impl Molt {
     pub(super) fn settings(&mut self, ui: &mut Ui, height: f32) {
         let c = self.palette();
@@ -742,6 +858,7 @@ impl Molt {
                         ("Activity", "4"),
                         ("Send", "Enter"),
                         ("New line", "Shift + Enter"),
+                        ("Jump to latest", "Ctrl / ⌘ + End"),
                         ("Close, stop or deny", "Esc"),
                     ] {
                         let k = if key.len() == 1 {
@@ -792,6 +909,29 @@ impl Molt {
                 ui.weak(
                     "No automatic summarization. Molt keeps the last accepted context if an edit fails.",
                 );
+                section(ui, "Next model input");
+                if self.running(self.active) {
+                    ui.weak("Available when the current turn ends.");
+                } else {
+                    ui.weak("Working transcript, runtime metadata and draft including attached text. Provider wrappers and system instructions are separate. Nothing is sent.");
+                    ui.collapsing("Inspect input", |ui| {
+                        match self.session().preview(&self.chats[self.active].draft) {
+                            Ok(body) => {
+                                if ui.small_button("Copy input").clicked() {
+                                    ui.ctx().copy_text(body.clone());
+                                }
+                                ui.add(
+                                    Label::new(RichText::new(body).monospace().size(12.))
+                                        .selectable(true)
+                                        .wrap(),
+                                );
+                            }
+                            Err(e) => {
+                                ui.weak(e);
+                            }
+                        }
+                    });
+                }
             }
             Mcp => {
                 section(ui, "Servers");
@@ -833,6 +973,7 @@ impl Molt {
             }
             Usage => self.usage(ui),
             Workspaces => {
+                self.local_data(ui, false);
                 section(ui, "Folders");
                 group(ui, |ui| {
                     for path in self.projects() {
@@ -859,6 +1000,7 @@ impl Molt {
                 ui.weak("A project is a folder you choose. Molt does not create a separate worktree or delete your project files.");
             }
             Trash => {
+                self.local_data(ui, true);
                 let mut any = false;
                 for i in 0..self.chats.len() {
                     let chat = &self.chats[i];

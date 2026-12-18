@@ -6,6 +6,7 @@ macOS 26.3.1, arm64, Rust 1.99.0, `cargo build --release --locked`, Freehand Des
 
 | Component | Bytes |
 | --- | ---: |
+| Molt 0.5.0 desktop with live previews and recovery | 8,462,800 |
 | Molt 0.4.0 desktop with CLI API-equivalent reporting | 8,275,392 |
 | Molt 0.4.0 headless with CLI API-equivalent reporting | 3,445,200 |
 | Molt 0.4.0 desktop with direct HTTPS and native key storage | 8,258,160 |
@@ -30,6 +31,17 @@ macOS 26.3.1, arm64, Rust 1.99.0, `cargo build --release --locked`, Freehand Des
 The separate terminal example (0.85 MiB in 0.3, 1.00 MiB with gateway-only 0.4, 3.29 MiB with direct HTTPS) was built with `cargo build --release --locked --no-default-features --example headless`. It has no window, desktop store or Git workbench and is not a like-for-like desktop comparison. The 0.3 smoke test used a synthetic `curl` shim. The 0.4 smoke test used a temporary HTTP listener and the actual `curl` client. Neither used a live model. Account for `curl`, the gateway and any local inference workers in active trials; none is bundled.
 
 The 5.59 MiB 0.3 client is smaller than Freehand’s agent alone. It is **not** smaller than the launcher stub. The installed Freehand `.app` occupied 332,992 KiB (`du -sk`). Molt needs no app bundle here, but a new installation of Claude Code adds significant disk use. These measurements do not show a smaller combined install for someone without the CLI. The optional local servers and their model weights are separate installations, not included here. Include the selected server and its workers during active trials.
+
+## Offline live conversation replay
+
+On macOS arm64 run `python3 scripts/replay-macos.py` (Python 3.12+, Cargo with both lockfiles cached and Git history containing `45a0b78`). Temporary copies of the 0.2 baseline and current sources build release-profile test binaries. The harness injects 200 text entries, warms five frames at 810 × 580 logical pixels and schedules 12 synthetic fragments at 50 ms intervals, with the identical final answer at 600 ms. Both builds get 60 Hz frame opportunities from 33 ms to 800 ms. Only 0.5 receives intermediate text. First visibility is the first egui text shape intersecting the transcript clip, not display scanout. Five trials per build alternate order. Peak RSS is `/usr/bin/time -l` for the test process. No model, CLI, project, shell, renderer subprocess or external service participates in a trial.
+
+| Desktop fixture | Median first visible (µs) | Median peak RSS (bytes) |
+| --- | ---: | ---: |
+| 0.2 `45a0b78` | 621,960 | 19,415,040 |
+| 0.5 development | 54,374 | 20,348,928 |
+
+This tests delivery to a simulated UI with a deliberately delayed terminal event, **not** faster inference. The newer fixture used **933,888 more bytes** of peak RSS at the median. It neither measures real desktop memory nor establishes a CPU or RAM win.
 
 ## CPU and memory — acceptance pending
 

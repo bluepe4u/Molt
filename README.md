@@ -14,7 +14,7 @@
 
 Molt takes the one-shell idea from [Microsoft Freehand](https://github.com/microsoft/FreeHand) and builds it into a native desktop. Rust manages the transcript, model context and command execution. There’s no Electron runtime, Python service, Molt account or background agent to keep running.
 
-> **0.4.0 · In development.** Build from source. The macOS arm64 build has been tested locally. [CI](https://github.com/bluepe4u/Molt/actions) targets macOS, Windows and Linux. Live provider compatibility, cross-platform desktop testing and matched CPU/RAM comparisons are still being verified. There are no official installers yet.
+> **0.5.0 · In development.** Build from source. The macOS arm64 build has been tested locally. [CI](https://github.com/bluepe4u/Molt/actions) targets macOS, Windows and Linux. Live provider compatibility, cross-platform desktop testing and matched CPU/RAM comparisons are still being verified. There are no official installers yet.
 
 ## Quick start
 
@@ -172,6 +172,29 @@ Neither button sends a prompt or starts a model. No polling. Refresh after switc
 
 A completed script's status and output go back to the selected provider. Output is capped at 32 KiB per stream. **Stop** or **Esc** cancels the active task or denies a pending review. Editing working context cannot grant approval or rewrite the visible transcript.
 
+### Live conversations
+
+The desktop shows **Receiving · Preview only** while an answer is in flight. For normal Claude Code requests this uses public text deltas. Ollama sends streamed chat frames. Codex `exec` exposes completed message items and sometimes reasoning summaries, not token-by-token output. **Ultracode, direct HTTPS and gateway requests** still wait for a validated complete response. Molt never retries a paid call to change its transport.
+
+- Scroll up without losing your place. **Jump to latest** or **⌘ / Ctrl + End** resumes following output. Copy fenced code separately from the reply. Colors are lightweight syntax hints, not validation.
+- Only a validated terminal reply can propose a command or update usage. A shell-shaped preview cannot start a review, native inspection or execution. After **Run once**, watch literal stdout and stderr lines. Expand the completed output to inspect and copy it. Timings and summaries stay local to this window.
+- **Stop / Esc** interrupts the job. Any received preview is marked interrupted and stays out of history, exports and future prompts. Starting another job in the chat clears it. Cancellation cannot undo a command or charge.
+- **Settings → Context → Inspect input** shows the next provider-neutral input, including the working transcript, runtime metadata, draft and attached text. This is not the final wire format: the system prompt, provider wrappers and tool declarations are separate. It does not send a request.
+
+### Keep or remove local data
+
+Under **Settings → Workspaces**, when all jobs and reviews are idle:
+
+| Action | Result |
+| --- | --- |
+| Export chat | Writes the current conversation, draft, path and working context to a new `~/.molt/conversation-*.json` file. |
+| Save backup | Replaces one `~/.molt/sessions.manual.json` snapshot of chats, including Trash, and preferences. |
+| Recover | Adds copies of backed-up chats to **Trash**. Open a copy to restore it. Current chats and settings are not replaced. No live jobs, approvals, duplicate usage totals or rate windows are imported. |
+| Delete backup | Removes the manual snapshot only. The 0.2 migration backup is separate. |
+
+**Settings → Trash → Empty Trash** permanently removes all trashed conversations from current history after confirmation. It does not securely wipe data or remove exports, backups, CLI artifacts or project files. Local snapshots and exports are **plaintext**; protect them like the original conversations.
+
+
 > **Approval is not a sandbox.** A decision covers the whole script, including programs it starts. It runs with your permissions and environment, not just inside the chosen folder. Stop cannot undo changes. Use an isolated environment for untrusted work.
 
 ## What leaves your machine?
@@ -218,9 +241,9 @@ Molt is named for the way a crab sheds its old shell. **Pip** splits the shell a
 
 ## Development and performance
 
-The stripped macOS arm64 **0.4.0 client measured 7.89 MiB**, including the UI, fonts and harness. This excludes Claude Code, Codex, `curl`, gateways, local model servers and weights. See [measurements and methodology](docs/performance.md) for the comparison with Freehand and the open CPU/RAM checks.
+The stripped macOS arm64 **0.5.0 client measured 8.07 MiB**, including the UI, fonts and harness. This excludes Claude Code, Codex, `curl`, gateways, local model servers and weights. See [measurements and methodology](docs/performance.md) for the comparison with Freehand and the open CPU/RAM checks.
 
-The [roadmap](ROADMAP.md) prioritizes harness qualification and direct inference before streaming and rich replies. This build does not include an embedded terminal, checkpoints, remote Git operations or installers. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
+The [roadmap](ROADMAP.md) tracks live conversation qualification, followed by recovery and parallel projects. This build does not include an embedded terminal, checkpoints, remote Git operations or installers. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
 
 ```sh
 cargo fmt --check

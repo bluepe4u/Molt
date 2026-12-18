@@ -21,6 +21,7 @@ pub(crate) struct Overlay {
     pub(crate) cursor: usize,
     pub(super) direct: Option<super::direct::DirectForm>,
     pub(super) api: Option<super::settings::ApiForm>,
+    pub(super) data: Option<super::settings::DataAction>,
     pub(super) plans: super::plans::Panel,
     pub(super) codex: super::settings::CodexPanel,
     pub(crate) connections: bool,

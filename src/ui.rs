@@ -751,7 +751,14 @@ impl Molt {
         let jump = self.turn_rail(ui, left, r);
         let c = self.palette();
         let size = self.prefs.font as f32;
-        ScrollArea::vertical()
+        let to_end = Id::new(("latest", self.active));
+        let follow = ui
+            .data_mut(|data| data.remove_temp::<bool>(to_end))
+            .unwrap_or(false);
+        let follow = follow
+            || (self.dialog.is_none()
+                && ui.input(|i| i.modifiers.command && i.key_pressed(Key::End)));
+        let result = ScrollArea::vertical()
             .id_salt(("history", self.active))
             .stick_to_bottom(true)
             .auto_shrink([false, false])
@@ -782,7 +789,12 @@ impl Molt {
                                 let label = if is_cmd {
                                     shorten(&entry.text, 52)
                                 } else {
-                                    format!("Output  ·  {}", shorten(&entry.text, 32))
+                                    let elapsed = self
+                                        .shell_times
+                                        .get(&(self.active, idx))
+                                        .map(|t| format!("  ·  {:.2}s", t.as_secs_f32()))
+                                        .unwrap_or_default();
+                                    format!("Output  ·  {}{elapsed}", shorten(&entry.text, 32))
                                 };
                                 CollapsingHeader::new(
                                     RichText::new(label).color(c.muted).size(12.),
@@ -811,6 +823,13 @@ impl Molt {
                                 );
                             }
                             Role::Assistant => {
+                                if let Some((at, summary)) = self.summaries.get(&self.active)
+                                    && *at == idx
+                                {
+                                    ui.collapsing("Provider summary", |ui| {
+                                        ui.add(Label::new(summary).wrap().selectable(true));
+                                    });
+                                }
                                 reply::show(ui, &entry.text, size, c);
                                 if ui
                                     .add(
@@ -828,7 +847,55 @@ impl Molt {
                         ui.add_space(if self.prefs.compact { 3. } else { 10. });
                     });
                 }
+                if let Some(worker) = self.workers.get(&self.active) {
+                    reply::preview(ui, &worker.preview, worker.shell, false, size, c);
+                } else if let Some(preview) = self.interrupted.get(&self.active) {
+                    reply::preview(
+                        ui,
+                        preview,
+                        !preview.stdout.is_empty() || !preview.stderr.is_empty(),
+                        true,
+                        size,
+                        c,
+                    );
+                }
+                if follow {
+                    ui.scroll_to_cursor(Some(Align::BOTTOM));
+                }
             });
+        if result.content_size.y - result.state.offset.y - result.inner_rect.height() > 32. {
+            let rect = Rect::from_center_size(r.center_bottom() - vec2(0., 18.), vec2(130., 27.));
+            if ui
+                .put(
+                    rect,
+                    Button::new("↓  Jump to latest")
+                        .fill(c.raised)
+                        .corner_radius(14.),
+                )
+                .clicked()
+            {
+                ui.data_mut(|data| data.insert_temp(to_end, true));
+                ui.ctx().request_repaint();
+            }
+        }
+        if let Some((idx, at)) = self.acknowledged
+            && idx == self.active
+            && !self.reduced()
+        {
+            let t = at.elapsed().as_secs_f32() / 0.64;
+            if t < 1. {
+                let bounce = (t * std::f32::consts::PI).sin();
+                pip(
+                    ui.painter(),
+                    r.right_bottom() - vec2(13., 12. + bounce * 8.),
+                    0.34,
+                    bounce,
+                    0.,
+                    Vec2::ZERO,
+                );
+                ui.ctx().request_repaint();
+            }
+        }
     }
     fn composer(&mut self, ui: &mut Ui, r: Rect) {
         let c = composer_colors(self.prefs.light);
@@ -1296,6 +1363,52 @@ mod tests {
         app.splash = None;
         frame(&mut app, &ctx, vec![]);
         (ctx, app)
+    }
+    #[test]
+    fn reading_scrollback_does_not_follow_new_text_until_jump() {
+        let (ctx, mut app) = fixture();
+        for i in 0..80 {
+            app.chats[0].session.history.push(
+                serde_json::from_value(
+                    json!({"role":"assistant","text":format!("Old message {i}")}),
+                )
+                .unwrap(),
+            );
+        }
+        for _ in 0..6 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                Event::PointerMoved(pos2(490., 190.)),
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: vec2(0., 320.),
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        for _ in 0..16 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        app.chats[0].session.history.push(
+            serde_json::from_value(json!({"role":"assistant","text":"The latest message"}))
+                .unwrap(),
+        );
+        let out = frame(&mut app, &ctx, vec![]);
+        center(&out, "↓  Jump to latest");
+        click(&mut app, &ctx, "↓  Jump to latest");
+        for _ in 0..40 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let out = frame(&mut app, &ctx, vec![]);
+        center(&out, "The latest message");
+        assert_eq!(
+            out.viewport_output[&ViewportId::ROOT].repaint_delay,
+            std::time::Duration::MAX
+        );
     }
     #[test]
     fn idle_window_has_no_repaint_timer() {

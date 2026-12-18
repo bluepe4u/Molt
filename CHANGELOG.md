@@ -4,6 +4,13 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+### 0.5.0 live conversations and context inspection
+
+- Preview normal Claude Code text, Ollama frames and completed Codex items while a turn runs. Approved scripts show literal, line-by-line output. Interrupted previews remain outside model context and saved history. Terminal results alone carry usage and tool intent.
+- Follow the latest output or scroll back without being pulled down. Jump back with the button or ⌘ / Ctrl + End. Code fences gain syntax accents, output cards show elapsed time, and Pip acknowledges completion or review unless motion is reduced.
+- Inspect and copy the next neutral request with inline attachments in Settings → Context.
+- Export a chat, keep or delete a manual backup and recover copies into Trash via Settings → Workspaces. Empty Trash only after explicit confirmation with all jobs and reviews idle.
+
 ### 0.4.0 native API contracts
 
 - Compare Claude Code and Codex token usage with standard API prices in Settings → Usage, separate from reported prices and API spend.
