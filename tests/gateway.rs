@@ -1,6 +1,6 @@
 //! Public runner against disposable HTTP fixtures. Never contact an installed service.
 use molt::{
-    agent::{Job, Policy, Reply, Role, Session},
+    agent::{Delta, Job, Policy, Reply, Role, Session},
     provider::{Consent, Gateway, Protocol},
 };
 use serde_json::{Value, json};
@@ -32,9 +32,32 @@ fn send(
     status: u16,
     body: &str,
 ) -> (Result<Reply, String>, Value) {
+    exchange(listener, g, job, status, body, None)
+}
+
+// If supplied, flush the first event and withhold the rest until the preview arrives.
+fn exchange(
+    listener: &TcpListener,
+    g: Gateway,
+    job: Job,
+    status: u16,
+    body: &str,
+    live: Option<(&str, bool)>,
+) -> (Result<Reply, String>, Value) {
+    let (tx, rx) = std::sync::mpsc::channel();
     let stop = AtomicBool::new(false);
     thread::scope(|scope| {
-        let task = scope.spawn(|| job.run(&stop));
+        let task = scope.spawn(|| {
+            if live.is_some() {
+                job.run_streaming(&stop, move |delta| {
+                    if let Delta::Text(s) = delta {
+                        tx.send(s.to_owned()).unwrap();
+                    }
+                })
+            } else {
+                job.run(&stop)
+            }
+        });
         let start = Instant::now();
         let mut stream = loop {
             match listener.accept() {
@@ -67,7 +90,24 @@ fn send(
             .unwrap();
         let mut bytes = vec![0; len];
         read.read_exact(&mut bytes).unwrap();
-        if status == 0 {
+        if let Some((first, cancel)) = live {
+            assert!(headers.contains("accept: text/event-stream"));
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}",first.len()+body.len()).unwrap();
+            if !first.is_empty() {
+                stream.flush().unwrap();
+                let preview = rx.recv_timeout(Duration::from_secs(4));
+                if preview.is_err() {
+                    stop.store(true, Ordering::Relaxed);
+                }
+                assert_eq!(preview.unwrap(), "hi 🦀");
+                assert!(!task.is_finished());
+            }
+            if cancel {
+                stop.store(true, Ordering::Relaxed);
+            } else {
+                stream.write_all(body.as_bytes()).unwrap();
+            }
+        } else if status == 0 {
             stop.store(true, Ordering::Relaxed);
         } else {
             write!(stream,"HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\nLocation: /not-another-request\r\n\r\n{body}",body.len()).unwrap();
@@ -81,10 +121,13 @@ fn send(
             thread::sleep(Duration::from_millis(5));
         }
         let result = task.join().unwrap();
-        assert!(headers.starts_with(&format!(
-            "post {} http/1.1\r\n",
-            g.protocol.path(MODEL).to_ascii_lowercase()
-        )));
+        assert!(rx.try_recv().is_err(), "hidden or repeated deltas");
+        let path = if live.is_some() {
+            g.protocol.stream_path(MODEL)
+        } else {
+            g.protocol.path(MODEL)
+        };
+        assert!(headers.starts_with(&format!("post {} http/1.1\r\n", path.to_ascii_lowercase())));
         assert!(headers.contains("content-type: application/json"));
         assert!(!headers.contains("authorization:") && !headers.contains("api-key:"));
         assert_eq!(
@@ -406,5 +449,127 @@ fn invalid_profile_or_changed_model_never_dispatches() {
             next.run_with(&AtomicBool::new(false), |_, _| panic!("wrong model"))
                 .is_err()
         );
+    }
+}
+
+fn event(v: Value) -> String {
+    format!("data: {v}\r\n\r\n")
+}
+fn streamed(p: Protocol, tool: bool) -> (String, String) {
+    let frame = if tool {
+        call(p, "call-1")
+    } else {
+        answer(p, "hi 🦀")
+    };
+    let (mut first, mut last) = (String::new(), String::new());
+    match p {
+        Protocol::Anthropic => {
+            let mut start = frame.clone();
+            start["stop_reason"] = Value::Null;
+            start["content"] = json!([]);
+            start["usage"]["output_tokens"] = 1.into();
+            first += &event(json!({"type":"message_start","message":start}));
+            let mut block = frame["content"][0].clone();
+            let delta = if tool {
+                block["input"] = json!({});
+                json!({"type":"input_json_delta","partial_json":frame["content"][0]["input"].to_string()})
+            } else {
+                block["text"] = json!("");
+                json!({"type":"text_delta","text":"hi 🦀"})
+            };
+            first += &event(json!({"type":"content_block_start","index":0,"content_block":block}));
+            first += &event(json!({"type":"content_block_delta","index":0,"delta":delta}));
+            last += &event(json!({"type":"content_block_stop","index":0}));
+            last += &event(
+                json!({"type":"message_delta","delta":{"stop_reason":frame["stop_reason"]},"usage":{"output_tokens":2}}),
+            );
+            last += &event(json!({"type":"message_stop"}));
+        }
+        Protocol::OpenAI => {
+            first += &event(
+                json!({"type":"response.output_item.added","item":{"type":"reasoning","encrypted_content":"hidden"}}),
+            );
+            first += &event(if tool {
+                json!({"type":"response.function_call_arguments.delta","delta":"hidden"})
+            } else {
+                json!({"type":"response.output_text.delta","delta":"hi 🦀"})
+            });
+            last += &event(json!({"type":"response.completed","response":frame}));
+        }
+        Protocol::Gemini => {
+            let mut stop = frame.clone();
+            stop["candidates"][0]["content"]["parts"] = json!([]);
+            if !tool {
+                first += &event(
+                    json!({"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"hidden"}]}}]}),
+                );
+            }
+            first += &event(json!({"candidates":[{"content":frame["candidates"][0]["content"]}]}));
+            last += &event(stop);
+        }
+    }
+    (first, last)
+}
+#[test]
+fn live_api_previews_precede_eof_and_cancellation_wins() {
+    for p in Protocol::ALL {
+        let tmp = tempfile::tempdir().unwrap();
+        let (listener, g) = fixture(p);
+        let (first, tail) = streamed(p, false);
+        for cancel in [false, true] {
+            let mut s = Session::new(tmp.path().into());
+            s.model = g.model(MODEL).unwrap();
+            let job = s.submit("test".into(), Some(Consent::Api(g)));
+            let (reply, body) = exchange(&listener, g, job, 200, &tail, Some((&first, cancel)));
+            assert_eq!(
+                body["stream"],
+                if p == Protocol::Gemini {
+                    Value::Null
+                } else {
+                    json!(true)
+                }
+            );
+            if cancel {
+                assert_eq!(reply.as_ref().err().unwrap(), "Stopped");
+            }
+            assert!(s.receive(reply).is_none());
+            assert!(s.review().is_none());
+            if cancel {
+                assert_eq!(s.meter.calls, 0);
+            } else {
+                assert_eq!(s.history.last().unwrap().text, "hi 🦀");
+                assert_eq!(s.meter.tokens, 12);
+                assert_eq!(s.meter.calls, 1);
+            }
+        }
+    }
+}
+#[test]
+fn streamed_tools_require_clean_eof_usage_and_fresh_review() {
+    for p in Protocol::ALL {
+        let tmp = tempfile::tempdir().unwrap();
+        let (listener, g) = fixture(p);
+        let (first, tail) = streamed(p, true);
+        for (valid, body) in [
+            (false, first.clone()),
+            (false, format!("{first}{tail}{tail}")),
+            (false, format!("{first}{tail}data: {{")),
+            (true, format!("{first}{tail}")),
+        ] {
+            let mut s = Session::new(tmp.path().into());
+            s.model = g.model(MODEL).unwrap();
+            let job = s.submit("test".into(), Some(Consent::Api(g)));
+            let (reply, _) = exchange(&listener, g, job, 200, &body, Some(("", false)));
+            assert_eq!(reply.is_ok(), valid, "{p:?} {:?}", reply.as_ref().err());
+            assert!(s.receive(reply).is_none());
+            if valid {
+                assert_eq!(s.meter.tokens, 12);
+                assert_eq!(s.review().unwrap().command, COMMAND);
+                s.end("Denied".into());
+            } else {
+                assert_eq!(s.meter.calls, 0);
+            }
+            assert!(s.review().is_none() && s.approve(1).is_none());
+        }
     }
 }

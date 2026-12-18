@@ -10,6 +10,8 @@ use std::sync::Arc;
 mod gemini;
 mod messages;
 mod responses;
+mod sse;
+mod transport;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Protocol {
@@ -24,6 +26,13 @@ impl Protocol {
             Self::Anthropic => "Anthropic API",
             Self::OpenAI => "OpenAI API",
             Self::Gemini => "Gemini API",
+        }
+    }
+    pub fn stream_path(self, id: &str) -> String {
+        if self == Self::Gemini {
+            format!("/v1beta/models/{id}:streamGenerateContent?alt=sse")
+        } else {
+            self.path(id)
         }
     }
     pub fn path(self, id: &str) -> String {
@@ -192,7 +201,12 @@ fn history(protocol: Protocol, model: &Model, input: &Input) -> Vec<Value> {
     ));
     messages
 }
-fn encode(protocol: Protocol, model: &Model, input: &Input) -> Result<Vec<u8>, String> {
+fn encode(
+    protocol: Protocol,
+    model: &Model,
+    input: &Input,
+    streaming: bool,
+) -> Result<Vec<u8>, String> {
     let messages = history(protocol, model, input);
     let tools = input.mode != Policy::Plan.label();
     let mut data = match protocol {
@@ -200,6 +214,9 @@ fn encode(protocol: Protocol, model: &Model, input: &Input) -> Result<Vec<u8>, S
         Protocol::OpenAI => responses::body(&model.id, messages, tools),
         Protocol::Gemini => gemini::body(messages, tools),
     };
+    if streaming && protocol != Protocol::Gemini {
+        data["stream"] = true.into();
+    }
     configure(&mut data, protocol, model);
     let bytes = serde_json::to_vec(&data).map_err(|_| INVALID)?;
     if bytes.len() > 2_000_000 {
@@ -218,16 +235,20 @@ fn decode(protocol: Protocol, model: &Model, text: &str) -> Result<Completion, S
     }
 }
 
-pub(super) fn ask(request: Request<'_>, stop: &AtomicBool) -> Result<Completion, String> {
+pub(super) fn ask(
+    request: Request<'_>,
+    stop: &AtomicBool,
+    sink: Option<Sink>,
+) -> Result<Completion, String> {
     let model = request.model;
     if !model.valid() || !model.authorized(request.consent) {
         return Err("API destination not confirmed.".into());
     }
     let protocol = model.provider.protocol().ok_or("No native API selected")?;
-    let body = encode(protocol, model, request.input)?;
+    let body = encode(protocol, model, request.input, sink.is_some())?;
     let text = match model.provider {
-        Provider::Direct(p) => hosted::send(p, &model.id, body, stop)?,
-        Provider::Api(g) => gateway_post(g, model, body, stop)?,
+        Provider::Direct(p) => hosted::send(p, &model.id, body, stop, sink)?,
+        Provider::Api(g) => transport::gateway(g, &model.id, body, stop, sink)?,
         _ => return Err("No native API selected".into()),
     };
     let reply = decode(protocol, model, &text)?;
@@ -253,51 +274,6 @@ impl NativeCall {
             Correlation::Gemini { id, .. } => id.as_deref(),
         }
     }
-}
-
-fn gateway_post(
-    gateway: Gateway,
-    model: &Model,
-    body: Vec<u8>,
-    stop: &AtomicBool,
-) -> Result<String, String> {
-    let url = format!(
-        "http://127.0.0.1:{}{}",
-        gateway.port,
-        gateway.protocol.path(&model.id)
-    );
-    let mut cmd = local_client()?;
-    cmd.args([
-        "--proto",
-        "=http",
-        "--max-redirs",
-        "0",
-        "--header",
-        "Content-Type: application/json",
-        "--write-out",
-        "\n%{http_code}",
-        "--data-binary",
-        "@-",
-    ]);
-    if gateway.protocol == Protocol::Anthropic {
-        cmd.args(["--header", "anthropic-version: 2023-06-01"]);
-    }
-    cmd.arg(url);
-    let out = capture(cmd, Some(body), 1_048_580, Duration::from_secs(300), stop)
-        .map_err(|e| format!("Local API gateway: {e}"))?;
-    // Server and curl output may contain private upstream diagnostics. Keep it out of history.
-    let Some((text, "200")) = out
-        .stdout
-        .rsplit_once('\n')
-        .filter(|_| out.status.success())
-    else {
-        return Err(format!(
-            "{} request failed. Check the gateway on port {} and model access. No retry or fallback.",
-            gateway.protocol.name(),
-            gateway.port
-        ));
-    };
-    Ok(text.into())
 }
 
 #[cfg(test)]
@@ -411,7 +387,7 @@ mod tests {
         let saved = serde_json::to_string(&s).unwrap();
         assert!(!saved.contains("private-signature") && !saved.contains("internal reasoning"));
         job.run_with(&AtomicBool::new(false), |req, _| {
-            let data: Value = serde_json::from_slice(&encode(p, &m, req.input)?).unwrap();
+            let data: Value = serde_json::from_slice(&encode(p, &m, req.input, false)?).unwrap();
             assert_eq!(
                 data["messages"][1]["content"][0]["signature"],
                 "private-signature"

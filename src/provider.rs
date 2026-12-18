@@ -624,7 +624,7 @@ pub(crate) fn ask(
             ask_claude(Command::new(cli), model, cwd, request.encoded, stop, sink)
         }
         Provider::Ollama => ollama::ask(request, stop, sink),
-        Provider::Api(_) | Provider::Direct(_) => api::ask(request, stop),
+        Provider::Api(_) | Provider::Direct(_) => api::ask(request, stop, sink),
         Provider::Studio => Err(model.provider.instructions().into()),
     }
 }

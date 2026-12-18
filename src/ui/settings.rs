@@ -1074,7 +1074,7 @@ impl Molt {
                 "Use a model ID (letters, numbers, dots, dashes or underscores), not a URL or key.",
             );
         } else {
-            ui.weak(format!("POST {}", protocol.path("{model}")));
+            ui.weak(format!("POST {}", protocol.stream_path("{model}")));
         }
         let can_add = model.is_some() && !duplicate;
         if ui

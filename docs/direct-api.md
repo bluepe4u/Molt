@@ -1,4 +1,4 @@
-# Direct HTTPS · Molt 0.4
+# Direct HTTPS · Molt 0.5
 
 Choose this route for a provider API account. It needs neither a subscription CLI nor a gateway. It is **not** a way to spend a Claude Code, ChatGPT or Gemini subscription. Provider credits, quota and charges depend on the API account. [Local gateways](api-gateways.md) remain separate and never receive a Molt API key.
 
@@ -14,7 +14,9 @@ Choose this route for a provider API account. It needs neither a subscription CL
 | --- | --- | --- |
 | [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | `api.anthropic.com/v1/messages` | `x-api-key` |
 | [OpenAI Responses](https://platform.openai.com/docs/api-reference/responses/create) | `api.openai.com/v1/responses` | `Authorization: Bearer …` |
-| [Gemini generateContent](https://ai.google.dev/api/generate-content) | `generativelanguage.googleapis.com/v1beta/models/{id}:generateContent` | `x-goog-api-key` |
+| [Gemini generateContent](https://ai.google.dev/api/generate-content) | `generativelanguage.googleapis.com/v1beta/models/{id}:streamGenerateContent?alt=sse` or `:generateContent` | `x-goog-api-key` |
+
+Desktop conversations request incremental SSE. The isolated verification prompt and terminal example request complete JSON. Verification alone does not test streaming.
 
 Direct requests use an in-process Rust HTTP client with verified TLS, built-in WebPKI roots, no proxy, no redirects and no automatic retries. Custom origins and arbitrary authorization headers are unsupported. The regular [native protocol limits](api-gateways.md#protocol-contract) and one-script approval rules apply. Stops interrupt local HTTP, not necessarily processing or billing upstream. Do not approve scripts you do not trust: the shell runs as you, not in a sandbox.
 

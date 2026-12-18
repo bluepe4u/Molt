@@ -1,5 +1,6 @@
 //! Only first-party HTTPS routes can reach this module. No caller-supplied URL,
 //! process arguments, environment keys, CLI sessions or plaintext fallback.
+use super::transport::client_builder;
 use super::*;
 use reqwest::{Client, RequestBuilder, header::HeaderValue};
 use std::sync::atomic::Ordering;
@@ -80,15 +81,6 @@ fn manage(
         }
     }
 }
-fn client_builder() -> reqwest::ClientBuilder {
-    Client::builder()
-        .https_only(true)
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .connect_timeout(Duration::from_secs(12))
-        .timeout(Duration::from_secs(300))
-}
 fn client() -> Result<Client, String> {
     client_builder()
         .build()
@@ -100,12 +92,18 @@ fn prepare(
     id: &str,
     key: &str,
     body: Vec<u8>,
+    streaming: bool,
 ) -> Result<RequestBuilder, String> {
     check_secret(p, key)?;
     if !valid_id(id) {
         return Err("Invalid model ID".into());
     }
-    let url = format!("https://{}{}", p.host(), p.path(id));
+    let path = if streaming {
+        p.stream_path(id)
+    } else {
+        p.path(id)
+    };
+    let url = format!("https://{}{path}", p.host());
     let mut request = client.post(url).header("content-type", "application/json");
     let name = match p {
         Protocol::Anthropic => {
@@ -126,35 +124,12 @@ fn prepare(
     header.set_sensitive(true);
     Ok(request.header(name, header).body(body))
 }
-async fn post(request: RequestBuilder) -> Result<String, String> {
-    let mut reply = request
-        .send()
-        .await
-        .map_err(|_| "HTTPS request failed or timed out. No retry made.")?;
-    let status = reply.status().as_u16();
-    if status != 200 {
-        let hint = match status {
-            401 | 403 => "Check the saved key and model access.",
-            429 => "Check API quota or rate limits.",
-            300..=399 => "Redirect refused.",
-            _ => "Check the model, request limits and provider availability.",
-        };
-        return Err(format!("API returned HTTP {status}. {hint} No retry made."));
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = reply.chunk().await.map_err(|_| INVALID)? {
-        if bytes.len() + chunk.len() > 1_048_576 {
-            return Err(INVALID.into());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    String::from_utf8(bytes).map_err(|_| INVALID.into())
-}
 pub(super) fn send(
     p: Protocol,
     id: &str,
     body: Vec<u8>,
     stop: &AtomicBool,
+    sink: Option<Sink>,
 ) -> Result<String, String> {
     if stop.load(Ordering::Relaxed) {
         return Err("Stopped".into());
@@ -163,26 +138,8 @@ pub(super) fn send(
     if stop.load(Ordering::Relaxed) {
         return Err("Stopped".into());
     }
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| "Cannot start HTTPS worker.")?;
-    let result = rt.block_on(async {
-        let client = client()?;
-        let req = prepare(&client, p, id, &key, body)?;
-        let cancel = async {
-            while !stop.load(Ordering::Relaxed) {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        };
-        tokio::select! {biased; _=cancel=>Err("Stopped".into()),text=post(req)=>text}
-    });
-    rt.shutdown_background();
-    let text = result?;
-    if text.contains(key.as_str()) {
-        return Err(INVALID.into());
-    }
-    Ok(text)
+    let request = prepare(&client()?, p, id, &key, body, sink.is_some())?;
+    transport::execute(request, p, stop, sink, Some(&key))
 }
 
 /// A separate one-request check. No task, transcript, cwd, system prompt, or tools.
@@ -194,7 +151,7 @@ pub fn verify(model: &Model, stop: &AtomicBool) -> Result<String, String> {
         return Err("Invalid model".into());
     }
     let body = probe(p, model);
-    let text = send(p, &model.id, body, stop)?;
+    let text = send(p, &model.id, body, stop, None)?;
     let reply = decode(p, model, &text)?;
     if !matches!(reply.intent, Intent::Answer) || reply.result.trim() != "MOLT_OK" {
         return Err("Unexpected verification reply. No retry made.".into());
@@ -289,16 +246,25 @@ mod tests {
             for forbidden in ["cwd", "tools", "shell", "attachment", "history", fake(p)] {
                 assert!(!text.contains(forbidden));
             }
-            let req = prepare(&client, p, &m.id, fake(p), body)
+            let req = prepare(&client, p, &m.id, fake(p), body, false)
                 .unwrap()
                 .build()
                 .unwrap();
             assert_eq!(req.method(), reqwest::Method::POST);
             assert_eq!(req.url().as_str(), expected);
+            let live = prepare(&client, p, &m.id, fake(p), vec![], true)
+                .unwrap()
+                .build()
+                .unwrap();
+            assert_eq!(
+                live.url().as_str(),
+                expected.replace(":generateContent", ":streamGenerateContent?alt=sse")
+            );
+            assert!(live.headers()[header].is_sensitive());
             assert!(req.headers()[header].is_sensitive());
             assert!(req.headers()[header].to_str().unwrap().ends_with(fake(p)));
             assert!(!format!("{req:?}").contains(fake(p)));
-            assert!(prepare(&client, p, "../other?key", fake(p), vec![]).is_err());
+            assert!(prepare(&client, p, "../other?key", fake(p), vec![], false).is_err());
             assert!(!m.authorized(Some(Consent::Api(Gateway {
                 protocol: p,
                 port: 8181
@@ -318,7 +284,8 @@ mod tls_fixture {
         net::TcpListener,
         thread,
     };
-    fn exchange(status: u16, trust_fixture: bool) -> Result<String, String> {
+    fn exchange(status: u16, trust_fixture: bool, sink: Option<Sink>) -> Result<String, String> {
+        let live = sink.is_some();
         let p = Protocol::OpenAI;
         let rcgen::CertifiedKey { cert, signing_key } =
             rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
@@ -365,6 +332,15 @@ mod tls_fixture {
             let wire = String::from_utf8_lossy(&data[..read]).to_lowercase();
             assert!(wire.starts_with("post /v1/responses http/1.1"));
             assert!(wire.contains("authorization: bearer sk-proj-fixture-only"));
+            if live {
+                assert!(wire.contains("accept: text/event-stream"));
+                let delta = json!({"type":"response.output_text.delta","delta":"hello"});
+                let terminal = json!({"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hello"}]}],"usage":{"input_tokens":4,"output_tokens":1}}});
+                let events = format!("data: {delta}\n\ndata: {terminal}\n\n");
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}",events.len()).unwrap();
+                stream.flush().unwrap();
+                return;
+            }
             let text = if status == 200 {
                 "ok"
             } else {
@@ -373,10 +349,17 @@ mod tls_fixture {
             write!(stream,"HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\nLocation: https://127.0.0.1:{port}/redirect\r\n\r\n{text}",text.len()).unwrap();
             stream.flush().unwrap();
         });
-        let mut req = prepare(&client, p, "test", "sk-proj-fixture-only", b"{}".to_vec())
-            .unwrap()
-            .build()
-            .unwrap();
+        let mut req = prepare(
+            &client,
+            p,
+            "test",
+            "sk-proj-fixture-only",
+            b"{}".to_vec(),
+            live,
+        )
+        .unwrap()
+        .build()
+        .unwrap();
         // Only the test changes the target. Real builds take no URL or trust override.
         *req.url_mut() = format!("https://127.0.0.1:{port}/v1/responses")
             .parse()
@@ -386,20 +369,39 @@ mod tls_fixture {
             .enable_all()
             .build()
             .unwrap()
-            .block_on(post(request));
+            .block_on(transport::post(
+                request,
+                p,
+                sink,
+                Some("sk-proj-fixture-only"),
+            ));
         server.join().unwrap();
         result
     }
     #[test]
+    fn encrypted_stream_passes_public_text_and_a_single_terminal_response() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink: Sink = Arc::new(move |event| {
+            if let Delta::Text(t) = event {
+                tx.send(t.to_owned()).unwrap();
+            }
+        });
+        let frame = exchange(200, true, Some(sink)).unwrap();
+        let p = Protocol::OpenAI;
+        let reply = decode(p, &p.direct("test").unwrap(), &frame).unwrap();
+        assert_eq!(reply.result, "hello");
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["hello"]);
+    }
+    #[test]
     fn actual_https_checks_certificates_and_suppresses_redirects_and_body_errors() {
-        assert!(exchange(200, false).is_err());
-        assert_eq!(exchange(200, true).unwrap(), "ok");
+        assert!(exchange(200, false, None).is_err());
+        assert_eq!(exchange(200, true, None).unwrap(), "ok");
         assert!(
-            exchange(307, true)
+            exchange(307, true, None)
                 .unwrap_err()
                 .contains("Redirect refused")
         );
-        let message = exchange(401, true).unwrap_err();
+        let message = exchange(401, true, None).unwrap_err();
         assert!(message.contains("401") && !message.contains("diagnostic"));
     }
 }
