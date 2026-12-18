@@ -225,7 +225,10 @@ mod tests {
         session.submit("task".into(), None);
         session.receive(parse(&frame().to_string()).map(Reply::Model));
         let job = session.approve(1).unwrap();
-        let next = session.receive(job.run(&AtomicBool::new(false))).unwrap();
+        let result = job
+            .run(&AtomicBool::new(false))
+            .expect("approved tool history fixture");
+        let next = session.receive(Ok(result)).unwrap();
         next.run_with(&AtomicBool::new(false), |req, _| {
             let request = body(req.model, req.input);
             assert_eq!(

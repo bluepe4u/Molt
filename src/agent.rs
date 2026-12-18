@@ -701,8 +701,11 @@ mod tests {
             }
         });
         assert!(s.approve(2).is_none());
+        assert!(matches!(
+            done.expect("approved streaming shell fixture"),
+            Reply::Shell { .. }
+        ));
         assert!(rx.try_iter().collect::<String>().contains("molt-test"));
-        assert!(matches!(done, Ok(Reply::Shell { .. })));
     }
     #[test]
     fn preview_matches_submission_without_mutating_the_session() {
