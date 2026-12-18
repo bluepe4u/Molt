@@ -19,6 +19,7 @@ pub(crate) struct Overlay {
     viewport: Option<Rect>,
     turn: Option<TurnCheck>,
     pub(crate) cursor: usize,
+    pub(super) api: Option<super::settings::ApiForm>,
     pub(super) codex: super::settings::CodexPanel,
     pub(crate) connections: bool,
     pub(crate) connection: Option<usize>,
@@ -263,17 +264,27 @@ impl Molt {
             ui.weak("Agents have no shell or project tools. Each proposed shell command still needs separate approval.");
             ui.add_space(6.);
         }
-        let action = match &check.result {
+        let action = match (check.model.provider, &check.result) {
+            (provider::Provider::Api(gateway), _) => {
+                ui.strong(format!(
+                    "{} · Separate API billing",
+                    gateway.protocol.name()
+                ));
+                ui.monospace(format!("http://127.0.0.1:{}", gateway.port));
+                ui.label("Send this chat’s working context, attachments and subsequent tool results to this gateway? The gateway controls upstream routing and charges. This is not a subscription request.");
+                ui.weak("Allow this message and its follow-ups only (up to 32 requests). Each shell script still needs its own approval.");
+                Some((Consent::Api(gateway), "Send via API this turn"))
+            }
             _ if !check.model.is_fable() => Some((Consent::Workflows(None), "Allow for this turn")),
-            None => {
+            (_, None) => {
                 ui.weak("Checking your Claude subscription…");
                 None
             }
-            Some(Err(reason)) => {
+            (_, Some(Err(reason))) => {
                 ui.label(reason);
                 None
             }
-            Some(Ok(tier)) => {
+            (_, Some(Ok(tier))) => {
                 let label = match tier {
                     Tier::Pro => {
                         ui.strong("Claude Pro · Usage credits required");

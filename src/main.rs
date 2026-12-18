@@ -69,6 +69,8 @@ struct Preferences {
     plan: bool,
     budget: u64,
     #[serde(default)]
+    gateways: Vec<Model>,
+    #[serde(default)]
     favorites: Vec<Model>,
     #[serde(default)]
     recent: Vec<Model>,
@@ -84,6 +86,7 @@ impl Default for Preferences {
             model: Model::default(),
             plan: false,
             budget: 0,
+            gateways: vec![],
             favorites: vec![],
             recent: vec![],
             compact: false,
@@ -91,6 +94,16 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    fn enabled(&self, model: &Model) -> bool {
+        model.valid()
+            && (provider::Provider::ACTIVE.contains(&model.provider)
+                || self.gateways.contains(model))
+    }
+    fn forget_gateway(&mut self, model: &Model) {
+        self.gateways.retain(|m| m != model);
+        self.recent.retain(|m| m != model);
+        self.favorites.retain(|m| m != model);
+    }
     fn remember(&mut self, model: &Model) {
         let mut count = 0;
         self.recent.retain(|m| {

@@ -1,0 +1,39 @@
+# Native API routes in Molt 0.4
+
+Use this route when you already run a **trusted local HTTP gateway** that speaks one of the protocols below. Molt sends native model messages, not a prompt to another coding agent. The gateway handles upstream authentication, TLS and billing. Molt does **not** install a gateway, accept provider keys, use CLI credentials for API calls or connect directly to hosted HTTPS endpoints. If you only have a Claude Code or ChatGPT subscription, use its CLI route instead.
+
+## Configure a model
+
+1. Check the gateway's upstream destination, billing account, retention settings and model access. Bind it only to loopback. It must support non-streaming requests with JSON replies, without a client-side key, and must not execute tools itself. Protect the listener from other local clients. Molt cannot authenticate the process listening on the port.
+2. Install `curl` 7.76+ on `PATH`. In **Settings → Models → API gateways**, choose the protocol, enter a port (1–65535) and the exact model ID your gateway accepts. IDs must start with an ASCII letter or digit, use only letters, digits, `.`, `-`, `_` and fit in 128 bytes. Do not enter a URL or key. **Add API model** saves a profile, not a connection test. It sends no prompt and does not change the default model.
+3. Open a **new chat** and select the model in its API group. The group shows `127.0.0.1:<port>` and the composer shows **API**. Confirm the model, protocol and port before sending. Adding the same model on two ports creates two distinct routes.
+4. **Send via API this turn** allows the message and follow-ups (at most 32 Molt requests total). Cancel keeps the draft. A later message requires another confirmation. Shell execution still needs a separate review every time. In **Plan**, Molt sends no tool definition. **Auto inspect** can share supported native file reads without a shell prompt.
+
+A started chat stays on its protocol and port. You can select another configured model on that route between turns. Start a new chat for another destination or the subscription version of a model. **Remove** disables a profile and removes it from favorites and recents without deleting its chats. Wait for pending work to finish or cancel it first. Re-add the same protocol, port and model to resume. A matching port does not prove the same gateway is running.
+
+## Protocol contract
+
+Each inference uses one `POST` to `http://127.0.0.1:<port>` with JSON on stdin to `curl`, no proxy, redirects, retry or fallback. Molt does not set upstream authorization headers. The gateway must forward the appropriate native route, not just an OpenAI-compatible `/v1/chat/completions` route.
+
+| Protocol | Required path | Tool result and usage |
+| --- | --- | --- |
+| [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | `/v1/messages` with `anthropic-version: 2023-06-01` | `tool_use` → `tool_result.tool_use_id`; input, cache creation, cache read and output tokens. |
+| [OpenAI Responses](https://platform.openai.com/docs/api-reference/responses/create) | `/v1/responses` | `function_call` → `function_call_output` with the same `call_id`, not the item ID. `store: false`; input and output already include cached and reasoning tokens respectively. |
+| [Google Gemini](https://ai.google.dev/api/generate-content) | `/v1beta/models/{model}:generateContent` | `functionCall` → `functionResponse`, retaining optional IDs and thought signatures; prompt and total token counts. |
+
+Molt supplies **one** function, `shell(command: string, timeout_s: integer)`, with a timeout of 1–600 seconds. The normal approval checks still apply. The adapters support a deliberately small, text-only subset: one completed answer **or** one shell proposal and valid usage. Parallel or mixed text/tool replies, refusals represented by unsupported blocks, unfinished frames, unknown tools and malformed arguments stop the turn. A JSON example in answer text is never a command. Models that routinely combine prose with a tool call may be incompatible. Model-specific reasoning controls are not exposed for these profiles.
+
+Turn input includes the working transcript, supplied attachments, working directory, runtime description, meter and real command results. Opaque replay data (including OpenAI encrypted reasoning for a tool call and Gemini thought signatures) stays in memory. Replay requires the same model and a real matching result. Restored sessions and rewritten context retain text, not replay metadata or grants. Raw provider failures are not copied into chat. Limits are 2 MB of encoded input, 1 MiB of response and five minutes per inference. Check the gateway locally if a request fails. Stop interrupts the local client, not necessarily upstream processing or charges. Token counts are not prices, credits or spending caps.
+
+## Terminal and offline checks
+
+Run `cargo test --locked --no-default-features --test gateway` to exercise the same jobs through disposable loopback listeners. No service, API keys or account required. [The tests](../tests/gateway.rs) use a temporary project, synthetic frames and the platform shell.
+
+To use **your own** gateway with the [terminal example](../examples/headless.rs), replace the protocol (`anthropic`, `openai` or `gemini`), port, model ID and trusted directory:
+
+```sh
+cargo run --release --locked --no-default-features --example headless -- \
+  --api openai 8181 example-model . 'Explain the repository layout.'
+```
+
+This command can incur charges **after** you type `send api` in an interactive terminal. Each shell proposal then requires its own `run N`. Neither prompt accepts piped input. Omit `--api <protocol> <port>` to use the original Ollama route.

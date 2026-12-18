@@ -1,6 +1,6 @@
 # Molt roadmap
 
-**Current: 0.3.0 in development · Independent harness first, direct inference next, then streaming.**
+**Current: 0.4.0 in development · Native inference contracts now, streaming next.**
 
 Molt should let someone open a repository, understand a proposed change, authorize it once, inspect the result and recover if it goes wrong. It should cost little to leave the window open. The desktop and terminal host share a Rust runtime. The goal is to reproduce Freehand’s core control loop independently of any provider harness.
 
@@ -12,8 +12,9 @@ Molt should let someone open a repository, understand a proposed change, authori
 | --- | --- | --- |
 | 0.1.0 · One shell | Historical prototype, not tagged | Native desktop, Claude Code, model-managed context, command review and cancellation. |
 | 0.2.0 · Workbench | Internal milestone, not released | Concurrent chats across Claude Code, Codex and Ollama; local history, model and usage controls, Ask/Plan/Auto inspect, files and Git, dark UI and animated Pip. |
-| 0.3.0 · Independent harness | Current source, not released | GUI-free library, one-shell review, editable context and native Ollama tool requests. |
-| 0.4–0.9 · Daily use | Proposed sequence | Direct inference, streaming, local data ownership, recovery, parallel projects, distribution and compatibility. |
+| 0.3.0 · Independent harness | Internal milestone, not released | GUI-free library, one-shell review, editable context and native Ollama tool requests. |
+| 0.4.0 · Provider contracts | Current source, not released | Native Anthropic, OpenAI and Gemini protocols through explicitly configured local gateways. |
+| 0.5–0.9 · Daily use | Proposed sequence | Streaming, local data ownership, recovery, parallel projects, distribution and compatibility. |
 | 1.0.0 · Stable desktop | Conditional on evidence | A supported workflow across Windows, Linux and macOS, with documented upgrade guarantees. |
 
 These are outcomes, not dates. A milestone is a scope boundary, not a promise to ship. A version in Cargo identifies the build; only a published release is available as a release. If 0.2 remains an internal milestone, do not manufacture a historical release when 0.3 starts.
@@ -27,7 +28,7 @@ Keep the catalog to four families: **Claude Code**, **Codex / ChatGPT**, **Gemin
 - **0.5–0.7 · Integrations:** qualify the Anthropic, OpenAI and Google API paths and official subscription integrations independently. Verify supported provider access, billing source, tool restrictions, cancellation, and no implicit project sharing before enabling a route. No scraping subscription tokens or assuming API credits.
 - **0.8–1.0 · Qualification:** publish the tested account, CLI and platform matrix. Keep unsupported routes disabled, including when an official subscription path cannot enforce the one-shell contract. No fifth family before 1.0.
 
-## Now — 0.3.0 · Independent harness
+## 0.3.0 · Independent harness
 
 **Exit test:** remove the desktop and subscription CLIs. Run a synthetic task in a temporary directory, review a real shell script, let it edit earlier context, return the actual command and output, and finish on a plain answer. A denied repeat, malformed script, cancellation, failed inference, restart or edited role cannot confer authority. Run this as `cargo test --locked --no-default-features` on all three platforms. Also qualify a direct tool-capable local model before claiming live parity.
 
@@ -35,7 +36,7 @@ The initial implementation is text-only. It does not claim parity with Freehand�
 
 ### Release gates carried forward from 0.2
 
-The macOS arm64 client measured **5.59 MiB** and passed 59 offline tests. The figure excludes provider installs. Lower CPU and RAM, live provider compatibility and cross-platform behavior are **not** yet established.
+The 0.3 macOS arm64 client measured **5.59 MiB** and passed 59 offline tests. The figure excludes provider installs. Lower CPU and RAM, live provider compatibility and cross-platform behavior are **not** yet established.
 
 | Priority | Remaining work | Evidence needed to close it |
 | --- | --- | --- |
@@ -47,11 +48,15 @@ The macOS arm64 client measured **5.59 MiB** and passed 59 offline tests. The fi
 
 All five rows remain release checks. P0 failures interrupt feature development. No historical tag is implied by moving to the next development milestone.
 
-## Next — 0.4.0 · Direct inference and provider contracts
+## Now — 0.4.0 · Direct inference and provider contracts
 
 Add native message, usage and tool-result mapping for hosted APIs only where supported access and credential handling have been agreed. Keep subscription bridges and provider-assisted workflows separate. No credential extraction, billing fallback or new provider families. **Exit test:** swap the adapter without changing the runner, review logic or editable context; verify native call IDs, malformed frames, request counts and cancellation against offline fixtures.
 
-## 0.5.0 · Live conversations and context inspection
+[Local gateway profiles](docs/api-gateways.md) implement the protocol layer without Molt handling any provider keys. Both hosts use the same jobs. The [HTTP fixtures](tests/gateway.rs) exercise Anthropic Messages, OpenAI Responses and Gemini generateContent, including per-turn destination review, denial and tool result correlation. The desktop can remove a profile without moving or deleting its chats.
+
+**Still open:** qualify the exact upstream protocol variants, usage reports and supported models with explicit account-holder consent. Verify all three platforms. Direct hosted HTTPS with in-app credentials is **not** implemented; it would require a separate decision on authentication, billing and storage. No automatic subscription-to-API switch.
+
+## Next — 0.5.0 · Live conversations and context inspection
 
 **User outcome:** see an answer as it arrives, stop it immediately, and copy code without confusing a preview with a command.
 

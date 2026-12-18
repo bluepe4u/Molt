@@ -2,12 +2,18 @@ use super::panels::{item, segments};
 use super::*;
 use crate::{
     now,
-    provider::{CodexStatus, Model, Provider},
+    provider::{CodexStatus, Gateway, Model, Protocol, Provider},
 };
 use std::{
     collections::BTreeMap,
     sync::{Arc, atomic::AtomicBool, mpsc},
 };
+#[derive(Default)]
+pub(super) struct ApiForm {
+    pub(super) protocol: usize,
+    pub(super) port: String,
+    pub(super) id: String,
+}
 #[derive(Default)]
 pub(super) struct CodexPanel {
     status: Option<CodexStatus>,
@@ -488,6 +494,7 @@ impl Molt {
                 "preferences",
                 self.page as u8,
                 self.overlay.connections,
+                self.overlay.api.is_some(),
                 self.overlay.connection,
             ))
             .auto_shrink([false, false])
@@ -806,7 +813,116 @@ impl Molt {
             About => self.about(ui),
         }
     }
+    fn api_settings(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("API gateways").font(bold(15.)));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Back").clicked() {
+                    self.overlay.api = None;
+                }
+            });
+        });
+        let Some(form) = &mut self.overlay.api else {
+            return;
+        };
+        ui.weak("Use your own trusted local gateway. It handles authentication and API charges. Never enter keys here. Saving sends no request.");
+        ui.add_space(6.);
+        if let Some(i) = segments(ui, &["Anthropic", "OpenAI", "Gemini"], form.protocol)
+            && i != form.protocol
+        {
+            form.protocol = i;
+            form.id.clear();
+        }
+        let protocol = Protocol::ALL[form.protocol];
+        ui.add_space(6.);
+        ui.horizontal(|ui| {
+            ui.monospace("127.0.0.1:");
+            ui.add(
+                TextEdit::singleline(&mut form.port)
+                    .hint_text("Port")
+                    .desired_width(68.)
+                    .char_limit(5),
+            );
+            ui.add(
+                TextEdit::singleline(&mut form.id)
+                    .hint_text("Model ID")
+                    .desired_width(f32::INFINITY)
+                    .char_limit(128),
+            );
+        });
+        let gateway = Gateway {
+            protocol,
+            port: form.port.parse().unwrap_or_default(),
+        };
+        let model = gateway.model(form.id.trim()).ok();
+        let duplicate = model
+            .as_ref()
+            .is_some_and(|m| self.prefs.gateways.contains(m));
+        if duplicate {
+            ui.weak("This gateway and model are already listed.");
+        } else if !form.port.is_empty() && gateway.port == 0 {
+            ui.weak("Enter a port between 1 and 65535.");
+        } else if !form.id.is_empty() && gateway.port != 0 && model.is_none() {
+            ui.weak(
+                "Use a model ID (letters, numbers, dots, dashes or underscores), not a URL or key.",
+            );
+        } else {
+            ui.weak(format!("POST {}", protocol.path("{model}")));
+        }
+        let can_add = model.is_some() && !duplicate;
+        if ui
+            .add_enabled(can_add, Button::new("Add API model"))
+            .clicked()
+            && let Some(model) = model
+        {
+            self.prefs.gateways.push(model);
+            form.id.clear();
+        }
+        if self.prefs.gateways.is_empty() {
+            return;
+        }
+        section(ui, "Available in new chats");
+        let mut remove = None;
+        group(ui, |ui| {
+            for model in &self.prefs.gateways {
+                let Provider::Api(g) = model.provider else {
+                    continue;
+                };
+                setting(
+                    ui,
+                    &model.id,
+                    &format!("{} · 127.0.0.1:{}", g.protocol.name(), g.port),
+                    |ui| {
+                        ui.push_id((g, &model.id), |ui| {
+                            let busy = self
+                                .chats
+                                .iter()
+                                .enumerate()
+                                .any(|(i, c)| c.session.model == *model && self.running(i));
+                            if ui
+                                .add_enabled(!busy, Button::new("Remove"))
+                                .on_hover_text(
+                                    "Keep chat history. Re-add the same endpoint and ID to resume.",
+                                )
+                                .clicked()
+                            {
+                                remove = Some(model.clone());
+                            }
+                        })
+                        .inner
+                    },
+                );
+            }
+        });
+        if let Some(model) = remove {
+            self.prefs.forget_gateway(&model);
+        }
+    }
     fn models(&mut self, ui: &mut Ui) {
+        if self.overlay.api.is_some() {
+            self.api_settings(ui);
+            return;
+        }
         self.overlay.codex.poll(ui.ctx());
         let provider = self.prefs.model.provider;
         let index = CONNECTIONS
@@ -862,6 +978,9 @@ impl Molt {
                     self.overlay.connection = None;
                     self.picker = Default::default();
                 }
+                if ui.button("API gateways").clicked() {
+                    self.overlay.api = Some(ApiForm::default());
+                }
             });
         });
         if !self.overlay.connections {
@@ -894,11 +1013,17 @@ impl Molt {
                     self.overlay.connection = Some(i);
                 }
             }
+            if !self.prefs.gateways.is_empty() {
+                ui.weak(format!(
+                    "{} API models configured · Separate billing",
+                    self.prefs.gateways.len()
+                ));
+            }
             ui.weak("Connections are rechecked before sending. Model availability depends on your plan.");
             return;
         }
         if !openai_ready {
-            ui.weak("Choose a service. Preview routes cannot sign in or send requests.");
+            ui.weak("Choose a service. API gateways are separate from subscription access.");
             for pair in [0, 2] {
                 ui.columns(2, |cols| {
                     for (offset, col) in cols.iter_mut().enumerate() {
@@ -906,8 +1031,8 @@ impl Molt {
                         let (name, _, route) = CONNECTIONS[i];
                         let desc = match route {
                             Some(Provider::Ollama) => "Local server",
-                            Some(_) => "CLI  ·  API preview",
-                            None => "Subscription + API preview",
+                            Some(_) => "CLI  ·  API gateway",
+                            None => "API gateway",
                         };
                         if card(col, i, name, desc, self.overlay.connection == Some(i)).clicked() {
                             self.overlay.connection = Some(i);
@@ -945,11 +1070,18 @@ impl Molt {
                             "Preview",
                         );
                     }
-                    preview(
+                    setting(
                         ui,
                         &format!("{api} API"),
-                        "Separate billing. Credits depend on your account.",
-                        "Preview",
+                        "Local gateway · Separate billing",
+                        |ui| {
+                            if ui.button("Configure API").clicked() {
+                                self.overlay.api = Some(ApiForm {
+                                    protocol: i,
+                                    ..Default::default()
+                                });
+                            }
+                        },
                     );
                 });
             }

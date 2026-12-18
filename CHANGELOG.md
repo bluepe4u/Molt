@@ -4,6 +4,12 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+### 0.4.0 native API contracts
+
+- Configure a trusted [loopback gateway](docs/api-gateways.md) for Anthropic Messages, OpenAI Responses or Gemini generateContent in Settings → Models. No provider keys in Molt. The terminal example supports the same routes with `--api`.
+- Review API billing and the destination for each turn separately from shell approvals. Profiles never replace a subscription or change a default. Removing one preserves chat history without rerouting messages.
+- Return native shell results with their matching call IDs. Keep signatures and replay state out of saved and editable context. Reject ambiguous calls, failed requests and incomplete replies without retrying.
+
 ### 0.3.0 independent harness
 
 - Run the same Rust agent loop with or without the desktop. The terminal example supports direct Ollama inference with an interactive decision per shell script.

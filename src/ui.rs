@@ -112,8 +112,27 @@ fn chip(ui: &Ui, hit: &Response, reduced: bool, c: Palette) -> Color32 {
     c.muted.lerp_to_gamma(c.ink, hover)
 }
 fn provider_icon(p: &Painter, dot: Pos2, provider: crate::provider::Provider, c: Palette) {
+    use crate::provider::{Protocol, Provider};
     match provider {
-        crate::provider::Provider::Claude => {
+        Provider::Api(g) => match g.protocol {
+            Protocol::Anthropic => provider_icon(p, dot, Provider::Claude, c),
+            Protocol::OpenAI => provider_icon(p, dot, Provider::OpenAI, c),
+            Protocol::Gemini => {
+                let mut pts = vec![];
+                for n in 0..8 {
+                    pts.push(
+                        dot + Vec2::angled(n as f32 * std::f32::consts::FRAC_PI_4)
+                            * if n % 2 == 0 { 7. } else { 3. },
+                    );
+                }
+                p.add(Shape::convex_polygon(
+                    pts,
+                    Color32::from_rgb(104, 151, 255),
+                    Stroke::NONE,
+                ));
+            }
+        },
+        Provider::Claude => {
             for n in 0..7 {
                 let v = Vec2::angled(n as f32 * std::f32::consts::PI / 7.) * 6.;
                 p.line_segment([dot - v, dot + v], Stroke::new(1.3_f32, c.accent));
@@ -882,8 +901,7 @@ impl Molt {
         let center = r.right_bottom() - vec2(26., 24.);
         let y = center.y;
         let left = r.left();
-        let valid = self.session().model.valid()
-            && crate::provider::Provider::ACTIVE.contains(&self.session().model.provider);
+        let valid = self.prefs.enabled(&self.session().model);
         let ready = valid
             && self.bench.confirm.is_none()
             && !self.chats[self.active].draft.trim().is_empty();
@@ -1003,6 +1021,8 @@ impl Molt {
             } else {
                 format!("{} working…", model.provider.name())
             }
+        } else if matches!(model.provider, crate::provider::Provider::Api(_)) {
+            format!("API · {}", model.label())
         } else {
             model.label().into()
         };
@@ -1051,12 +1071,23 @@ impl Molt {
             self.popup(Dialog::Model, picker);
         }
         let m = &self.session().meter;
-        let hint = if !valid {
+        let hint = if !valid
+            && matches!(
+                self.session().model.provider,
+                crate::provider::Provider::Api(_)
+            ) {
+            "Reconnect this API in Settings → Models"
+        } else if !valid {
             "Select a supported provider in a new chat"
         } else if self.bench.confirm.is_some() {
             "Review the Git action first"
         } else if running {
             "Esc stops"
+        } else if matches!(
+            self.session().model.provider,
+            crate::provider::Provider::Api(_)
+        ) {
+            "API billing · Confirm before sending"
         } else if self.session().model.ultracode {
             if self.session().model.is_fable() {
                 "Ultracode · Fable billing review"
@@ -1113,6 +1144,7 @@ impl Molt {
     fn send_draft(&mut self, ctx: &Context, consent: Option<crate::provider::Consent>) {
         if self.running(self.active)
             || self.bench.confirm.is_some()
+            || !self.prefs.enabled(&self.session().model)
             || !self.session().model.authorized(consent)
         {
             return;
@@ -1595,6 +1627,66 @@ mod tests {
         assert_eq!(app.prefs.model.id, "gpt-6.3-astra");
         assert_eq!(app.session().model, original);
         assert_eq!(app.chats[0].draft, "keep draft");
+        assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn gateway_form_and_turn_confirmation_are_independent_of_subscription_and_draft() {
+        use crate::provider::{Gateway, Protocol};
+        let (ctx, mut app) = fixture();
+        let original = app.prefs.model.clone();
+        app.chats[0].draft = "leave this unsent".into();
+        click(&mut app, &ctx, "Settings");
+        click(&mut app, &ctx, "Models");
+        click(&mut app, &ctx, "API gateways");
+        click(&mut app, &ctx, "Gemini");
+        let form = app.overlay.api.as_mut().unwrap();
+        form.port = "18181".into();
+        form.id = "test-gemini".into();
+        click(&mut app, &ctx, "Add API model");
+        let gateway = Gateway {
+            protocol: Protocol::Gemini,
+            port: 18181,
+        };
+        let model = gateway.model("test-gemini").unwrap();
+        assert_eq!(app.prefs.gateways, vec![model.clone()]);
+        assert_eq!(app.prefs.model, original);
+        assert_eq!(app.session().model, original);
+        click(&mut app, &ctx, "Back");
+        frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+        click(&mut app, &ctx, "Claude Sonnet 5.5");
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        frame(&mut app, &ctx, vec![Event::Text("test-gem".into())]);
+        click(&mut app, &ctx, "test-gemini");
+        assert_eq!(app.session().model, model);
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        press_enter(&mut app, &ctx);
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let view = press_enter(&mut app, &ctx);
+        center(&view, "Send via API this turn");
+        center(&view, "http://127.0.0.1:18181");
+        click(&mut app, &ctx, "Cancel");
+        assert_eq!(app.chats[0].draft, "leave this unsent");
+        assert!(app.session().history.is_empty());
+        assert!(app.workers.is_empty());
+        app.chats[0].session.submit(
+            "saved message".into(),
+            Some(crate::provider::Consent::Api(gateway)),
+        );
+        click(&mut app, &ctx, "Settings");
+        click(&mut app, &ctx, "Models");
+        click(&mut app, &ctx, "API gateways");
+        click(&mut app, &ctx, "Remove");
+        assert!(!app.prefs.enabled(&model));
+        assert_eq!(app.session().model, model);
+        assert_eq!(app.session().history[0].text, "saved message");
+        app.send_draft(&ctx, Some(crate::provider::Consent::Api(gateway)));
+        assert_eq!(app.chats[0].draft, "leave this unsent");
         assert!(app.workers.is_empty());
     }
     #[test]

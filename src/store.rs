@@ -100,6 +100,14 @@ fn load(root: &Path) -> Result<Snapshot, String> {
             model.ultracode = true;
         }
     }
+    if saved
+        .prefs
+        .gateways
+        .iter()
+        .any(|m| !matches!(m.provider, crate::provider::Provider::Api(_)) || !m.valid())
+    {
+        return Err("Invalid saved API route".into());
+    }
     if saved.active >= saved.chats.len() || !saved.prefs.model.valid() {
         return Err("Invalid saved workspace".into());
     }
@@ -217,6 +225,46 @@ mod tests {
             assert_eq!(m.effort, "xhigh");
             assert!(m.ultracode && !m.authorized(None));
         }
+    }
+    #[test]
+    fn schema_one_without_gateway_profiles_upgrades_and_reopens_disconnected_chats() {
+        use crate::provider::{Consent, Gateway, Protocol};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut data = serde_json::to_value(Snapshot {
+            chats: vec![Chat::new(root.into())],
+            ..Snapshot::default()
+        })
+        .unwrap();
+        data["prefs"].as_object_mut().unwrap().remove("gateways");
+        let path = root.join("sessions.json");
+        fs::write(
+            &path,
+            serde_json::json!({"schema":1,"data":data}).to_string(),
+        )
+        .unwrap();
+        let mut old = load(root).unwrap();
+        assert!(old.prefs.gateways.is_empty());
+        let g = Gateway {
+            port: 12345,
+            protocol: Protocol::OpenAI,
+        };
+        let m = g.model("fixture-model").unwrap();
+        old.prefs.gateways.push(m.clone());
+        old.chats[0].session.model = m.clone();
+        old.chats[0]
+            .session
+            .submit("task".into(), Some(Consent::Api(g)));
+        write(root, &old).unwrap();
+        let mut saved = load(root).unwrap();
+        assert!(saved.prefs.enabled(&m));
+        assert!(!fs::read_to_string(&path).unwrap().contains("consent"));
+        saved.prefs.forget_gateway(&m);
+        write(root, &saved).unwrap();
+        let restored = load(root).unwrap();
+        assert_eq!(restored.chats[0].session.model, m);
+        assert!(!restored.prefs.enabled(&m));
+        assert_eq!(restored.chats[0].session.history[0].text, "task");
     }
     #[test]
     fn restore_drafts_not_authority() {

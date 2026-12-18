@@ -32,12 +32,18 @@ impl ModelPicker {
     fn choices(&self, selected: &Model, locked: bool, prefs: &Preferences) -> Vec<Choice> {
         let mut choices = vec![];
         let q = self.search.trim().to_lowercase();
-        let providers = std::iter::once(selected.provider).chain(
-            Provider::ACTIVE
+        let mut providers = vec![selected.provider];
+        if !locked {
+            for provider in Provider::ACTIVE
                 .into_iter()
-                .filter(|&p| !locked && p != selected.provider),
-        );
-        for provider in providers.filter(|p| Provider::ACTIVE.contains(p)) {
+                .chain(prefs.gateways.iter().map(|m| m.provider))
+            {
+                if !providers.contains(&provider) {
+                    providers.push(provider);
+                }
+            }
+        }
+        for provider in providers.into_iter().filter(|p| *p != Provider::Studio) {
             let primary = selected.provider == provider;
             let base = if primary {
                 selected.clone()
@@ -58,6 +64,9 @@ impl ModelPicker {
                 } else {
                     base.with_id(id)
                 };
+                if matches!(provider, Provider::Api(_)) && !prefs.enabled(&model) {
+                    return;
+                }
                 let route = match provider {
                     Provider::OpenAI => "codex chatgpt",
                     _ => "",
@@ -99,7 +108,11 @@ impl ModelPicker {
             if primary {
                 add(&selected.id, false, false);
             }
-            if provider == Provider::Ollama
+            if matches!(provider, Provider::Api(_)) {
+                for profile in prefs.gateways.iter().filter(|m| m.provider == provider) {
+                    add(&profile.id, false, false);
+                }
+            } else if provider == Provider::Ollama
                 && let Some(Ok(tags)) = &self.found
             {
                 for tag in tags {
@@ -343,9 +356,10 @@ impl ModelPicker {
                         group = Some(model.provider);
                         let r = heading(ui, model.provider.heading(), c);
                         let route = match model.provider {
-                            Provider::OpenAI => "Codex · ChatGPT",
-                            Provider::Claude => "Claude Code",
-                            _ => "",
+                            Provider::OpenAI => "Codex · ChatGPT".into(),
+                            Provider::Claude => "Claude Code".into(),
+                            Provider::Api(g) => format!("127.0.0.1:{}", g.port),
+                            _ => String::new(),
                         };
                         ui.painter().text(
                             r.right_center() - vec2(10., 0.), Align2::RIGHT_CENTER,
@@ -415,7 +429,9 @@ impl ModelPicker {
                         },
                         c.ink,
                     );
-                    let detail = if model.is_fable() {
+                    let detail = if matches!(model.provider, Provider::Api(_)) {
+                        "API"
+                    } else if model.is_fable() {
                         "Max · Pro credits"
                     } else if option.recent && !checked {
                         "Recent"
@@ -637,6 +653,40 @@ fn effort_bar(ui: &mut Ui, model: &Model, c: Palette, reduced: bool) -> Option<M
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn locked_api_chats_never_include_a_different_port_or_the_cli() {
+        use crate::provider::{Gateway, Protocol};
+        let mut prefs = Preferences::default();
+        let g = Gateway {
+            protocol: Protocol::Anthropic,
+            port: 10001,
+        };
+        let a = g.model("claude-fable-5-2").unwrap();
+        let b = g.model("a-second-model").unwrap();
+        let c = Gateway { port: 10002, ..g }.model(&a.id).unwrap();
+        prefs.gateways = vec![a.clone(), b.clone(), c.clone()];
+        prefs.remember(&c);
+        prefs.favorites.push(c.clone());
+        let picker = ModelPicker::default();
+        let choices = picker.choices(&a, true, &prefs);
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].model, a);
+        assert_eq!(choices[1].model, b);
+        assert!(!a.is_fable() && !a.supports_ultracode() && !a.authorized(None));
+        assert!(
+            !picker
+                .choices(&Model::default(), true, &prefs)
+                .iter()
+                .any(|v| matches!(v.model.provider, Provider::Api(_)))
+        );
+        prefs.forget_gateway(&c);
+        assert!(
+            !picker
+                .choices(&a, false, &prefs)
+                .iter()
+                .any(|v| v.model == c)
+        );
+    }
     #[test]
     fn versioned_catalog_recents_and_favorites_are_distinct() {
         let mut prefs = Preferences::default();
