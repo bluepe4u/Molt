@@ -84,10 +84,7 @@ pub(super) fn parse(text: &str) -> Result<Completion, String> {
                 }
             }
             "rate_limit_event" => {
-                if let Ok(mut info) =
-                    serde_json::from_value::<Limit>(event["rate_limit_info"].clone())
-                {
-                    info.observed_at = crate::now();
+                if let Some(info) = Limit::from_event(&event) {
                     limits.push(info);
                 }
             }
@@ -122,6 +119,7 @@ pub(super) fn parse(text: &str) -> Result<Completion, String> {
                         output_tokens: sum("outputTokens"),
                         cache_creation_input_tokens: sum("cacheCreationInputTokens"),
                         cache_read_input_tokens: sum("cacheReadInputTokens"),
+                        reasoning_tokens: None,
                     };
                 }
                 answer = Some(reply);

@@ -61,7 +61,8 @@ Molt owns the loop, not the window or the model provider. It sends the working c
 | Route | Who does what? |
 | --- | --- |
 | **Direct · Ollama** | Molt sends native chat messages and a single `shell` function to the local endpoint. Use a model supporting tools for Ask or Auto inspect. Plan sends no tool definition. Text that looks like JSON is still an answer. |
-| **Native API protocols · [local gateway](docs/api-gateways.md)** | Molt owns the loop and speaks Anthropic Messages, OpenAI Responses or Gemini generateContent. You supply a trusted gateway for upstream access. No subscription fallback or provider keys in Molt. |
+| **Native API · [Direct HTTPS](docs/direct-api.md)** | Molt sends Anthropic Messages, OpenAI Responses or Gemini generateContent over verified HTTPS. A separate OS-stored API key and explicit per-turn confirmation are required. |
+| **Native API · [local gateway](docs/api-gateways.md)** | You supply a trusted gateway for upstream access. No subscription fallback; no OS-stored key is sent to a gateway. |
 | **Subscription bridges · Claude Code and Codex** | Molt runs the outer loop and reviews scripts. The official CLIs handle inference and authentication. They use a strict text proposal rather than the direct tool protocol. They are not raw model APIs. |
 | **Provider-assisted · Ultracode** | After confirmation, Claude Code can also orchestrate its own workflow agents. That inner loop is not the minimal Molt harness. |
 
@@ -92,6 +93,7 @@ Hover over a row to star it, or use **⌘D / Ctrl+D** on the highlighted result.
 | --- | --- | --- |
 | [Claude Code](https://code.claude.com/docs/en/setup) | Install the current native CLI. Run `claude auth login`, then `claude auth status`. For a subscription, select an eligible Claude account rather than API billing. | Versioned Sonnet, Opus, Haiku and Fable choices, including older releases. Available effort levels vary by model. |
 | [OpenAI / Codex](https://developers.openai.com/codex/cli/) | Install the native Codex CLI. Open **Settings → Models → OpenAI · ChatGPT** and choose **Sign in** if needed. | Select GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.1 Terra or GPT-6 Luna. Availability [depends on your plan and client](https://developers.openai.com/codex/models). |
+| [Direct HTTPS](docs/direct-api.md) | No CLI or gateway required. Use a provider API account. | **Settings → Models → Direct API**: save a key to the OS store, choose a model and add the profile. **Verify live…** is optional and may incur charges. |
 | [API gateways](docs/api-gateways.md) | Run a trusted loopback gateway with native API support and upstream authentication. Requires `curl` 7.76+. | **Settings → Models → API gateways**: add the protocol, port and model ID, then pick the API group in a new chat. |
 | [Ollama](https://ollama.com/) | Start the local server at `127.0.0.1:11434` with an installed chat model. | Use **List models** to replace the example tags with your installed models. |
 
@@ -115,7 +117,7 @@ Workflow agents reason over supplied context without native shell or file tools.
 
 **Codex.** Molt requires a ChatGPT login in the CLI’s standard file-backed store. It checks the sign-in type, not your plan balance, and does not read the credential file itself. Codex runs ephemeral, read-only requests in a temporary directory with user config, rules, native shell, code host, hooks and plugins disabled. Only a successful, complete text answer can propose a Molt command. Older CLIs that reject these flags must be updated. The CLI protocol was checked with Codex 0.178.0 and a local mock server, not a paid account.
 
-Ollama needs `curl` 7.76+ and unauthenticated loopback access. Molt doesn't download models, collect provider API keys or fall back to another service. Model listing is on demand and sends no transcript.
+Ollama needs `curl` 7.76+ and unauthenticated loopback access. Molt doesn't download models or fall back to another service. Ollama does not use provider API keys. Model listing is on demand and sends no transcript.
 
 <details>
 <summary>See the model and effort picker</summary>
@@ -130,12 +132,12 @@ Ollama needs `curl` 7.76+ and unauthenticated loopback access. Molt doesn't down
 
 | Family | Subscription | API or local route |
 | --- | --- | --- |
-| Claude Code | Official CLI, using its configured account | Messages via local gateway |
-| Codex / ChatGPT | Official Codex CLI with ChatGPT login | Responses via local gateway |
-| Gemini / Antigravity | Planned, subject to supported access | generateContent via local gateway |
+| Claude Code | Official CLI, using its configured account | Messages via direct HTTPS or gateway |
+| Codex / ChatGPT | Official Codex CLI with ChatGPT login | Responses via direct HTTPS or gateway |
+| Gemini / Antigravity | Planned, subject to supported access | generateContent via direct HTTPS or gateway |
 | Ollama | Not required | Local Ollama server available |
 
-**API billing is separate.** Profiles send nothing when saved. Before each message, confirm the model and local destination for that turn and its follow-ups. Shell scripts still need individual approval. Molt does not install or authenticate the gateway; its operator controls routing, charges and retention. These protocols have been exercised with [local fixtures](tests/gateway.rs), not live cloud accounts. See the [setup, native paths and limitations](docs/api-gateways.md).
+**API billing is separate.** Profiles send nothing when saved. Before each message, confirm the model and destination for that turn and its follow-ups. Shell scripts still need individual approval. The 48 [model profiles](src/provider/api/models.json) specify reasoning controls, context limits and text rates. Unknown model IDs use provider defaults. [Setup and live verification](docs/direct-api.md#verify-live) are separate from offline tests. No live cloud account has been verified for this build.
 
 Subscription access and API billing are separate. Eligibility and promotional credits depend on the provider and account. Old LM Studio history and drafts remain on disk, but that transport is retired. Start a new conversation and explicitly choose a supported provider; Molt does not forward old history.
 
@@ -151,7 +153,7 @@ Subscription access and API billing are separate. Eligibility and promotional cr
 
 Molt starts a fresh `claude -p` process for each inference. It disables project customizations and built-in tools (except `Workflow` after explicit Ultracode confirmation), and requests no CLI session persistence. Use a CLI supporting `--safe-mode`, `--restricted` and `--permission-prompts none`. Managed organizational policies can still apply.
 
-Claude Code controls sign-in, entitlement, retention and billing. One request can take multiple model calls. **Settings → Usage** separates local token totals and reported cost estimates from Claude limit snapshots. A token goal is not a spending cap, and a missing provider event doesn't mean zero usage. Check `/usage` inside Claude Code for current limits. Review [Anthropic’s terms](https://code.claude.com/docs/en/legal-and-compliance) for your use.
+Claude Code controls sign-in, entitlement, retention and billing. One request can take multiple model calls. **Settings → Usage** separates local token totals and reported cost estimates from Claude limit snapshots. A token goal is not a spending cap, and a missing provider event doesn't mean zero usage. The **Plan limits** panel shows recently reported Claude percentages only until reset or 15 minutes after observation. It is not a live account monitor. Codex `exec` supplies tokens, not plan limits. Check `/usage` in Claude Code or `/status` in interactive Codex for current limits. Review [Anthropic’s terms](https://code.claude.com/docs/en/legal-and-compliance) for your use.
 
 </details>
 
@@ -169,6 +171,7 @@ A completed script's status and output go back to the selected provider. Output 
 
 ## What leaves your machine?
 
+- **Direct API keys:** macOS Keychain, Windows Credential Manager or Linux Secret Service (requires an unlocked session keyring). Molt does not put API keys into chat snapshots, CLI arguments or gateway requests. [Credential storage and limitations](docs/direct-api.md#credential-storage).
 - **Model requests:** the chosen provider receives the task, working directory, shell type, relevant conversation context, usage meter and any text you attach. Approved command results and Auto inspect reads can include secrets. Check local servers’ upstream routing and retention settings, too.
 - **Workbench:** previewing a file or browsing a Git diff doesn't add it to the conversation. Choose **Add text to draft** to include a UTF-8 file up to 64 KiB. Review the draft before sending.
 - **Local history:** Molt stores drafts, settings, conversations and command output as **plaintext** in `~/.molt/sessions.json`. Upgrading from 0.2 also keeps a plaintext `sessions.pre-schema-1.json` backup. Neither archiving nor moving to Trash deletes the underlying data. Only one window writes at a time. Neither running tasks nor approvals resume after restart.
@@ -183,7 +186,7 @@ Molt is named for the way a crab sheds its old shell. **Pip** splits the shell a
 - **Conversation:** use the dots along the left edge to jump between turns. Assistant replies support headings, lists, inline emphasis, simple tables and copyable code fences. Proposals and shell output stay literal.
 - **Workbench:** open project actions in the upper right. Filter the current folder in Files. Terminal and web preview show the intended layout but do not launch anything. MCP servers, Skills and controls marked **Preview** are also inactive.
 - **Git:** compare working and staged diffs, inspect history, stage or unstage files, commit the index and create or switch branches. Check the folder and arguments before **Apply once**. **Esc** cancels a pending Git confirmation first. Git may use local configuration and hooks.
-- **Usage:** click **Claude plan** in the sidebar or the meter under the composer to review totals across saved chats, including archives, grouped by provider and model.
+- **Usage:** Settings → Usage separates reported list prices from API estimates. The separate **API equivalent** shows the hypothetical API value of Claude Code and Codex activity, not fees, savings or quota. Expand a model for coverage, uncached input, cache reads/writes and reasoning included in output. For a shortcut, click **Plan limits** in the sidebar or the meter under the composer to review totals across saved chats, including archives, grouped by provider and model.
 
 | Action | macOS | Windows / Linux |
 | --- | --- | --- |
@@ -203,13 +206,14 @@ Molt is named for the way a crab sheds its old shell. **Pip** splits the shell a
 | Claude Code rejects a flag or sign-in | Update the native CLI and check `claude auth status` in a terminal. Molt won't retry with weaker restrictions. |
 | Codex rejects the request | Update the native CLI. Confirm `codex login status` reports ChatGPT, not an API key. Verify that the selected model is available in Codex. |
 | Local model list is empty | Check the server port, loaded model and `curl --version`. Check `ollama list` and select **List models** again. |
-| API request fails | Verify the loopback port, provider-specific POST path, exact model ID and upstream access. A chat-completions-only proxy does not support OpenAI Responses. [Protocol requirements](docs/api-gateways.md#protocol-contract). |
+| Direct HTTPS fails | Check the OS credential store, API account and model ID. [Run an isolated check](docs/direct-api.md#verify-live) only if you accept potential charges. |
+| Gateway request fails | Verify the loopback port, provider-specific POST path, exact model ID and upstream access. A chat-completions-only proxy does not support OpenAI Responses. [Protocol requirements](docs/api-gateways.md#protocol-contract). |
 | Git panel asks for the repository root | Open the directory reported by `git rev-parse --show-toplevel`, not a subfolder. |
 | A window says it isn't saving | Check for another Molt window, folder permissions and available space. Preserve a copy of the history file before troubleshooting. |
 
 ## Development and performance
 
-The stripped macOS arm64 **0.4.0 client measured 5.77 MiB**, including the UI, fonts and harness. This excludes Claude Code, Codex, `curl`, gateways, local model servers and weights. See [measurements and methodology](docs/performance.md) for the comparison with Freehand and the open CPU/RAM checks.
+The stripped macOS arm64 **0.4.0 client measured 7.89 MiB**, including the UI, fonts and harness. This excludes Claude Code, Codex, `curl`, gateways, local model servers and weights. See [measurements and methodology](docs/performance.md) for the comparison with Freehand and the open CPU/RAM checks.
 
 The [roadmap](ROADMAP.md) prioritizes harness qualification and direct inference before streaming and rich replies. This build does not include an embedded terminal, checkpoints, remote Git operations or installers. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
 

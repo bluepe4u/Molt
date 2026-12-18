@@ -6,7 +6,11 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ### 0.4.0 native API contracts
 
-- Configure a trusted [loopback gateway](docs/api-gateways.md) for Anthropic Messages, OpenAI Responses or Gemini generateContent in Settings → Models. No provider keys in Molt. The terminal example supports the same routes with `--api`.
+- Compare Claude Code and Codex token usage with standard API prices in Settings → Usage, separate from reported prices and API spend. Plan limits hides expired and stale Claude percentages and identifies missing Codex quota data.
+- Use [direct HTTPS](docs/direct-api.md) with API keys in macOS Keychain, Windows Credential Manager or Linux Secret Service. Save, check and remove keys separately from model profiles. An opt-in, potentially billable verification prompt contains no project or chat context.
+- Choose provider-specific reasoning settings for known models in either API route. Track cache reads, cache writes, uncached input and reasoning within output. Separate reported prices from estimated API cost and unpriced calls.
+
+- Configure a trusted [loopback gateway](docs/api-gateways.md) for Anthropic Messages, OpenAI Responses or Gemini generateContent in Settings → Models. No saved keys are sent to gateways. The terminal example supports the same routes with `--api`.
 - Review API billing and the destination for each turn separately from shell approvals. Profiles never replace a subscription or change a default. Removing one preserves chat history without rerouting messages.
 - Return native shell results with their matching call IDs. Keep signatures and replay state out of saved and editable context. Reject ambiguous calls, failed requests and incomplete replies without retrying.
 

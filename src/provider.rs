@@ -1,7 +1,7 @@
 //! One inference per request. Only the harness can turn a proposal into a reviewed job.
 mod api;
 pub(crate) use api::NativeCall;
-pub use api::{Gateway, Protocol};
+pub use api::{Gateway, KeyAction, Profile, Protocol, verify};
 mod codex;
 mod ollama;
 pub use codex::{CodexStatus, codex_connection};
@@ -34,10 +34,18 @@ pub enum Provider {
     OpenAI,
     Ollama,
     Api(Gateway),
+    Direct(Protocol),
     // Retained only to deserialize old sessions. No transport or automatic fallback.
     Studio,
 }
 impl Provider {
+    pub fn protocol(self) -> Option<Protocol> {
+        match self {
+            Self::Direct(p) => Some(p),
+            Self::Api(g) => Some(g.protocol),
+            _ => None,
+        }
+    }
     pub const ACTIVE: [Self; 3] = [Self::Claude, Self::OpenAI, Self::Ollama];
     pub fn name(self) -> &'static str {
         match self {
@@ -46,6 +54,7 @@ impl Provider {
             Self::Ollama => "Ollama",
             Self::Studio => "LM Studio",
             Self::Api(g) => g.protocol.name(),
+            Self::Direct(p) => p.name(),
         }
     }
     pub fn heading(self) -> &'static str {
@@ -58,7 +67,7 @@ impl Provider {
         match self {
             Self::Claude => CLAUDE,
             Self::OpenAI => OPENAI,
-            Self::Ollama | Self::Studio | Self::Api(_) => &[],
+            Self::Ollama | Self::Studio | Self::Api(_) | Self::Direct(_) => &[],
         }
     }
     pub fn catalog(self) -> impl Iterator<Item = &'static str> {
@@ -87,6 +96,9 @@ impl Provider {
             }
             Self::Ollama => {
                 "Start Ollama on 127.0.0.1:11434. Use List models to find installed tags. No models are downloaded by Molt."
+            }
+            Self::Direct(_) => {
+                "Configure an OS-stored provider key in Settings → Models → Direct API."
             }
             Self::Api(_) => "Connect a trusted loopback API gateway in Settings → Models.",
             Self::Studio => "Legacy conversation. Start a new chat with a supported connection.",
@@ -143,6 +155,8 @@ const OPENAI: &[Pin] = &[
 
 pub fn effort_name(effort: &str) -> &'static str {
     match effort {
+        "none" => "Off",
+        "minimal" => "Minimal",
         "low" => "Low",
         "medium" => "Medium",
         "high" => "High",
@@ -188,8 +202,11 @@ impl Model {
                 .all(|c| c.is_ascii_alphanumeric() || "_.-:/@".contains(c))
     }
     pub fn valid(&self) -> bool {
-        if let Provider::Api(gateway) = self.provider {
-            return gateway.valid_id(&self.id) && self.effort == "auto" && !self.ultracode;
+        if self.provider.protocol().is_some() {
+            return api::valid_id(&self.id)
+                && !matches!(self.provider,Provider::Api(g) if g.port==0)
+                && !self.ultracode
+                && (self.effort == "auto" || self.efforts().contains(&self.effort.as_str()));
         }
         Self::valid_id(&self.id)
             && matches!(
@@ -218,6 +235,9 @@ impl Model {
         }
     }
     pub fn efforts(&self) -> &'static [&'static str] {
+        if let Some(profile) = self.profile() {
+            return &profile.efforts;
+        }
         self.provider
             .models()
             .iter()
@@ -230,6 +250,9 @@ impl Model {
                 |m| m.2,
             )
     }
+    pub fn same_route_model(&self, other: &Self) -> bool {
+        self.provider == other.provider && self.id == other.id
+    }
     pub fn with_id(&self, id: &str) -> Self {
         let mut result = Self {
             id: id.into(),
@@ -238,7 +261,12 @@ impl Model {
         let levels = result.efforts();
         result.ultracode &= result.supports_ultracode();
         if !levels.contains(&self.effort.as_str()) {
-            result.effort = if levels.is_empty() { "auto" } else { "high" }.into();
+            result.effort = if levels.is_empty() || self.provider.protocol().is_some() {
+                "auto"
+            } else {
+                "high"
+            }
+            .into();
         }
         result
     }
@@ -247,10 +275,35 @@ impl Model {
 #[derive(Deserialize, Default, Debug)]
 #[serde(default)]
 pub struct Usage {
+    pub reasoning_tokens: Option<u64>,
     pub input_tokens: u64,
     pub cache_creation_input_tokens: u64,
     pub cache_read_input_tokens: u64,
     pub output_tokens: u64,
+}
+impl Usage {
+    pub(crate) fn inclusive(
+        input: u64,
+        output: u64,
+        cache: u64,
+        reasoning: Option<u64>,
+    ) -> Result<Self, String> {
+        if cache > input || reasoning.is_some_and(|n| n > output) {
+            return Err("Inconsistent API token usage.".into());
+        }
+        Ok(Self {
+            input_tokens: input - cache,
+            cache_read_input_tokens: cache,
+            output_tokens: output,
+            reasoning_tokens: reasoning,
+            ..Default::default()
+        })
+    }
+    pub fn context(&self) -> u64 {
+        self.input_tokens
+            .saturating_add(self.cache_read_input_tokens)
+            .saturating_add(self.cache_creation_input_tokens)
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -261,6 +314,47 @@ pub struct Limit {
     pub resets_at: Option<u64>,
     #[serde(default)]
     pub observed_at: u64,
+}
+impl Limit {
+    fn from_event(event: &Value) -> Option<Self> {
+        let mut info: Self = serde_json::from_value(event["rate_limit_info"].clone()).ok()?;
+        if info.status.trim().is_empty()
+            || info.status.len() > 80
+            || info.rate_limit_type.as_ref().is_some_and(|s| s.len() > 80)
+        {
+            return None;
+        }
+        info.observed_at = crate::now();
+        info.utilization = info.utilization.filter(|v| (0.0..=1.0).contains(v));
+        Some(info)
+    }
+    pub fn age_label(&self, now: u64) -> String {
+        if self.resets_at.is_some_and(|at| at <= now) {
+            return "Window expired".into();
+        }
+        let Some(age) = now
+            .checked_sub(self.observed_at)
+            .filter(|_| self.observed_at > 0)
+        else {
+            return "Time unknown".into();
+        };
+        match age {
+            0..=59 => "Just reported".into(),
+            60..=899 => format!("{}m ago", age / 60),
+            900..=3599 => format!("Stale · {}m ago", age / 60),
+            _ => format!("Stale · {}h ago", age / 3600),
+        }
+    }
+    pub fn recent_utilization(&self, now: u64) -> Option<f64> {
+        self.utilization.filter(|v| {
+            self.observed_at > 0
+                && now
+                    .checked_sub(self.observed_at)
+                    .is_some_and(|age| age < 900)
+                && self.resets_at.is_none_or(|t| t > now)
+                && (0.0..=1.0).contains(v)
+        })
+    }
 }
 #[derive(Debug, Default)]
 pub(crate) enum Intent {
@@ -288,6 +382,8 @@ pub struct Completion {
     #[serde(default)]
     pub usage: Usage,
     pub total_cost_usd: Option<f64>,
+    #[serde(rename = "modelUsage")]
+    pub(crate) model_usage: Option<Box<Value>>,
     #[serde(skip)]
     pub limits: Vec<Limit>,
 }
@@ -314,6 +410,7 @@ impl Completion {
             result,
             usage: Usage::default(),
             total_cost_usd: None,
+            model_usage: None,
             limits: vec![],
         }
     }
@@ -328,11 +425,8 @@ impl Completion {
             let event: Value = serde_json::from_str(line).map_err(|_| invalid)?;
             match event["type"].as_str().ok_or(invalid)? {
                 "rate_limit_event" => {
-                    if let Ok(mut info) =
-                        serde_json::from_value::<Limit>(event["rate_limit_info"].clone())
-                    {
-                        info.observed_at = crate::now();
-                        limits.push(info)
+                    if let Some(info) = Limit::from_event(&event) {
+                        limits.push(info);
                     }
                 }
                 "result" if answer.is_none() => {
@@ -430,6 +524,7 @@ pub fn discover_ollama() -> Result<Vec<String>, String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Consent {
     Api(Gateway),
+    Direct(Protocol),
     Fable(Tier),
     Workflows(Option<Tier>),
 }
@@ -438,8 +533,11 @@ impl Model {
         if let Provider::Api(gateway) = self.provider {
             return grant == Some(Consent::Api(gateway));
         }
+        if let Provider::Direct(p) = self.provider {
+            return grant == Some(Consent::Direct(p));
+        }
         match grant {
-            Some(Consent::Api(_)) => false,
+            Some(Consent::Api(_) | Consent::Direct(_)) => false,
             None => !self.ultracode && !self.is_fable(),
             Some(Consent::Fable(_)) => !self.ultracode && self.is_fable(),
             Some(Consent::Workflows(tier)) => self.ultracode && self.is_fable() == tier.is_some(),
@@ -470,7 +568,7 @@ pub(crate) fn ask(
             ask_claude(Command::new(cli), model, cwd, request.encoded, stop)
         }
         Provider::Ollama => ollama::ask(request, stop),
-        Provider::Api(gateway) => api::ask(gateway, request, stop),
+        Provider::Api(_) | Provider::Direct(_) => api::ask(request, stop),
         Provider::Studio => Err(model.provider.instructions().into()),
     }
 }
@@ -571,6 +669,27 @@ mod tests {
         ] {
             assert!(ollama::parse(&bad).is_err());
         }
+    }
+    #[test]
+    fn only_recent_unexpired_and_valid_quota_snapshots_show_a_percentage() {
+        let mut info = Limit {
+            status: "allowed".into(),
+            rate_limit_type: Some("five_hour".into()),
+            utilization: Some(0.6),
+            resets_at: Some(20_000),
+            observed_at: 10_000,
+        };
+        assert_eq!(info.recent_utilization(10_899), Some(0.6));
+        assert!(info.recent_utilization(10_900).is_none());
+        assert!(info.age_label(10_900).contains("Stale"));
+        assert!(info.recent_utilization(9999).is_none());
+        info.resets_at = Some(10_001);
+        assert!(info.recent_utilization(10_001).is_none());
+        assert_eq!(info.age_label(10_001), "Window expired");
+        info.observed_at = 0;
+        assert!(info.recent_utilization(50).is_none());
+        let invalid = json!({"rate_limit_info":{"status":"allowed","utilization":50.0}});
+        assert!(Limit::from_event(&invalid).unwrap().utilization.is_none());
     }
     #[test]
     fn limits_are_optional_and_not_a_final_answer() {

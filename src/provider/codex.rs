@@ -188,6 +188,9 @@ enum Item {
 struct Counts {
     input_tokens: u64,
     output_tokens: u64,
+    #[serde(default)]
+    cached_input_tokens: u64,
+    reasoning_output_tokens: Option<u64>,
 }
 
 fn parse(text: &str) -> Result<Completion, String> {
@@ -229,12 +232,14 @@ fn parse(text: &str) -> Result<Completion, String> {
                     is_error: false,
                     stop_reason: Some("end_turn".into()),
                     result: answer.ok_or(invalid)?,
-                    usage: Usage {
-                        input_tokens: usage.input_tokens,
-                        output_tokens: usage.output_tokens,
-                        ..Default::default()
-                    },
+                    usage: Usage::inclusive(
+                        usage.input_tokens,
+                        usage.output_tokens,
+                        usage.cached_input_tokens,
+                        usage.reasoning_output_tokens,
+                    )?,
                     total_cost_usd: None,
+                    model_usage: None,
                     limits: Vec::new(),
                 });
             }

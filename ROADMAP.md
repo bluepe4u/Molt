@@ -13,7 +13,7 @@ Molt should let someone open a repository, understand a proposed change, authori
 | 0.1.0 · One shell | Historical prototype, not tagged | Native desktop, Claude Code, model-managed context, command review and cancellation. |
 | 0.2.0 · Workbench | Internal milestone, not released | Concurrent chats across Claude Code, Codex and Ollama; local history, model and usage controls, Ask/Plan/Auto inspect, files and Git, dark UI and animated Pip. |
 | 0.3.0 · Independent harness | Internal milestone, not released | GUI-free library, one-shell review, editable context and native Ollama tool requests. |
-| 0.4.0 · Provider contracts | Current source, not released | Native Anthropic, OpenAI and Gemini protocols through explicitly configured local gateways. |
+| 0.4.0 · Provider contracts | Current source, not released | Native Anthropic, OpenAI and Gemini protocols via direct HTTPS with OS credential storage or explicitly configured local gateways. |
 | 0.5–0.9 · Daily use | Proposed sequence | Streaming, local data ownership, recovery, parallel projects, distribution and compatibility. |
 | 1.0.0 · Stable desktop | Conditional on evidence | A supported workflow across Windows, Linux and macOS, with documented upgrade guarantees. |
 
@@ -52,9 +52,11 @@ All five rows remain release checks. P0 failures interrupt feature development. 
 
 Add native message, usage and tool-result mapping for hosted APIs only where supported access and credential handling have been agreed. Keep subscription bridges and provider-assisted workflows separate. No credential extraction, billing fallback or new provider families. **Exit test:** swap the adapter without changing the runner, review logic or editable context; verify native call IDs, malformed frames, request counts and cancellation against offline fixtures.
 
-[Local gateway profiles](docs/api-gateways.md) implement the protocol layer without Molt handling any provider keys. Both hosts use the same jobs. The [HTTP fixtures](tests/gateway.rs) exercise Anthropic Messages, OpenAI Responses and Gemini generateContent, including per-turn destination review, denial and tool result correlation. The desktop can remove a profile without moving or deleting its chats.
+[Direct HTTPS](docs/direct-api.md) uses the OS credential store; [local gateway profiles](docs/api-gateways.md) never receive these credentials. Model-specific effort and text rates are pinned in a 48-profile catalog. Both hosts use the same jobs. The [HTTP fixtures](tests/gateway.rs) exercise Anthropic Messages, OpenAI Responses and Gemini generateContent, including per-turn destination review, denial and tool result correlation. The desktop can remove a profile without moving or deleting its chats.
 
-**Still open:** qualify the exact upstream protocol variants, usage reports and supported models with explicit account-holder consent. Verify all three platforms. Direct hosted HTTPS with in-app credentials is **not** implemented; it would require a separate decision on authentication, billing and storage. No automatic subscription-to-API switch.
+**Deferred release qualification:** [GitHub issue #1](https://github.com/bluepe4u/Molt/issues/1) tracks live API inference, usage and OS credential testing with explicit account-holder consent. This does not block starting 0.5 development. Verify all three platforms. Test the OS-specific key storage lifecycle, live text and tool calls, usage and stop behavior independently. No automatic subscription-to-API switch.
+
+CLI usage has a separate [API-equivalent comparison](docs/direct-api.md#api-equivalent-for-cli-usage). Claude plan snapshots are opportunistic. Account-scoped refresh and Codex quota windows remain follow-ups, not part of the native inference exit test.
 
 ## Next — 0.5.0 · Live conversations and context inspection
 
@@ -89,4 +91,4 @@ Ship only when a release candidate meets all of these conditions:
 - **Efficiency:** compare like-for-like builds. Retain the reference macOS arm64 client size target below 14,261,520 bytes. Demonstrate lower mean idle CPU and summed RSS than Freehand on each supported target; publish matched active CPU, elapsed time and peak RSS separately. Missing or inconclusive data is not a pass.
 - **Support:** document compatibility, migration, recovery, licensing, provider limits and known issues. Publish checksums and repeat the release checks on the exact final build.
 
-After 1.0, prioritize compatible fixes, then evaluate remote Git workflows, additional keyless provider adapters and richer previews based on use. No standing shell grants, background model polling, bundled Electron runtime or Molt-managed provider credentials are planned.
+After 1.0, prioritize compatible fixes, then evaluate remote Git workflows, additional keyless provider adapters and richer previews based on use. No standing shell grants, background model polling, bundled Electron runtime or plaintext credential storage are planned.

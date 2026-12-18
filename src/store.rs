@@ -104,7 +104,7 @@ fn load(root: &Path) -> Result<Snapshot, String> {
         .prefs
         .gateways
         .iter()
-        .any(|m| !matches!(m.provider, crate::provider::Provider::Api(_)) || !m.valid())
+        .any(|m| m.provider.protocol().is_none() || !m.valid())
     {
         return Err("Invalid saved API route".into());
     }

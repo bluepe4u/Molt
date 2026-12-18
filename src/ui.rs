@@ -1,4 +1,5 @@
 mod dialogs;
+mod direct;
 pub(crate) mod panels;
 mod picker;
 mod reply;
@@ -114,24 +115,26 @@ fn chip(ui: &Ui, hit: &Response, reduced: bool, c: Palette) -> Color32 {
 fn provider_icon(p: &Painter, dot: Pos2, provider: crate::provider::Provider, c: Palette) {
     use crate::provider::{Protocol, Provider};
     match provider {
-        Provider::Api(g) => match g.protocol {
-            Protocol::Anthropic => provider_icon(p, dot, Provider::Claude, c),
-            Protocol::OpenAI => provider_icon(p, dot, Provider::OpenAI, c),
-            Protocol::Gemini => {
-                let mut pts = vec![];
-                for n in 0..8 {
-                    pts.push(
-                        dot + Vec2::angled(n as f32 * std::f32::consts::FRAC_PI_4)
-                            * if n % 2 == 0 { 7. } else { 3. },
-                    );
+        Provider::Api(crate::provider::Gateway { protocol, .. }) | Provider::Direct(protocol) => {
+            match protocol {
+                Protocol::Anthropic => provider_icon(p, dot, Provider::Claude, c),
+                Protocol::OpenAI => provider_icon(p, dot, Provider::OpenAI, c),
+                Protocol::Gemini => {
+                    let mut pts = vec![];
+                    for n in 0..8 {
+                        pts.push(
+                            dot + Vec2::angled(n as f32 * std::f32::consts::FRAC_PI_4)
+                                * if n % 2 == 0 { 7. } else { 3. },
+                        );
+                    }
+                    p.add(Shape::convex_polygon(
+                        pts,
+                        Color32::from_rgb(104, 151, 255),
+                        Stroke::NONE,
+                    ));
                 }
-                p.add(Shape::convex_polygon(
-                    pts,
-                    Color32::from_rgb(104, 151, 255),
-                    Stroke::NONE,
-                ));
             }
-        },
+        }
         Provider::Claude => {
             for n in 0..7 {
                 let v = Vec2::angled(n as f32 * std::f32::consts::PI / 7.) * 6.;
@@ -574,7 +577,7 @@ impl Molt {
         text(
             &p,
             plan.left_center() + vec2(28., 0.),
-            "Claude plan",
+            "Plan limits",
             12.,
             c.muted,
         );
@@ -1021,6 +1024,8 @@ impl Molt {
             } else {
                 format!("{} working…", model.provider.name())
             }
+        } else if matches!(model.provider, crate::provider::Provider::Direct(_)) {
+            format!("Direct · {}", model.label())
         } else if matches!(model.provider, crate::provider::Provider::Api(_)) {
             format!("API · {}", model.label())
         } else {
@@ -1071,11 +1076,7 @@ impl Molt {
             self.popup(Dialog::Model, picker);
         }
         let m = &self.session().meter;
-        let hint = if !valid
-            && matches!(
-                self.session().model.provider,
-                crate::provider::Provider::Api(_)
-            ) {
+        let hint = if !valid && self.session().model.provider.protocol().is_some() {
             "Reconnect this API in Settings → Models"
         } else if !valid {
             "Select a supported provider in a new chat"
@@ -1083,10 +1084,7 @@ impl Molt {
             "Review the Git action first"
         } else if running {
             "Esc stops"
-        } else if matches!(
-            self.session().model.provider,
-            crate::provider::Provider::Api(_)
-        ) {
+        } else if self.session().model.provider.protocol().is_some() {
             "API billing · Confirm before sending"
         } else if self.session().model.ultracode {
             if self.session().model.is_fable() {
@@ -1628,6 +1626,62 @@ mod tests {
         assert_eq!(app.session().model, original);
         assert_eq!(app.chats[0].draft, "keep draft");
         assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn direct_key_and_probe_are_not_chat_content_or_consent() {
+        use crate::provider::{Protocol, Provider};
+        let (ctx, mut app) = fixture();
+        app.chats[0].draft = "never share".into();
+        click(&mut app, &ctx, "Settings");
+        click(&mut app, &ctx, "Models");
+        click(&mut app, &ctx, "Direct API");
+        click(&mut app, &ctx, "OpenAI");
+        click(&mut app, &ctx, "New API key");
+        let secret = "sk-proj-ui-test-only";
+        frame(&mut app, &ctx, vec![Event::Paste(secret.into())]);
+        let out = frame(&mut app, &ctx, vec![]);
+        assert!(
+            !out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.text().contains(secret)))
+        );
+        assert!(!serde_json::to_string(&app.prefs).unwrap().contains(secret));
+        assert!(!serde_json::to_string(&app.chats).unwrap().contains(secret));
+        click(&mut app, &ctx, "Save");
+        click(&mut app, &ctx, "Cancel");
+        app.overlay.direct.as_mut().unwrap().id = "gpt-5.4".into();
+        click(&mut app, &ctx, "Verify live…");
+        click(&mut app, &ctx, "Cancel");
+        click(&mut app, &ctx, "Add direct model");
+        let expected = Protocol::OpenAI.direct("gpt-5.4").unwrap();
+        assert!(app.prefs.enabled(&expected));
+        assert_eq!(app.prefs.model.provider, Provider::Claude);
+        click(&mut app, &ctx, "Back");
+        frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+        click(&mut app, &ctx, "Claude Sonnet 5.5");
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        frame(&mut app, &ctx, vec![Event::Text("gpt-5.".into())]);
+        click(&mut app, &ctx, "gpt-5.4");
+        assert_eq!(app.session().model, expected);
+        click(&mut app, &ctx, "Direct · gpt-5.4");
+        click(&mut app, &ctx, "High");
+        assert_eq!(app.session().model.effort, "high");
+        assert!(app.prefs.enabled(&app.session().model));
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        press_enter(&mut app, &ctx);
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let view = press_enter(&mut app, &ctx);
+        center(&view, "api.openai.com");
+        center(&view, "Send via direct API");
+        click(&mut app, &ctx, "Cancel");
+        assert_eq!(app.chats[0].draft, "never share");
+        assert!(app.session().history.is_empty() && app.workers.is_empty());
     }
     #[test]
     fn gateway_form_and_turn_confirmation_are_independent_of_subscription_and_draft() {

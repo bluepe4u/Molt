@@ -1,5 +1,72 @@
 use super::panels::{item, segments};
 use super::*;
+use crate::agent::{Details, Meter};
+
+fn usage_details(ui: &mut Ui, d: &Details, calls: usize) {
+    ui.horizontal_wrapped(|ui| {
+        for (label, n) in [
+            ("Uncached input", d.input),
+            ("Cache read", d.read),
+            ("Cache write", d.write),
+            ("Output", d.output),
+        ] {
+            ui.weak(label);
+            ui.strong(n.to_string());
+            ui.add_space(8.);
+        }
+    });
+    ui.weak(if d.reasoning_calls == 0 {
+        "Reasoning tokens not reported".into()
+    } else {
+        format!(
+            "Reasoning: {} included in output · reported for {} of {calls} calls",
+            d.reasoning, d.reasoning_calls
+        )
+    });
+    if d.calls < calls {
+        ui.weak(format!(
+            "Token breakdown available for {} of {calls} calls. Earlier history has totals only.",
+            d.calls
+        ));
+    }
+    let missing = d
+        .calls
+        .saturating_sub(d.reported_calls.saturating_add(d.estimated_calls));
+    if missing > 0 {
+        ui.weak(format!(
+            "{missing} calls without a reported price or API bill estimate."
+        ));
+    }
+}
+fn equivalent_label(d: &Details) -> String {
+    if d.equivalent_calls == 0 {
+        "Not priced".into()
+    } else {
+        format!("~${:.6}", d.equivalent_usd)
+    }
+}
+fn comparison(ui: &mut Ui, d: &Details) {
+    if d.cli_calls == 0 {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.strong("API equivalent");
+        ui.label(RichText::new(equivalent_label(d)).strong());
+        ui.weak(format!(
+            "{} of {} CLI calls",
+            d.equivalent_calls, d.cli_calls
+        ));
+    });
+    ui.weak("Claude Code and Codex at API rates · Not a charge or plan limit");
+}
+fn estimate_label(d: &Details) -> String {
+    if d.estimated_calls > 0 {
+        format!("~${:.6}", d.estimated_usd)
+    } else {
+        "Not priced".into()
+    }
+}
+
 use crate::{
     now,
     provider::{CodexStatus, Gateway, Model, Protocol, Provider},
@@ -495,6 +562,7 @@ impl Molt {
                 self.page as u8,
                 self.overlay.connections,
                 self.overlay.api.is_some(),
+                self.overlay.direct.is_some(),
                 self.overlay.connection,
             ))
             .auto_shrink([false, false])
@@ -878,7 +946,12 @@ impl Molt {
             self.prefs.gateways.push(model);
             form.id.clear();
         }
-        if self.prefs.gateways.is_empty() {
+        if !self
+            .prefs
+            .gateways
+            .iter()
+            .any(|m| matches!(m.provider, Provider::Api(_)))
+        {
             return;
         }
         section(ui, "Available in new chats");
@@ -894,11 +967,9 @@ impl Molt {
                     &format!("{} · 127.0.0.1:{}", g.protocol.name(), g.port),
                     |ui| {
                         ui.push_id((g, &model.id), |ui| {
-                            let busy = self
-                                .chats
-                                .iter()
-                                .enumerate()
-                                .any(|(i, c)| c.session.model == *model && self.running(i));
+                            let busy = self.chats.iter().enumerate().any(|(i, c)| {
+                                c.session.model.same_route_model(model) && self.running(i)
+                            });
                             if ui
                                 .add_enabled(!busy, Button::new("Remove"))
                                 .on_hover_text(
@@ -919,6 +990,10 @@ impl Molt {
         }
     }
     fn models(&mut self, ui: &mut Ui) {
+        if self.overlay.direct.is_some() {
+            self.direct_settings(ui);
+            return;
+        }
         if self.overlay.api.is_some() {
             self.api_settings(ui);
             return;
@@ -978,6 +1053,9 @@ impl Molt {
                     self.overlay.connection = None;
                     self.picker = Default::default();
                 }
+                if ui.button("Direct API").clicked() {
+                    self.overlay.direct = Some(Default::default());
+                }
                 if ui.button("API gateways").clicked() {
                     self.overlay.api = Some(ApiForm::default());
                 }
@@ -1031,8 +1109,8 @@ impl Molt {
                         let (name, _, route) = CONNECTIONS[i];
                         let desc = match route {
                             Some(Provider::Ollama) => "Local server",
-                            Some(_) => "CLI  ·  API gateway",
-                            None => "API gateway",
+                            Some(_) => "CLI  ·  API",
+                            None => "Direct API · Gateway",
                         };
                         if card(col, i, name, desc, self.overlay.connection == Some(i)).clicked() {
                             self.overlay.connection = Some(i);
@@ -1070,6 +1148,16 @@ impl Molt {
                             "Preview",
                         );
                     }
+                    setting(
+                        ui,
+                        &format!("{api} · Direct API"),
+                        "OS credential store · Separate billing",
+                        |ui| {
+                            if ui.button("Direct HTTPS").clicked() {
+                                self.overlay.direct = Some(super::direct::DirectForm::new(i));
+                            }
+                        },
+                    );
                     setting(
                         ui,
                         &format!("{api} API"),
@@ -1128,7 +1216,8 @@ impl Molt {
         }
     }
     fn usage(&mut self, ui: &mut Ui) {
-        let mut totals: BTreeMap<&str, (u64, usize, Option<f64>)> = BTreeMap::new();
+        let mut totals: BTreeMap<&str, Meter> = BTreeMap::new();
+        let mut details = Details::default();
         let mut tokens = 0_u64;
         let mut calls = 0_usize;
         let mut cost = None;
@@ -1139,10 +1228,12 @@ impl Molt {
             }
             for (key, m) in &chat.session.usage {
                 let row = totals.entry(key).or_default();
-                row.0 = row.0.saturating_add(m.tokens);
-                row.1 = row.1.saturating_add(m.calls);
+                row.tokens = row.tokens.saturating_add(m.tokens);
+                row.calls = row.calls.saturating_add(m.calls);
+                row.details.add(&m.details);
+                details.add(&m.details);
                 if let Some(price) = m.list_usd {
-                    *row.2.get_or_insert(0.) += price;
+                    *row.list_usd.get_or_insert(0.) += price;
                     *cost.get_or_insert(0.) += price;
                 }
                 tokens = tokens.saturating_add(m.tokens);
@@ -1158,13 +1249,21 @@ impl Molt {
         section(ui, "All saved conversations");
         group(ui, |ui| {
             ui.add_space(14.);
-            ui.weak("Reported list prices  ·  all time");
-            ui.label(
-                RichText::new(
-                    cost.map_or_else(|| "Not reported".into(), |price| format!("${price:.4}")),
-                )
-                .font(bold(28.)),
-            );
+            ui.columns(2, |cols| {
+                cols[0].weak("Reported list price");
+                cols[0].label(
+                    RichText::new(
+                        cost.map_or_else(|| "Not reported".into(), |v| format!("${v:.6}")),
+                    )
+                    .font(bold(19.)),
+                );
+                cols[1].weak("Estimated API cost");
+                cols[1].label(RichText::new(estimate_label(&details)).font(bold(19.)));
+            });
+            if details.cli_calls > 0 {
+                ui.add_space(12.);
+                comparison(ui, &details);
+            }
             ui.add_space(16.);
             ui.columns(3, |columns| {
                 for (col, (title, value)) in columns.iter_mut().zip([
@@ -1177,6 +1276,10 @@ impl Molt {
                 }
             });
             ui.add_space(12.);
+            if calls > 0 {
+                usage_details(ui, &details, calls);
+                ui.add_space(10.);
+            }
             ui.separator();
             setting(
                 ui,
@@ -1214,8 +1317,8 @@ impl Molt {
                     let at = r.center();
                     p.circle_stroke(at, 67., Stroke::new(17_f32, c.hover));
                     let mut angle = -std::f32::consts::FRAC_PI_2;
-                    for (idx, (count, _, _)) in totals.values().enumerate() {
-                        let arc = std::f32::consts::TAU * (*count as f32 / tokens.max(1) as f32);
+                    for (idx, m) in totals.values().enumerate() {
+                        let arc = std::f32::consts::TAU * (m.tokens as f32 / tokens.max(1) as f32);
                         if arc > 0. {
                             let steps = (arc * 23.).ceil() as usize;
                             p.add(Shape::line(
@@ -1246,10 +1349,12 @@ impl Molt {
                     );
                     ui.vertical(|ui| {
                         ui.add_space(if totals.len() == 1 { 52. } else { 10. });
-                        for (idx, (label, (count, calls, price))) in totals.into_iter().enumerate()
-                        {
-                            let cost =
-                                price.map_or_else(|| "No price".into(), |v| format!("${v:.4}"));
+                        for (idx, (label, m)) in totals.iter().enumerate() {
+                            let calls = m.calls;
+                            let count = m.tokens;
+                            let cost = m
+                                .list_usd
+                                .map_or_else(|| estimate_label(&m.details), |v| format!("${v:.6}"));
                             let pos = ui.cursor().min;
                             ui.painter().circle_filled(
                                 pos + vec2(5., 35.),
@@ -1278,12 +1383,28 @@ impl Molt {
                 });
             });
         }
-        ui.weak("Estimates exclude unpriced calls. Tokens include reported cache usage. Plan credits and actual charges may differ.");
+        for (label, m) in totals {
+            ui.collapsing(label, |ui| {
+                usage_details(ui, &m.details, m.calls);
+                comparison(ui, &m.details);
+                if m.details.estimated_calls > 0 {
+                    ui.weak(format!(
+                        "{} · {} calls at catalog rates",
+                        estimate_label(&m.details),
+                        m.details.estimated_calls
+                    ));
+                }
+            });
+        }
+        ui.weak("Reported prices and API estimates are separate. Text rates from models.dev (2026-12-18), not invoices. Credits, discounts, gateway fees and verification requests are excluded.");
     }
     pub(super) fn plan_limits(&self, ui: &mut Ui) {
-        ui.strong("Claude plan · last reported");
+        ui.strong("Claude Code · last reported");
         let mut limits = BTreeMap::new();
         for chat in &self.chats {
+            if chat.session.model.provider != Provider::Claude {
+                continue;
+            }
             for info in &chat.session.limits {
                 let key = info.rate_limit_type.as_deref().unwrap_or("Plan");
                 if limits
@@ -1297,30 +1418,47 @@ impl Molt {
         if limits.is_empty() {
             ui.label("No plan data reported. Check /usage in Claude Code for current limits.");
         }
-        for (name, (at, info)) in limits {
-            let age = if at == 0 {
-                "time unknown".to_owned()
-            } else {
-                format!("{}m ago", now().saturating_sub(at) / 60)
+        let now = now();
+        for (name, (_, info)) in limits {
+            let label = match name {
+                "five_hour" => "5-hour".to_owned(),
+                "seven_day" => "Weekly".to_owned(),
+                s => s.replace('_', " "),
             };
             ui.label(format!(
-                "{} · {} · {age}",
-                name.replace('_', " "),
-                info.status
+                "{label} · {} · {}",
+                info.status,
+                info.age_label(now)
             ));
-            if let Some(ratio) = info.utilization {
-                ui.add(ProgressBar::new(ratio as f32).show_percentage());
+            // Only request a wake-up while this panel is visible, at a label
+            // boundary or expiry. Never poll a provider or repaint continuously.
+            if info.observed_at > 0
+                && info.observed_at <= now
+                && info.resets_at.is_none_or(|r| r > now)
+            {
+                let age = now - info.observed_at;
+                let unit = if age < 3600 { 60 } else { 3600 };
+                let mut next = unit - age % unit;
+                if let Some(reset) = info.resets_at {
+                    next = next.min(1 + (reset - now - 1) % 60);
+                }
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(next));
             }
-            if let Some(reset) = info.resets_at {
-                let left = reset.saturating_sub(now());
-                ui.small(if left == 0 {
-                    "Reset window elapsed".into()
-                } else {
-                    format!("Resets in {}h {}m", left / 3600, left / 60 % 60)
-                });
+            if let Some(ratio) = info.recent_utilization(now) {
+                ui.add(ProgressBar::new(ratio as f32).text(format!("{:.0}% used", ratio * 100.)));
+            }
+            if let Some(reset) = info.resets_at.filter(|t| *t > now) {
+                let mins = (reset - now).div_ceil(60);
+                ui.small(format!("Resets in {}h {}m", mins / 60, mins % 60));
             }
         }
-        ui.small("Provider events are snapshots, not a live account balance.");
+        ui.small(
+            "Saved snapshots, not live balances. Percentages expire after 15 minutes or at reset.",
+        );
+        ui.add_space(8.);
+        ui.strong("Codex · ChatGPT");
+        ui.label("No quota data from Codex exec. Check /status in interactive Codex.");
     }
     fn about(&self, ui: &mut Ui) {
         ui.horizontal(|ui| {

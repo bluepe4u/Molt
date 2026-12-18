@@ -1,7 +1,11 @@
-//! Non-streaming API protocols. The person running the local gateway owns upstream
-//! authentication. Nothing here reads a key, a provider CLI or a project file.
+//! Common native protocols for keyless loopback and separately confirmed hosted HTTPS.
+mod catalog;
+mod hosted;
 use super::*;
 use crate::agent::{Input, Policy, Request, Role};
+pub use catalog::Profile;
+use catalog::configure;
+pub use hosted::{KeyAction, verify};
 use std::sync::Arc;
 mod gemini;
 mod messages;
@@ -49,15 +53,18 @@ impl Gateway {
         })
     }
     pub(super) fn valid_id(self, id: &str) -> bool {
-        self.port != 0
-            && id.len() <= 128
-            && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-            && id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-            && !id.starts_with("sk-")
-            && !id.starts_with("AIza")
+        self.port != 0 && valid_id(id)
     }
+}
+pub(super) fn valid_id(id: &str) -> bool {
+    id.len() <= 128
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        && !id.starts_with("sk-")
+        && !id.starts_with("AIza")
+        && !id.starts_with("AQ.")
 }
 
 // Opaque replay state belongs to a real result only. Never serialize it to disk
@@ -72,7 +79,10 @@ struct Replay {
 }
 #[derive(Debug)]
 enum Correlation {
-    Messages(String),
+    Messages {
+        id: String,
+        thinking: Vec<Value>,
+    },
     Responses {
         call_id: String,
         reasoning: Vec<Value>,
@@ -154,8 +164,8 @@ fn history(protocol: Protocol, model: &Model, input: &Input) -> Vec<Value> {
             && let Some(output) = entries.next_if(|e| e.role == Role::Output)
         {
             match &call.correlation {
-                Correlation::Messages(id) => {
-                    messages::replay(&mut messages, id, &call.args, &output.text)
+                Correlation::Messages { id, thinking } => {
+                    messages::replay(&mut messages, id, thinking, &call.args, &output.text)
                 }
                 Correlation::Responses { call_id, reasoning } => {
                     responses::replay(&mut messages, call_id, reasoning, &call.args, &output.text)
@@ -185,11 +195,12 @@ fn history(protocol: Protocol, model: &Model, input: &Input) -> Vec<Value> {
 fn encode(protocol: Protocol, model: &Model, input: &Input) -> Result<Vec<u8>, String> {
     let messages = history(protocol, model, input);
     let tools = input.mode != Policy::Plan.label();
-    let data = match protocol {
+    let mut data = match protocol {
         Protocol::Anthropic => messages::body(&model.id, messages, tools),
         Protocol::OpenAI => responses::body(&model.id, messages, tools),
         Protocol::Gemini => gemini::body(messages, tools),
     };
+    configure(&mut data, protocol, model);
     let bytes = serde_json::to_vec(&data).map_err(|_| INVALID)?;
     if bytes.len() > 2_000_000 {
         return Err("API request exceeds the context limit.".into());
@@ -207,19 +218,49 @@ fn decode(protocol: Protocol, model: &Model, text: &str) -> Result<Completion, S
     }
 }
 
-pub(super) fn ask(
-    gateway: Gateway,
-    request: Request<'_>,
-    stop: &AtomicBool,
-) -> Result<Completion, String> {
+pub(super) fn ask(request: Request<'_>, stop: &AtomicBool) -> Result<Completion, String> {
     let model = request.model;
-    if model.provider != Provider::Api(gateway)
-        || !model.valid()
-        || !model.authorized(request.consent)
-    {
+    if !model.valid() || !model.authorized(request.consent) {
         return Err("API destination not confirmed.".into());
     }
-    let body = encode(gateway.protocol, model, request.input)?;
+    let protocol = model.provider.protocol().ok_or("No native API selected")?;
+    let body = encode(protocol, model, request.input)?;
+    let text = match model.provider {
+        Provider::Direct(p) => hosted::send(p, &model.id, body, stop)?,
+        Provider::Api(g) => gateway_post(g, model, body, stop)?,
+        _ => return Err("No native API selected".into()),
+    };
+    let reply = decode(protocol, model, &text)?;
+    if let Some(call) = &reply.native_call
+        && let Some(id) = call.id()
+        && request.input.history.iter().any(|entry| {
+            entry
+                .native_call
+                .as_ref()
+                .is_some_and(|old| old.0.model == *model && old.id() == Some(id))
+        })
+    {
+        return Err("API repeated a tool call ID. No new command was approved.".into());
+    }
+    Ok(reply)
+}
+impl NativeCall {
+    fn id(&self) -> Option<&str> {
+        match &self.0.correlation {
+            Correlation::Messages { id, .. } | Correlation::Responses { call_id: id, .. } => {
+                Some(id)
+            }
+            Correlation::Gemini { id, .. } => id.as_deref(),
+        }
+    }
+}
+
+fn gateway_post(
+    gateway: Gateway,
+    model: &Model,
+    body: Vec<u8>,
+    stop: &AtomicBool,
+) -> Result<String, String> {
     let url = format!(
         "http://127.0.0.1:{}{}",
         gateway.port,
@@ -256,25 +297,139 @@ pub(super) fn ask(
             gateway.port
         ));
     };
-    let reply = decode(gateway.protocol, model, text)?;
-    if let Some(call) = &reply.native_call
-        && let Some(id) = call.id()
-        && request.input.history.iter().any(|entry| {
-            entry
-                .native_call
-                .as_ref()
-                .is_some_and(|old| old.0.model == *model && old.id() == Some(id))
-        })
-    {
-        return Err("API repeated a tool call ID. No new command was approved.".into());
-    }
-    Ok(reply)
+    Ok(text.into())
 }
-impl NativeCall {
-    fn id(&self) -> Option<&str> {
-        match &self.0.correlation {
-            Correlation::Messages(id) | Correlation::Responses { call_id: id, .. } => Some(id),
-            Correlation::Gemini { id, .. } => id.as_deref(),
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn catalog_levels_are_protocol_specific_and_auto_omits_overrides() {
+        let mut seen = std::collections::HashSet::new();
+        for p in Protocol::ALL {
+            for profile in p.profiles() {
+                assert!(seen.insert(profile.id));
+                let mut model = p.direct(profile.id).unwrap();
+                assert!(model.valid());
+                let mut data = json!({});
+                configure(&mut data, p, &model);
+                assert_eq!(data, json!({}));
+                for level in model.efforts() {
+                    model.effort = level.to_string();
+                    assert!(model.valid());
+                    let mut data = json!({});
+                    configure(&mut data, p, &model);
+                    match (level, p) {
+                        (&"auto", _) => assert_eq!(data, json!({})),
+                        (&"none", Protocol::Anthropic) => {
+                            assert_eq!(data["thinking"]["type"], "disabled")
+                        }
+                        (_, Protocol::Anthropic) => {
+                            assert_eq!(data["output_config"]["effort"], *level)
+                        }
+                        (_, Protocol::OpenAI) => assert_eq!(data["reasoning"]["effort"], *level),
+                        (_, Protocol::Gemini) if model.id.starts_with("gemini-2.5-") => assert!(
+                            data["generationConfig"]["thinkingConfig"]["thinkingBudget"]
+                                .is_number()
+                        ),
+                        (_, Protocol::Gemini) => assert_eq!(
+                            data["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+                            level.to_ascii_uppercase()
+                        ),
+                    }
+                }
+                model.effort = "ultracode".into();
+                assert!(!model.valid());
+            }
+            let mut custom = p.direct("custom").unwrap();
+            assert!(custom.efforts().is_empty());
+            custom.effort = "max".into();
+            assert!(!custom.valid());
         }
+        assert_eq!(seen.len(), 48);
+    }
+    #[test]
+    fn cache_and_reasoning_are_subsets_not_extra_tokens() {
+        let openai = json!({"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":4},"output_tokens":8,"output_tokens_details":{"reasoning_tokens":5}}});
+        let gemini = json!({"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{"text":"ok"}]}}],"usageMetadata":{"promptTokenCount":10,"cachedContentTokenCount":4,"thoughtsTokenCount":5,"totalTokenCount":18}});
+        for (p, id, frame) in [
+            (Protocol::OpenAI, "gpt-5.4", openai),
+            (Protocol::Gemini, "gemini-2.5-flash", gemini),
+        ] {
+            let model = p.direct(id).unwrap();
+            let reply = decode(p, &model, &frame.to_string()).unwrap();
+            let u = &reply.usage;
+            assert_eq!(
+                (
+                    u.input_tokens,
+                    u.cache_read_input_tokens,
+                    u.output_tokens,
+                    u.reasoning_tokens
+                ),
+                (6, 4, 8, Some(5))
+            );
+            let mut s = crate::agent::Session::new(std::env::temp_dir());
+            s.model = model;
+            s.submit("hello".into(), Some(Consent::Direct(p)));
+            s.receive(Ok(crate::agent::Reply::Model(reply)));
+            assert_eq!(s.meter.tokens, 18);
+            assert_eq!(s.meter.details.reasoning, 5);
+            assert_eq!(s.meter.list_usd, None);
+            assert!(
+                (s.meter.details.estimated_usd
+                    - if p == Protocol::OpenAI {
+                        0.000136
+                    } else {
+                        0.00002192
+                    })
+                .abs()
+                    < 1e-10
+            );
+            let saved = serde_json::to_string(&s).unwrap();
+            let restored: crate::agent::Session = serde_json::from_str(&saved).unwrap();
+            assert_eq!(restored.meter.details.read, 4);
+        }
+        assert!(Usage::inclusive(10, 5, 11, None).is_err());
+        assert!(Usage::inclusive(10, 5, 0, Some(6)).is_err());
+    }
+    #[test]
+    fn thinking_signatures_are_replayed_but_not_exposed_to_the_transcript() {
+        let p = Protocol::Anthropic;
+        let m = p.direct("claude-sonnet-5-5").unwrap();
+        let frame = json!({"type":"message","role":"assistant","stop_reason":"tool_use","content":[{"type":"thinking","thinking":"internal reasoning","signature":"private-signature"},{"type":"tool_use","id":"call-id","name":"shell","input":{"command":"pwd","timeout_s":3}}],"usage":{"input_tokens":10,"cache_read_input_tokens":5,"cache_creation_input_tokens":4,"output_tokens":2}});
+        let reply = decode(p, &m, &frame.to_string()).unwrap();
+        assert_eq!(reply.usage.context(), 19);
+        assert!((m.estimate(&reply.usage).unwrap() - 0.0000505).abs() < 1e-10);
+        let mut s = crate::agent::Session::new(std::env::temp_dir());
+        s.model = m.clone();
+        s.submit("hello".into(), Some(Consent::Direct(p)));
+        s.receive(Ok(crate::agent::Reply::Model(reply)));
+        s.approve(1).unwrap();
+        let job = s
+            .receive(Ok(crate::agent::Reply::Output("fixture".into())))
+            .unwrap();
+        let saved = serde_json::to_string(&s).unwrap();
+        assert!(!saved.contains("private-signature") && !saved.contains("internal reasoning"));
+        job.run_with(&AtomicBool::new(false), |req, _| {
+            let data: Value = serde_json::from_slice(&encode(p, &m, req.input)?).unwrap();
+            assert_eq!(
+                data["messages"][1]["content"][0]["signature"],
+                "private-signature"
+            );
+            assert_eq!(data["messages"][2]["content"][0]["tool_use_id"], "call-id");
+            Completion::answer("ok".into())
+        })
+        .unwrap();
+    }
+    #[test]
+    fn tiered_rates_do_not_apply_to_unpriced_or_subscription_models() {
+        let u = Usage {
+            input_tokens: 300_000,
+            ..Default::default()
+        };
+        let p = Protocol::OpenAI;
+        assert_eq!(p.direct("gpt-5.4").unwrap().estimate(&u), Some(1.5));
+        assert_eq!(p.direct("not-catalogued").unwrap().estimate(&u), None);
+        assert_eq!(Model::new(Provider::OpenAI).estimate(&u), None);
     }
 }

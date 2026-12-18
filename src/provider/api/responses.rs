@@ -31,6 +31,17 @@ struct Frame {
 struct Counts {
     input_tokens: u64,
     output_tokens: u64,
+    input_tokens_details: Option<InputDetails>,
+    output_tokens_details: Option<OutputDetails>,
+}
+#[derive(Deserialize)]
+struct InputDetails {
+    #[serde(default)]
+    cached_tokens: u64,
+}
+#[derive(Deserialize)]
+struct OutputDetails {
+    reasoning_tokens: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -103,7 +114,12 @@ pub(super) fn parse(model: &Model, text: &str) -> Result<Completion, String> {
     if items.next().is_some() {
         return Err(INVALID.into());
     }
-    reply.usage.input_tokens = data.usage.input_tokens;
-    reply.usage.output_tokens = data.usage.output_tokens;
+    let u = data.usage;
+    reply.usage = Usage::inclusive(
+        u.input_tokens,
+        u.output_tokens,
+        u.input_tokens_details.map_or(0, |d| d.cached_tokens),
+        u.output_tokens_details.and_then(|d| d.reasoning_tokens),
+    )?;
     Ok(reply)
 }

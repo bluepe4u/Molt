@@ -1,7 +1,7 @@
 //! Minimal terminal host for the same jobs used by the desktop. No login, GUI or storage.
 use molt::{
     agent::{Policy, Role, SHELL, Session},
-    provider::{Consent, Gateway, Model, Protocol, Provider},
+    provider::{Consent, Gateway, Model, Protocol, Provider, verify},
 };
 use std::{
     io::{self, IsTerminal, Write},
@@ -25,20 +25,42 @@ fn confirm(question: &str, expected: &str) -> io::Result<bool> {
     Ok(line.trim_end_matches(['\r', '\n']) == expected)
 }
 
+fn protocol(name: &str) -> Result<Protocol, &'static str> {
+    match name {
+        "openai" => Ok(Protocol::OpenAI),
+        "anthropic" => Ok(Protocol::Anthropic),
+        "gemini" => Ok(Protocol::Gemini),
+        _ => Err("Use anthropic, openai or gemini."),
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    const USAGE: &str = "Usage: headless [--api <anthropic|openai|gemini> <port>] <model> <project-directory> '<task>'";
+    const USAGE: &str = "Usage: headless [--api <service> <port> | --direct <service>] <model> <directory> '<task>' or headless --verify <service> <model>";
     let (model, folder, task) = match args.as_slice() {
-        [id, folder, task] if id != "--api" => {
+        [flag, service, id] if flag == "--verify" => {
+            let p = protocol(service)?;
+            let model = p.direct(id)?;
+            let question = format!(
+                "{} · {} · https://{}\nOne potentially billable request using the saved key: Reply with exactly MOLT_OK. No tools, project or history. Output limit: 512 tokens.",
+                p.name(),
+                model.id,
+                p.host()
+            );
+            if !confirm(&question, "verify api")? {
+                return Err("Verification canceled. Nothing sent.".into());
+            }
+            println!("{}", verify(&model, &AtomicBool::new(false))?);
+            return Ok(());
+        }
+        [flag, service, id, folder, task] if flag == "--direct" => {
+            (protocol(service)?.direct(id)?, folder, task)
+        }
+        [id, folder, task] if !id.starts_with('-') => {
             (Model::new(Provider::Ollama).with_id(id), folder, task)
         }
         [flag, service, port, id, folder, task] if flag == "--api" => {
-            let protocol = match service.as_str() {
-                "anthropic" => Protocol::Anthropic,
-                "openai" => Protocol::OpenAI,
-                "gemini" => Protocol::Gemini,
-                _ => return Err("Use anthropic, openai or gemini.".into()),
-            };
+            let protocol = protocol(service)?;
             let gateway = Gateway {
                 protocol,
                 port: port.parse()?,
@@ -63,6 +85,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("API turn needs interactive confirmation. Nothing was sent.".into());
         }
         Some(Consent::Api(gateway))
+    } else if let Provider::Direct(p) = model.provider {
+        let question = format!(
+            "{} · {} via https://{}\nSend the task, context and results with the OS-stored key? API charges apply for up to 32 requests. Scripts still need review.",
+            p.name(),
+            model.id,
+            p.host()
+        );
+        if !confirm(&question, "send direct")? {
+            return Err("No API confirmation. Nothing sent.".into());
+        }
+        Some(Consent::Direct(p))
     } else {
         None
     };

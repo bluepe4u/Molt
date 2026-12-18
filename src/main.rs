@@ -97,12 +97,12 @@ impl Preferences {
     fn enabled(&self, model: &Model) -> bool {
         model.valid()
             && (provider::Provider::ACTIVE.contains(&model.provider)
-                || self.gateways.contains(model))
+                || self.gateways.iter().any(|m| m.same_route_model(model)))
     }
     fn forget_gateway(&mut self, model: &Model) {
-        self.gateways.retain(|m| m != model);
-        self.recent.retain(|m| m != model);
-        self.favorites.retain(|m| m != model);
+        self.gateways.retain(|m| !m.same_route_model(model));
+        self.recent.retain(|m| !m.same_route_model(model));
+        self.favorites.retain(|m| !m.same_route_model(model));
     }
     fn remember(&mut self, model: &Model) {
         let mut count = 0;

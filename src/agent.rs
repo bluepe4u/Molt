@@ -115,6 +115,44 @@ pub struct Meter {
     pub context: u64,
     pub list_usd: Option<f64>,
     pub elapsed_s: u64,
+    #[serde(default)]
+    pub details: Details,
+}
+
+/// Input is uncached. Reasoning is a subset of output, not an extra charge.
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Details {
+    pub calls: usize,
+    pub input: u64,
+    pub read: u64,
+    pub write: u64,
+    pub output: u64,
+    pub reasoning: u64,
+    pub reasoning_calls: usize,
+    pub reported_calls: usize,
+    pub estimated_calls: usize,
+    pub estimated_usd: f64,
+    pub cli_calls: usize,
+    pub equivalent_calls: usize,
+    pub equivalent_usd: f64,
+}
+impl Details {
+    pub fn add(&mut self, other: &Self) {
+        self.calls = self.calls.saturating_add(other.calls);
+        self.input = self.input.saturating_add(other.input);
+        self.read = self.read.saturating_add(other.read);
+        self.write = self.write.saturating_add(other.write);
+        self.output = self.output.saturating_add(other.output);
+        self.reasoning = self.reasoning.saturating_add(other.reasoning);
+        self.reasoning_calls = self.reasoning_calls.saturating_add(other.reasoning_calls);
+        self.reported_calls = self.reported_calls.saturating_add(other.reported_calls);
+        self.estimated_calls = self.estimated_calls.saturating_add(other.estimated_calls);
+        self.estimated_usd += other.estimated_usd;
+        self.cli_calls = self.cli_calls.saturating_add(other.cli_calls);
+        self.equivalent_calls = self.equivalent_calls.saturating_add(other.equivalent_calls);
+        self.equivalent_usd += other.equivalent_usd;
+    }
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -238,7 +276,7 @@ impl Session {
         Job {
             cwd: self.cwd.clone(),
             action: if self.turn_model.as_ref() == Some(&self.model) {
-                Action::Ask(self.input(), self.model.clone(), self.consent)
+                Action::Ask(Box::new(self.input()), self.model.clone(), self.consent)
             } else {
                 Action::Rejected
             },
@@ -297,24 +335,52 @@ impl Session {
     pub fn receive(&mut self, result: Result<Reply, String>) -> Option<Job> {
         match result {
             Ok(Reply::Model(c)) => {
+                let equivalent = c.equivalent(&self.model);
                 for limit in c.limits {
                     self.limits
                         .retain(|l| l.rate_limit_type != limit.rate_limit_type);
                     self.limits.push(limit);
                 }
-                let key = format!("{} / {}", self.model.provider.name(), self.model.id);
+                let route = match self.model.provider {
+                    Provider::Api(g) => format!("{} :{}", g.protocol.name(), g.port),
+                    Provider::Direct(p) => format!("{} direct", p.name()),
+                    p => p.name().to_owned(),
+                };
+                let key = format!("{route} / {}", self.model.id);
+                let u = &c.usage;
+                let reported = c.total_cost_usd.filter(|usd| usd.is_finite() && *usd >= 0.);
+                let estimate = if reported.is_none() {
+                    self.model.estimate(u)
+                } else {
+                    None
+                };
+                let details = Details {
+                    calls: 1,
+                    input: u.input_tokens,
+                    read: u.cache_read_input_tokens,
+                    write: u.cache_creation_input_tokens,
+                    output: u.output_tokens,
+                    reasoning: u.reasoning_tokens.unwrap_or_default(),
+                    reasoning_calls: usize::from(u.reasoning_tokens.is_some()),
+                    reported_calls: usize::from(reported.is_some()),
+                    estimated_calls: usize::from(estimate.is_some()),
+                    estimated_usd: estimate.unwrap_or_default(),
+                    cli_calls: usize::from(matches!(
+                        self.model.provider,
+                        Provider::Claude | Provider::OpenAI
+                    )),
+                    equivalent_calls: usize::from(equivalent.is_some()),
+                    equivalent_usd: equivalent.unwrap_or_default(),
+                };
                 for m in [&mut self.meter, self.usage.entry(key).or_default()] {
                     m.calls = m.calls.saturating_add(1);
-                    m.context = c
-                        .usage
-                        .input_tokens
-                        .saturating_add(c.usage.cache_creation_input_tokens)
-                        .saturating_add(c.usage.cache_read_input_tokens);
+                    m.context = u.context();
                     m.tokens = m
                         .tokens
                         .saturating_add(m.context)
-                        .saturating_add(c.usage.output_tokens);
-                    if let Some(cost) = c.total_cost_usd {
+                        .saturating_add(u.output_tokens);
+                    m.details.add(&details);
+                    if let Some(cost) = reported {
                         *m.list_usd.get_or_insert(0.) += cost;
                     }
                 }
@@ -439,7 +505,7 @@ pub struct Job {
 }
 enum Action {
     Rejected,
-    Ask(Input, Model, Option<Consent>),
+    Ask(Box<Input>, Model, Option<Consent>),
     Inspect(Inspect),
     Run(String, u64, Transcript),
 }
@@ -569,6 +635,71 @@ mod tests {
         s
     }
     #[test]
+    fn cli_value_is_saved_separately_from_reported_and_estimated_bills() {
+        let mut session = Session::new(std::env::temp_dir());
+        let mut frame = json!({"type":"result","subtype":"success","stop_reason":"end_turn","is_error":false,"result":"done","total_cost_usd":0.07,"usage":{"input_tokens":60,"cache_read_input_tokens":20,"cache_creation_input_tokens":10,"output_tokens":10},"modelUsage":{"claude-sonnet-5-5":{"inputTokens":50,"outputTokens":5,"cacheReadInputTokens":20,"cacheCreationInputTokens":10},"claude-opus-5-5":{"inputTokens":10,"outputTokens":5}}});
+        session.submit("task".into(), None);
+        session.receive(Completion::parse(&frame.to_string()).map(Reply::Model));
+        assert_eq!(session.meter.tokens, 100);
+        // 50*2 + 5*10 + 20*0.1 + 10*2.5 + 10*4 + 5*20, per million.
+        assert!((session.meter.details.equivalent_usd - 0.000317).abs() < 1e-12);
+        assert_eq!(session.meter.list_usd, Some(0.07));
+        assert_eq!(session.meter.details.estimated_calls, 0);
+        frame["modelUsage"]["unpriced"] = json!({"inputTokens":1,"outputTokens":100});
+        session.submit("another".into(), None);
+        session.receive(Completion::parse(&frame.to_string()).map(Reply::Model));
+        let saved = serde_json::to_string(&session).unwrap();
+        let loaded: Session = serde_json::from_str(&saved).unwrap();
+        let d = &loaded.meter.details;
+        assert_eq!(
+            (d.cli_calls, d.equivalent_calls, d.reported_calls),
+            (2, 1, 2)
+        );
+        assert!((d.equivalent_usd - 0.000317).abs() < 1e-12);
+        assert_eq!(loaded.meter.list_usd, Some(0.14));
+        assert_eq!(
+            loaded
+                .usage
+                .values()
+                .next()
+                .unwrap()
+                .details
+                .equivalent_calls,
+            1
+        );
+        assert!(!saved.contains("unpriced"));
+    }
+    #[test]
+    fn codex_comparison_uses_each_requests_rate_tier_and_excludes_real_api_calls() {
+        let mut cli = Session::new(std::env::temp_dir());
+        cli.model = Model::new(Provider::OpenAI).with_id("gpt-5.4");
+        let mut api = Session::new(std::env::temp_dir());
+        let protocol = provider::Protocol::OpenAI;
+        api.model = protocol.direct("gpt-5.4").unwrap();
+        for session in [&mut cli, &mut api] {
+            for _ in 0..2 {
+                let mut reply = Completion::answer("ok".into()).unwrap();
+                reply.usage =
+                    provider::Usage::inclusive(200_000, 10_000, 100_000, Some(9000)).unwrap();
+                let grant = session.model.provider.protocol().map(Consent::Direct);
+                session.submit("task".into(), grant);
+                session.receive(Ok(Reply::Model(reply)));
+            }
+            assert_eq!(session.meter.tokens, 420_000);
+            assert_eq!(session.meter.list_usd, None);
+        }
+        let mut combined = Details::default();
+        combined.add(&cli.meter.details);
+        combined.add(&api.meter.details);
+        assert_eq!(combined.cli_calls, 2);
+        assert_eq!(combined.estimated_calls, 2);
+        assert_eq!(combined.equivalent_calls, 2);
+        assert!((combined.estimated_usd - 0.85).abs() < 1e-12);
+        assert!((combined.equivalent_usd - 0.85).abs() < 1e-12);
+        let legacy: Details = serde_json::from_str(r#"{"calls":5}"#).unwrap();
+        assert_eq!(legacy.equivalent_calls, 0);
+    }
+    #[test]
     fn malformed_or_partial_content_never_runs() {
         for input in [
             "echo hi",
@@ -653,7 +784,7 @@ mod tests {
     #[test]
     fn offline_cli_round_trip() {
         // The fixture is the child, not a mock of capture: test the real argv, stdin and exit status.
-        let fixture = |mode: &str, input: Input| {
+        let fixture = |mode: &str, input: &Input| {
             let mut child = Command::new("/bin/bash");
             child.args([
                 "--noprofile",
@@ -680,17 +811,17 @@ mod tests {
             panic!()
         };
         for mode in ["failure", "invalid", "oversize", "malformed"] {
-            assert!(fixture(mode, input.clone()).is_err(), "{mode}");
+            assert!(fixture(mode, &input).is_err(), "{mode}");
         }
-        assert!(fixture("ultra", input.clone()).is_ok());
-        let model = fixture("start", input).unwrap();
+        assert!(fixture("ultra", &input).is_ok());
+        let model = fixture("start", &input).unwrap();
         assert!(session.receive(Ok(model)).is_none());
         assert_eq!(session.review().unwrap().command, "echo offline-output");
         let output = session.approve(1).unwrap().run(&AtomicBool::new(false));
         let Action::Ask(next, _, _) = session.receive(output).unwrap().action else {
             panic!()
         };
-        assert!(session.receive(fixture("finish", next)).is_none());
+        assert!(session.receive(fixture("finish", &next)).is_none());
         let last = session.history.last().unwrap();
         assert!(last.role == Role::Assistant);
         assert_eq!(last.text, "all done");

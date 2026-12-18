@@ -39,6 +39,11 @@ struct Frame {
 struct Counts {
     prompt_token_count: u64,
     total_token_count: u64,
+    #[serde(default)]
+    cached_content_token_count: u64,
+    #[serde(default)]
+    tool_use_prompt_token_count: u64,
+    thoughts_token_count: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,10 +117,16 @@ pub(super) fn parse(model: &Model, text: &str) -> Result<Completion, String> {
         Completion::answer(texts.join("\n"))?
     };
     let counts = frame.usage_metadata;
-    reply.usage.input_tokens = counts.prompt_token_count;
-    reply.usage.output_tokens = counts
-        .total_token_count
-        .checked_sub(counts.prompt_token_count)
+    let input = counts
+        .prompt_token_count
+        .checked_add(counts.tool_use_prompt_token_count)
         .ok_or(INVALID)?;
+    let output = counts.total_token_count.checked_sub(input).ok_or(INVALID)?;
+    reply.usage = Usage::inclusive(
+        input,
+        output,
+        counts.cached_content_token_count,
+        counts.thoughts_token_count,
+    )?;
     Ok(reply)
 }

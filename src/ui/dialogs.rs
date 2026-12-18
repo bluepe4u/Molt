@@ -19,6 +19,7 @@ pub(crate) struct Overlay {
     viewport: Option<Rect>,
     turn: Option<TurnCheck>,
     pub(crate) cursor: usize,
+    pub(super) direct: Option<super::direct::DirectForm>,
     pub(super) api: Option<super::settings::ApiForm>,
     pub(super) codex: super::settings::CodexPanel,
     pub(crate) connections: bool,
@@ -265,6 +266,17 @@ impl Molt {
             ui.add_space(6.);
         }
         let action = match (check.model.provider, &check.result) {
+            (provider::Provider::Direct(p), _) => {
+                ui.strong(format!("{} · Direct HTTPS", p.name()));
+                ui.monospace(p.host());
+                ui.label(format!(
+                    "Reasoning: {} · Separate API billing",
+                    effort_name(&check.model.effort)
+                ));
+                ui.label("Send the working context, attachments and subsequent tool results with your saved API key? This does not use your subscription. Up to 32 requests for this turn; no spending cap.");
+                ui.weak("Each shell script still needs its own approval.");
+                Some((Consent::Direct(p), "Send via direct API"))
+            }
             (provider::Provider::Api(gateway), _) => {
                 ui.strong(format!(
                     "{} · Separate API billing",

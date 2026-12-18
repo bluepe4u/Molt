@@ -64,7 +64,7 @@ impl ModelPicker {
                 } else {
                     base.with_id(id)
                 };
-                if matches!(provider, Provider::Api(_)) && !prefs.enabled(&model) {
+                if provider.protocol().is_some() && !prefs.enabled(&model) {
                     return;
                 }
                 let route = match provider {
@@ -108,7 +108,7 @@ impl ModelPicker {
             if primary {
                 add(&selected.id, false, false);
             }
-            if matches!(provider, Provider::Api(_)) {
+            if provider.protocol().is_some() {
                 for profile in prefs.gateways.iter().filter(|m| m.provider == provider) {
                     add(&profile.id, false, false);
                 }
@@ -358,6 +358,7 @@ impl ModelPicker {
                         let route = match model.provider {
                             Provider::OpenAI => "Codex · ChatGPT".into(),
                             Provider::Claude => "Claude Code".into(),
+                            Provider::Direct(_) => "Direct · HTTPS".into(),
                             Provider::Api(g) => format!("127.0.0.1:{}", g.port),
                             _ => String::new(),
                         };
@@ -429,7 +430,7 @@ impl ModelPicker {
                         },
                         c.ink,
                     );
-                    let detail = if matches!(model.provider, Provider::Api(_)) {
+                    let detail = if matches!(model.provider,Provider::Direct(_)) {"Direct"} else if matches!(model.provider, Provider::Api(_)) {
                         "API"
                     } else if model.is_fable() {
                         "Max · Pro credits"
@@ -551,7 +552,11 @@ fn effort_bar(ui: &mut Ui, model: &Model, c: Palette, reduced: bool) -> Option<M
             c.accent,
         );
     } else {
-        text(p, r.min + vec2(10., 16.), "Reasoning effort", 11.5, c.faint);
+        let label = model.profile().map_or_else(
+            || "Reasoning effort".into(),
+            |profile| format!("Reasoning effort   ·   {}k context", profile.context / 1000),
+        );
+        text(p, r.min + vec2(10., 16.), &label, 11.5, c.faint);
     }
     let bar = Rect::from_min_max(r.min + vec2(4., 31.), r.max - vec2(4., 2.));
     if model.supports_ultracode() {
@@ -627,7 +632,12 @@ fn effort_bar(ui: &mut Ui, model: &Model, c: Palette, reduced: bool) -> Option<M
                 },
             );
         }
-        let label = effort_name(level);
+        let label = match (level, rect.width() < 59.) {
+            ("xhigh", true) => "X-high",
+            ("medium", true) => "Med",
+            ("minimal", true) => "Min",
+            _ => effort_name(level),
+        };
         let tint = chip_tint(ui, &hit, reduced, c);
         p.text(
             rect.center(),
