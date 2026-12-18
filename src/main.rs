@@ -410,6 +410,7 @@ impl Drop for Molt {
         for w in self.workers.values() {
             w.stop.store(true, Ordering::Relaxed);
         }
+        self.overlay.shutdown();
         for (idx, w) in std::mem::take(&mut self.workers) {
             let _ = w.handle.join();
             self.chats[idx].session.end("Stopped on exit.".into());

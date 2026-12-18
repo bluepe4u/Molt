@@ -29,7 +29,7 @@ Keep the catalog to four families: **Claude Code**, **Codex / ChatGPT**, **Gemin
 
 ## Now — qualify 0.2.0
 
-The macOS arm64 client measured **5.39 MiB** and passed 42 offline tests. The figure excludes provider installs. Lower CPU and RAM, live provider compatibility and cross-platform behavior are **not** yet established.
+The macOS arm64 client measured **5.42 MiB** and passed 49 offline tests. The figure excludes provider installs. Lower CPU and RAM, live provider compatibility and cross-platform behavior are **not** yet established.
 
 | Priority | Remaining work | Evidence needed to close it |
 | --- | --- | --- |

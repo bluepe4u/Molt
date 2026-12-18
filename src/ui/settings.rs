@@ -2,9 +2,142 @@ use super::panels::{item, segments};
 use super::*;
 use crate::{
     now,
-    provider::{Model, Provider},
+    provider::{CodexStatus, Model, Provider},
 };
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, atomic::AtomicBool, mpsc},
+};
+#[derive(Default)]
+pub(super) struct CodexPanel {
+    status: Option<CodexStatus>,
+    worker: Option<ConnectionJob>,
+}
+struct ConnectionJob {
+    sign_in: bool,
+    stop: Arc<AtomicBool>,
+    result: mpsc::Receiver<CodexStatus>,
+    handle: std::thread::JoinHandle<()>,
+}
+impl Drop for CodexPanel {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+impl CodexPanel {
+    fn cancel(&mut self) {
+        if let Some(job) = self.worker.take() {
+            job.stop.store(true, Ordering::Relaxed);
+        }
+    }
+    fn start(&mut self, ctx: &eframe::egui::Context, sign_in: bool) {
+        if self.worker.is_some() || (sign_in && self.status != Some(CodexStatus::SignedOut)) {
+            return;
+        }
+        let ctx = ctx.clone();
+        let (tx, result) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = stop.clone();
+        let handle = std::thread::spawn(move || {
+            let status = crate::provider::codex_connection(sign_in, &signal);
+            let _ = tx.send(status);
+            ctx.request_repaint();
+        });
+        self.worker = Some(ConnectionJob {
+            sign_in,
+            stop,
+            result,
+            handle,
+        });
+        self.status = None;
+    }
+    // Shutdown only. Normal dismissal signals the worker without blocking a UI frame.
+    pub(super) fn shutdown(&mut self) {
+        if let Some(job) = self.worker.take() {
+            job.stop.store(true, Ordering::Relaxed);
+            let _ = job.handle.join();
+        }
+    }
+    #[cfg(test)]
+    pub(super) fn simulate(&mut self, status: CodexStatus) {
+        self.cancel();
+        self.status = Some(status);
+    }
+    fn poll(&mut self, ctx: &eframe::egui::Context) {
+        if let Some(job) = &self.worker {
+            match job.result.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => (),
+                result => {
+                    self.status = Some(result.unwrap_or(CodexStatus::CheckFailed));
+                    self.worker = None;
+                }
+            }
+        } else if self.status.is_none() {
+            self.start(ctx, false);
+        }
+    }
+    fn show(&mut self, ui: &mut Ui, choose: bool) -> bool {
+        use CodexStatus::*;
+        let signing_in = self.worker.as_ref().is_some_and(|job| job.sign_in);
+        let note = match self.status {
+            None if signing_in => "Finish signing in in your browser. Keep this page open.",
+            None => "Checking Codex…",
+            Some(Missing) => "Install the official Codex CLI, then check again.",
+            Some(SignedOut) => "Codex opens your browser to sign in with ChatGPT.",
+            Some(Connected) => "Connected via Codex",
+            Some(OtherLogin) => "Different login detected. Switch to ChatGPT in Codex first.",
+            Some(CheckFailed) => "Couldn’t verify Codex. Run codex login status and retry.",
+            Some(LoginFailed) => {
+                "Sign-in didn’t finish. Try codex login in a terminal, then refresh."
+            }
+        };
+        let mut open = false;
+        let color = palette(ui);
+        let mut row = |ui: &mut Ui| {
+            setting(ui, "OpenAI · ChatGPT", note, |ui| match self.status {
+                None if signing_in => {
+                    if ui.button("Cancel").clicked() {
+                        self.cancel();
+                        self.status = Some(SignedOut);
+                    }
+                }
+                None => (),
+                Some(status) => {
+                    if status == SignedOut
+                        && ui
+                            .button("Sign in")
+                            .on_hover_text("Open the official Codex browser sign-in")
+                            .clicked()
+                    {
+                        self.start(ui.ctx(), true);
+                    }
+                    if status == Missing {
+                        ui.hyperlink_to(
+                            "Install Codex",
+                            "https://developers.openai.com/codex/cli/",
+                        );
+                    }
+                    if status == Connected && choose {
+                        open = ui.button("Choose model").clicked();
+                    }
+                    if ui.button("Refresh").clicked() {
+                        self.start(ui.ctx(), false);
+                    }
+                }
+            })
+        };
+        if choose {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(22., 71.), Sense::hover());
+                provider_icon(ui.painter(), r.center(), Provider::OpenAI, color);
+                ui.vertical(row);
+            });
+        } else {
+            row(ui);
+        }
+        open
+    }
+}
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Page {
@@ -347,7 +480,12 @@ impl Molt {
             Rect::from_min_max(rail.right_top() + vec2(inset, 6.), r.max - vec2(12., 6.)),
         );
         ScrollArea::vertical()
-            .id_salt(("preferences", self.page as u8))
+            .id_salt((
+                "preferences",
+                self.page as u8,
+                self.overlay.connections,
+                self.overlay.connection,
+            ))
             .auto_shrink([false, false])
             .show(&mut area, |ui| {
                 ui.set_width(ui.available_width() - inset.max(52.) + 12.);
@@ -656,33 +794,43 @@ impl Molt {
         }
     }
     fn models(&mut self, ui: &mut Ui) {
+        self.overlay.codex.poll(ui.ctx());
         let provider = self.prefs.model.provider;
         let index = CONNECTIONS
             .iter()
             .position(|(_, _, p)| *p == Some(provider));
-        ui.add_space(18.);
-        if let Some(index) = index {
-            if card(
-                ui,
-                index,
-                self.prefs.model.label(),
-                &format!("{}  ·  New conversations", provider.name()),
-                false,
-            )
-            .clicked()
-            {
-                self.overlay.connection = Some(index);
-                self.overlay.connections = true;
-                self.picker = Default::default();
+        let openai_ready = self
+            .overlay
+            .connection
+            .is_some_and(|i| CONNECTIONS[i].2 == Some(Provider::OpenAI))
+            && self.overlay.codex.status == Some(CodexStatus::Connected);
+        if self.overlay.connection.is_none() {
+            ui.add_space(18.);
+            if let Some(index) = index {
+                if card(
+                    ui,
+                    index,
+                    self.prefs.model.label(),
+                    &format!("{}  ·  New conversations", provider.name()),
+                    false,
+                )
+                .clicked()
+                {
+                    self.overlay.connection = Some(index);
+                    self.overlay.connections = true;
+                    self.picker = Default::default();
+                }
+            } else {
+                ui.weak("Legacy default unavailable. Choose a supported default before sending.");
             }
-        } else {
-            ui.weak("Legacy default unavailable. Choose a supported default before sending.");
+            ui.add_space(24.);
         }
-        ui.add_space(24.);
         ui.horizontal(|ui| {
             let adding = self.overlay.connections;
             ui.label(
-                RichText::new(if adding {
+                RichText::new(if openai_ready {
+                    "OpenAI · ChatGPT"
+                } else if adding {
                     "Add a connection"
                 } else {
                     "Your connections"
@@ -708,6 +856,16 @@ impl Molt {
                 let Some(p) = route else {
                     continue;
                 };
+                if *p == Provider::OpenAI {
+                    group(ui, |ui| {
+                        if self.overlay.codex.show(ui, true) {
+                            self.overlay.connections = true;
+                            self.overlay.connection = Some(i);
+                            self.picker = Default::default();
+                        }
+                    });
+                    continue;
+                }
                 let source = if *p != Provider::Ollama {
                     "Official CLI"
                 } else {
@@ -723,45 +881,45 @@ impl Molt {
                     self.overlay.connection = Some(i);
                 }
             }
-            ui.weak("Availability is checked only when you use a connection.");
+            ui.weak("Connections are rechecked before sending. Model availability depends on your plan.");
             return;
         }
-        ui.weak("Choose a service. Preview routes cannot sign in or send requests.");
-        for pair in [0, 2] {
-            ui.columns(2, |cols| {
-                for (offset, col) in cols.iter_mut().enumerate() {
-                    let i = pair + offset;
-                    let (name, _, route) = CONNECTIONS[i];
-                    let desc = match route {
-                        Some(Provider::Ollama) => "Local server",
-                        Some(_) => "CLI  ·  API preview",
-                        None => "Subscription + API preview",
-                    };
-                    if card(col, i, name, desc, self.overlay.connection == Some(i)).clicked() {
-                        self.overlay.connection = Some(i);
-                        self.picker = Default::default();
+        if !openai_ready {
+            ui.weak("Choose a service. Preview routes cannot sign in or send requests.");
+            for pair in [0, 2] {
+                ui.columns(2, |cols| {
+                    for (offset, col) in cols.iter_mut().enumerate() {
+                        let i = pair + offset;
+                        let (name, _, route) = CONNECTIONS[i];
+                        let desc = match route {
+                            Some(Provider::Ollama) => "Local server",
+                            Some(_) => "CLI  ·  API preview",
+                            None => "Subscription + API preview",
+                        };
+                        if card(col, i, name, desc, self.overlay.connection == Some(i)).clicked() {
+                            self.overlay.connection = Some(i);
+                            self.picker = Default::default();
+                        }
                     }
-                }
-            });
+                });
+            }
         }
         if let Some(i) = self.overlay.connection {
             let (name, api, route) = CONNECTIONS[i];
-            section(ui, name);
-            if route != Some(Provider::Ollama) {
+            if openai_ready {
+                ui.weak("Connected via Codex. Choose a default for new conversations.");
+            } else {
+                section(ui, name);
+            }
+            if !openai_ready && route != Some(Provider::Ollama) {
                 group(ui, |ui| {
-                    if let Some(provider) = route {
+                    if route == Some(Provider::OpenAI) {
+                        self.overlay.codex.show(ui, false);
+                    } else if route.is_some() {
                         setting(
                             ui,
-                            if provider == Provider::OpenAI {
-                                "Subscription via Codex"
-                            } else {
-                                "Subscription via Claude Code"
-                            },
-                            if provider == Provider::OpenAI {
-                                "Requires ChatGPT sign-in in the Codex CLI."
-                            } else {
-                                "Fable: Max subscription or Pro usage credits. Checked before sending."
-                            },
+                            "Subscription via Claude Code",
+                            "Fable: Max subscription or Pro usage credits. Checked before sending.",
                             |ui| {
                                 ui.label("Official CLI");
                             },
@@ -784,7 +942,11 @@ impl Molt {
             }
             if let Some(provider) = route {
                 ui.add_space(10.);
-                ui.weak(provider.instructions());
+                if provider != Provider::OpenAI {
+                    ui.weak(provider.instructions());
+                } else if self.overlay.codex.status != Some(CodexStatus::Connected) {
+                    return;
+                }
                 let model = self.picker.default_choice.clone().unwrap_or_else(|| {
                     if self.prefs.model.provider == provider {
                         self.prefs.model.clone()
@@ -795,8 +957,18 @@ impl Molt {
                 let reduced = self.reduced();
                 let choice = ui
                     .scope(|ui| {
-                        self.picker
-                            .controls(ui, &model, true, &mut self.prefs, 320., reduced)
+                        self.picker.controls(
+                            ui,
+                            &model,
+                            true,
+                            &mut self.prefs,
+                            if openai_ready && ui.ctx().content_rect().height() < 700. {
+                                240.
+                            } else {
+                                320.
+                            },
+                            reduced,
+                        )
                     })
                     .inner;
                 let model = choice.unwrap_or(model);
@@ -1100,5 +1272,23 @@ impl Molt {
             "Project, licenses and documentation",
             "https://github.com/bluepe4u/Molt",
         );
+    }
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+    #[test]
+    fn leaving_settings_cancels_the_login_worker() {
+        let ctx = eframe::egui::Context::default();
+        let mut panel = CodexPanel::default();
+        panel.start(&ctx, true);
+        assert!(panel.worker.is_none());
+        panel.simulate(CodexStatus::SignedOut);
+        panel.start(&ctx, true);
+        let stop = panel.worker.as_ref().unwrap().stop.clone();
+        assert!(!stop.load(Ordering::Relaxed));
+        drop(panel);
+        assert!(stop.load(Ordering::Relaxed));
     }
 }

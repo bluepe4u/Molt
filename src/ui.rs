@@ -1566,6 +1566,38 @@ mod tests {
         assert!(app.workers.is_empty());
     }
     #[test]
+    fn chatgpt_connection_and_default_are_separate_from_current_chat() {
+        use crate::provider::{CodexStatus, Provider};
+        let (ctx, mut app) = fixture();
+        let original = app.prefs.model.clone();
+        app.chats[0].draft = "keep draft".into();
+        click(&mut app, &ctx, "Settings");
+        click(&mut app, &ctx, "Models");
+        for (state, action) in [
+            (CodexStatus::Missing, "Install Codex"),
+            (CodexStatus::OtherLogin, "Refresh"),
+            (CodexStatus::SignedOut, "Sign in"),
+        ] {
+            app.overlay.codex.simulate(state);
+            for _ in 0..4 {
+                frame(&mut app, &ctx, vec![]);
+            }
+            let view = frame(&mut app, &ctx, vec![]);
+            center(&view, action);
+        }
+        click(&mut app, &ctx, "Sign in");
+        app.overlay.codex.simulate(CodexStatus::Connected);
+        click(&mut app, &ctx, "Choose model");
+        click(&mut app, &ctx, "GPT-6.3 Astra");
+        assert_eq!(app.prefs.model, original);
+        click(&mut app, &ctx, "Use for new conversations");
+        assert_eq!(app.prefs.model.provider, Provider::OpenAI);
+        assert_eq!(app.prefs.model.id, "gpt-6.3-astra");
+        assert_eq!(app.session().model, original);
+        assert_eq!(app.chats[0].draft, "keep draft");
+        assert!(app.workers.is_empty());
+    }
+    #[test]
     fn connection_cards_cannot_change_model_or_start_jobs() {
         let (ctx, mut app) = fixture();
         let original = app.prefs.model.clone();

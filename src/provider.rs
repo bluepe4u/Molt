@@ -1,5 +1,6 @@
 //! Provider transports. Providers return text, never native tool calls.
 mod codex;
+pub use codex::{CodexStatus, codex_connection};
 mod fable;
 mod workflow;
 use crate::process::capture;
@@ -71,7 +72,7 @@ impl Provider {
                 "Use the official Claude Code CLI. Run claude auth login and claude auth status in your terminal. Usage is billed by your CLI account."
             }
             Self::OpenAI => {
-                "Install the official Codex CLI and run codex login with ChatGPT. API-key sign-in is not used."
+                "Open Settings → Models to connect ChatGPT with the official Codex CLI. API-key sign-in is not used."
             }
             Self::Ollama => {
                 "Start Ollama on 127.0.0.1:11434. Use List models to find installed tags. No models are downloaded by Molt."

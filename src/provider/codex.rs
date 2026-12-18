@@ -18,16 +18,75 @@ fn child(cli: &Path, root: &Path) -> Command {
     cmd
 }
 
+/// Only this classification crosses the CLI boundary. Status text may contain a partial key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodexStatus {
+    Missing,
+    SignedOut,
+    Connected,
+    OtherLogin,
+    CheckFailed,
+    LoginFailed,
+}
+
+fn status(mut cmd: Command, stop: &AtomicBool) -> CodexStatus {
+    use CodexStatus::*;
+    // Match --ignore-user-config on exec: never check a keyring and then run a file-backed login.
+    cmd.args(["login", "status", "-c", LOGIN_STORE]);
+    let Ok(out) = capture(cmd, None, 8192, Duration::from_secs(10), stop) else {
+        return CheckFailed;
+    };
+    match (out.status.code(), out.stdout.trim(), out.stderr.trim()) {
+        (Some(0), stdout, stderr) if chatgpt(stdout, stderr) => Connected,
+        (Some(1), "Not logged in", "") | (Some(1), "", "Not logged in") => SignedOut,
+        (Some(0), _, _) => OtherLogin,
+        _ => CheckFailed,
+    }
+}
+
+fn connection(
+    mut command: impl FnMut() -> Command,
+    sign_in: bool,
+    stop: &AtomicBool,
+) -> CodexStatus {
+    use CodexStatus::*;
+    // `codex login` can revoke a previous login. Re-check *on click* and never
+    // start it over an existing or unrecognized authentication method.
+    let current = status(command(), stop);
+    if !sign_in || current != SignedOut {
+        return current;
+    }
+    let mut login = command();
+    login.args(["login", "-c", LOGIN_STORE]);
+    // The CLI owns the browser and callback. Drain and discard even the login URL.
+    if !capture(login, None, 0, Duration::from_secs(300), stop)
+        .is_ok_and(|out| out.status.success())
+    {
+        return LoginFailed;
+    }
+    match status(command(), stop) {
+        SignedOut => LoginFailed,
+        verified => verified,
+    }
+}
+
+pub fn codex_connection(sign_in: bool, stop: &AtomicBool) -> CodexStatus {
+    if cfg!(test) {
+        return CodexStatus::SignedOut;
+    }
+    let Ok(cli) = executable("codex") else {
+        return CodexStatus::Missing;
+    };
+    let Ok(dir) = tempfile::tempdir() else {
+        return CodexStatus::CheckFailed;
+    };
+    connection(|| child(&cli, dir.path()), sign_in, stop)
+}
+
 pub(super) fn ask(model: &Model, bytes: Vec<u8>, stop: &AtomicBool) -> Result<Completion, String> {
     let cli = executable("codex")?;
     let dir = tempfile::tempdir().map_err(|e| format!("Codex temporary workspace: {e}"))?;
-    let mut login = child(&cli, dir.path());
-    // Match --ignore-user-config on exec: never check a keyring profile and then run a different file-backed login.
-    login.args(["login", "status", "-c", LOGIN_STORE]);
-    let status = capture(login, None, 8192, Duration::from_secs(10), stop)
-        .map_err(|e| format!("Codex login check: {e}"))?;
-    // Don't echo login output: other auth modes can include partial credentials.
-    if !status.status.success() || !chatgpt(&status.stdout, &status.stderr) {
+    if status(child(&cli, dir.path()), stop) != CodexStatus::Connected {
         return Err(Provider::OpenAI.instructions().into());
     }
     run(child(&cli, dir.path()), model, bytes, stop)
@@ -186,6 +245,40 @@ fn parse(text: &str) -> Result<Completion, String> {
 mod tests {
     use super::*;
     const FRAME: &str = include_str!("../../tests/codex.jsonl");
+    #[cfg(unix)]
+    #[test]
+    fn browser_handoff_only_when_signed_out_and_always_verified() {
+        use CodexStatus::*;
+        for (mode, sign_in, expected, calls) in [
+            ("existing", true, Connected, "status"),
+            ("other", true, OtherLogin, "status"),
+            ("ambiguous", true, CheckFailed, "status"),
+            ("signedout", false, SignedOut, "status"),
+            ("success", true, Connected, "status login status"),
+            ("unverified", true, LoginFailed, "status login status"),
+            ("fail", true, LoginFailed, "status login"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let command = || {
+                let mut cmd = child(Path::new("/bin/bash"), tmp.path());
+                cmd.env_remove("BASH_ENV").args([
+                    "--noprofile",
+                    "--norc",
+                    "-c",
+                    include_str!("../../tests/codex-login.sh"),
+                    mode,
+                ]);
+                cmd
+            };
+            assert_eq!(
+                connection(command, sign_in, &AtomicBool::new(false)),
+                expected,
+                "{mode}"
+            );
+            let log = std::fs::read_to_string(tmp.path().join("calls")).unwrap();
+            assert_eq!(log.lines().collect::<Vec<_>>().join(" "), calls, "{mode}");
+        }
+    }
     #[test]
     fn accepts_only_complete_chatgpt_turns() {
         assert!(chatgpt("", "Logged in using ChatGPT\n"));

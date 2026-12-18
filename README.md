@@ -65,7 +65,7 @@ Hover over a row to star it, or use **⌘D / Ctrl+D** on the highlighted result.
 | Provider | What to run | What to select in Molt |
 | --- | --- | --- |
 | [Claude Code](https://code.claude.com/docs/en/setup) | Install the current native CLI. Run `claude auth login`, then `claude auth status`. For a subscription, select an eligible Claude account rather than API billing. | Versioned Sonnet, Opus, Haiku and Fable choices, including older releases. Available effort levels vary by model. |
-| [OpenAI / Codex](https://developers.openai.com/codex/cli/) | Install the native Codex CLI. Run `codex login` with ChatGPT and check `codex login status`. | Select GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.1 Terra or GPT-6 Luna. Availability [depends on your plan and client](https://developers.openai.com/codex/models). |
+| [OpenAI / Codex](https://developers.openai.com/codex/cli/) | Install the native Codex CLI. Open **Settings → Models → OpenAI · ChatGPT** and choose **Sign in** if needed. | Select GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.1 Terra or GPT-6 Luna. Availability [depends on your plan and client](https://developers.openai.com/codex/models). |
 | [Ollama](https://ollama.com/) | Start the local server at `127.0.0.1:11434` with an installed chat model. | Use **List models** to replace the example tags with your installed models. |
 
 
@@ -84,6 +84,8 @@ The model lists are offline catalogs, not proof of access. A fresh install start
 
 Workflow agents reason over supplied context without native shell or file tools. Each proposed shell command still requires **Run once**. A workflow can make many internal calls, consume substantial tokens and leave scripts and transcripts under Claude Code’s data directory. Neither the Molt request limit nor its token goal caps that cost. Claude decides when to start a workflow; availability depends on your account and managed policies.
 
+**Connect ChatGPT.** Open **Settings → Models**. Molt detects existing Codex sign-ins. If signed out, click **Sign in** and finish in the browser opened by Codex. Keep Models open until it says **Connected via Codex**. Click **Choose model** and **Use for new conversations** to change the default. Existing chats and drafts stay put. If the browser doesn’t open, cancel, run `codex login` in your terminal and click **Refresh**. If Codex has a different login method, Molt won’t replace it.
+
 **Codex.** Molt requires a ChatGPT login in the CLI’s standard file-backed store. It checks the sign-in type, not your plan balance, and does not read the credential file itself. Codex runs ephemeral, read-only requests in a temporary directory with user config, rules, native shell, code host, hooks and plugins disabled. Only a successful, complete text answer can propose a Molt command. Older CLIs that reject these flags must be updated. The CLI protocol was checked with Codex 0.178.0 and a local mock server, not a paid account.
 
 Ollama needs `curl` 7.76+ and unauthenticated loopback access. Molt doesn't download models, collect provider API keys or fall back to another service. Model listing is on demand and sends no transcript.
@@ -91,7 +93,7 @@ Ollama needs `curl` 7.76+ and unauthenticated loopback access. Molt doesn't down
 <details>
 <summary>See the model and effort picker</summary>
 
-![Search grouped Anthropic and OpenAI models, reveal older releases and select reasoning effort](docs/model-picker.png)
+![Anthropic and OpenAI models in the picker, with Ultracode enabled at Max effort](docs/model-picker.png)
 
 </details>
 
@@ -177,7 +179,7 @@ Molt is named for the way a crab sheds its old shell. **Pip** splits the shell a
 
 ## Development and performance
 
-The stripped macOS arm64 **0.2.0 client measured 5.39 MiB**, including the UI, fonts and harness. This excludes Claude Code, Codex, local model servers and weights. See [measurements and methodology](docs/performance.md) for the comparison with Freehand and the open CPU/RAM checks.
+The stripped macOS arm64 **0.2.0 client measured 5.42 MiB**, including the UI, fonts and harness. This excludes Claude Code, Codex, local model servers and weights. See [measurements and methodology](docs/performance.md) for the comparison with Freehand and the open CPU/RAM checks.
 
 The [roadmap](ROADMAP.md) targets streaming and rich replies next. This build does not include an embedded terminal, checkpoints, remote Git operations or installers. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
 

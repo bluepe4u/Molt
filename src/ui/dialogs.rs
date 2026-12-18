@@ -19,9 +19,15 @@ pub(crate) struct Overlay {
     viewport: Option<Rect>,
     turn: Option<TurnCheck>,
     pub(crate) cursor: usize,
+    pub(super) codex: super::settings::CodexPanel,
     pub(crate) connections: bool,
     pub(crate) connection: Option<usize>,
     pub(crate) network: bool,
+}
+impl Overlay {
+    pub(crate) fn shutdown(&mut self) {
+        self.codex.shutdown();
+    }
 }
 fn action(ui: &mut Ui, kind: Icon, label: &str) -> Response {
     let c = colors(!ui.visuals().dark_mode);
@@ -191,7 +197,7 @@ impl Molt {
                 });
         });
         if response.should_close() && self.dialog == Some(dialog) {
-            self.overlay.turn = None;
+            self.overlay = Default::default();
             self.dialog = None;
             self.focus = true;
         }
