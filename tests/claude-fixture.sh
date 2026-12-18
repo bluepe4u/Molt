@@ -11,7 +11,13 @@ if [[ $0 == ultra ]]; then
     printf '%s\n' '{"type":"system","subtype":"init","tools":["Workflow"],"mcp_servers":[]}'
     shift 4
 fi
-[[ $# == 15 && ${15} == --verbose && $1 == -p && $2 == --output-format && $3 == stream-json ]] || exit 11
+if [[ $0 == ultra ]]; then
+    [[ $# == 15 ]]
+else
+    [[ $# == 16 && ${16} == --include-partial-messages ]]
+    printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"preview"}}}'
+fi
+[[ ${15} == --verbose && $1 == -p && $2 == --output-format && $3 == stream-json ]] || exit 11
 [[ $4 == --tools && $5 == "$tools" && $6 == --strict-mcp-config ]] || exit 12
 [[ $7 == --safe-mode && $8 == --restricted && $9 == --permission-prompts && ${10} == none ]] || exit 13
 [[ ${11} == --disable-slash-commands && ${12} == --no-session-persistence ]] || exit 14

@@ -3,7 +3,7 @@ mod context;
 pub use crate::provider::Completion;
 use crate::{
     files::Inspect,
-    process::capture,
+    process::{Watch, capture_live},
     provider::{self, Consent, Intent, Limit, Model, NativeCall, Provider},
 };
 pub use context::Transcript;
@@ -271,6 +271,22 @@ impl Session {
             calls_left: MAX_CALLS - self.steps,
         }
     }
+    /// The next neutral request, before provider-specific wrapping or approval.
+    /// Attachments are already literal parts of the draft. This grants nothing.
+    pub fn preview(&self, draft: &str) -> Result<String, String> {
+        let mut input = self.input();
+        input.calls_left = MAX_CALLS - 1;
+        if !draft.is_empty() {
+            input.history.push(Entry {
+                role: Role::User,
+                text: draft.to_owned(),
+                shell_timeout: None,
+                native_call: None,
+            });
+        }
+        input.encode()?;
+        serde_json::to_string_pretty(&input).map_err(|e| e.to_string())
+    }
     fn ask(&mut self) -> Job {
         self.steps += 1;
         Job {
@@ -499,6 +515,16 @@ pub struct Request<'a> {
     pub cwd: &'a std::path::Path,
     pub(crate) consent: Option<Consent>,
 }
+/// Untrusted, transient display data. No delta is a model reply or a tool event.
+#[derive(Clone, Copy, Debug)]
+pub enum Delta<'a> {
+    Text(&'a str),
+    Summary(&'a str),
+    Stdout(&'a str),
+    Stderr(&'a str),
+}
+pub(crate) type Sink = std::sync::Arc<dyn Fn(Delta<'_>) + Send + Sync>;
+
 pub struct Job {
     cwd: PathBuf,
     action: Action,
@@ -523,12 +549,32 @@ impl Job {
         matches!(self.action, Action::Run(..))
     }
     pub fn run(self, stop: &AtomicBool) -> Result<Reply, String> {
-        self.run_with(stop, provider::ask)
+        self.execute(stop, None, |req, stop| provider::ask(req, stop, None))
+    }
+    /// Each invocation owns a fresh observer. Only the returned terminal reply
+    /// carries usage and may be delivered to `Session::receive`.
+    pub fn run_streaming(
+        self,
+        stop: &AtomicBool,
+        observe: impl Fn(Delta<'_>) + Send + Sync + 'static,
+    ) -> Result<Reply, String> {
+        let sink: Sink = std::sync::Arc::new(observe);
+        self.execute(stop, Some(sink.clone()), |req, stop| {
+            provider::ask(req, stop, Some(sink))
+        })
     }
     /// Replace only inference. The host still owns the loop, review and shell.
     pub fn run_with(
         self,
         stop: &AtomicBool,
+        infer: impl FnOnce(Request<'_>, &AtomicBool) -> Result<Completion, String>,
+    ) -> Result<Reply, String> {
+        self.execute(stop, None, infer)
+    }
+    fn execute(
+        self,
+        stop: &AtomicBool,
+        sink: Option<Sink>,
         infer: impl FnOnce(Request<'_>, &AtomicBool) -> Result<Completion, String>,
     ) -> Result<Reply, String> {
         let cancelled = || stop.load(std::sync::atomic::Ordering::Relaxed);
@@ -590,7 +636,16 @@ impl Job {
                 };
                 cmd.current_dir(self.cwd)
                     .env("MOLT_TRANSCRIPT", &workspace.path);
-                let out = capture(cmd, None, 32768, Duration::from_secs(secs), stop)
+                let watch = sink
+                    .map(|out| {
+                        let err = out.clone();
+                        Watch {
+                            stdout: Some(Box::new(move |s| out(Delta::Stdout(s)))),
+                            stderr: Some(Box::new(move |s| err(Delta::Stderr(s)))),
+                        }
+                    })
+                    .unwrap_or_default();
+                let out = capture_live(cmd, None, 32768, Duration::from_secs(secs), stop, watch)
                     .map_err(|e| format!("{SHELL}: {e}"))?;
                 let err = if out.stderr.is_empty() {
                     String::new()
@@ -633,6 +688,32 @@ mod tests {
         assert!(s.receive(reply(&model.to_string())).is_none());
         assert_eq!(s.review().unwrap().command, SCRIPT);
         s
+    }
+    #[test]
+    fn only_an_approved_job_streams_literal_shell_output() {
+        let mut s = pending();
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(s.approve(1).is_none());
+        let job = s.approve(2).unwrap();
+        let done = job.run_streaming(&AtomicBool::new(false), move |part| {
+            if let Delta::Stdout(line) = part {
+                tx.send(line.to_string()).unwrap();
+            }
+        });
+        assert!(s.approve(2).is_none());
+        assert!(rx.try_iter().collect::<String>().contains("molt-test"));
+        assert!(matches!(done, Ok(Reply::Shell { .. })));
+    }
+    #[test]
+    fn preview_matches_submission_without_mutating_the_session() {
+        let mut session = Session::new(std::env::temp_dir());
+        let draft = "task\n<attachment>sample</attachment>";
+        let preview = session.preview(draft).unwrap();
+        assert!(session.history.is_empty() && session.review().is_none());
+        let Action::Ask(input, _, _) = session.submit(draft.into(), None).action else {
+            panic!()
+        };
+        assert_eq!(preview, serde_json::to_string_pretty(&input).unwrap());
     }
     #[test]
     fn cli_value_is_saved_separately_from_reported_and_estimated_bills() {
@@ -803,6 +884,7 @@ mod tests {
                 &std::env::temp_dir(),
                 input.encode().unwrap(),
                 &AtomicBool::new(false),
+                Some(std::sync::Arc::new(|_| {})),
             )
             .map(Reply::Model)
         };

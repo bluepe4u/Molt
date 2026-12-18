@@ -1,7 +1,7 @@
 //! Blocking process supervision. Called only on a worker thread.
 use process_wrap::std::*;
 use std::{
-    io::{self, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     process::{Command, ExitStatus, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -14,10 +14,33 @@ pub struct Output {
     pub stderr: String,
 }
 
-// Drain even after the limit so a verbose child never blocks on a full pipe.
-fn drain(mut reader: impl Read, limit: usize) -> io::Result<String> {
+pub(crate) type Observer = Box<dyn FnMut(&str) + Send>;
+
+#[derive(Default)]
+pub(crate) struct Watch {
+    pub stdout: Option<Observer>,
+    pub stderr: Option<Observer>,
+}
+
+// Accumulate complete UTF-8 lines directly in the bounded final capture. Drain
+// overflow without forwarding it or letting the child block on a full pipe.
+fn drain(reader: impl Read, limit: usize, mut observe: Option<Observer>) -> io::Result<String> {
+    let mut reader = BufReader::new(reader);
     let mut bytes = Vec::new();
-    reader.by_ref().take(limit as u64).read_to_end(&mut bytes)?;
+    let mut bounded = reader.by_ref().take(limit as u64);
+    if let Some(callback) = observe.as_mut() {
+        loop {
+            let start = bytes.len();
+            if bounded.read_until(b'\n', &mut bytes)? == 0 {
+                break;
+            }
+            if let Ok(line) = std::str::from_utf8(&bytes[start..]) {
+                callback(line);
+            }
+        }
+    } else {
+        bounded.read_to_end(&mut bytes)?;
+    }
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if io::copy(&mut reader, &mut io::sink())? > 0 {
         text.push_str("\n[output truncated]");
@@ -68,11 +91,22 @@ pub(crate) fn exchange<T: Send + 'static>(
 }
 
 pub fn capture(
+    cmd: Command,
+    input: Option<Vec<u8>>,
+    limit: usize,
+    timeout: Duration,
+    stop: &AtomicBool,
+) -> io::Result<Output> {
+    capture_live(cmd, input, limit, timeout, stop, Watch::default())
+}
+
+pub(crate) fn capture_live(
     mut cmd: Command,
     input: Option<Vec<u8>>,
     limit: usize,
     timeout: Duration,
     stop: &AtomicBool,
+    watch: Watch,
 ) -> io::Result<Output> {
     cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -89,8 +123,8 @@ pub fn capture(
     let start = Instant::now();
     let stdout = child.stdout().take().unwrap();
     let stderr = child.stderr().take().unwrap();
-    let out = thread::spawn(move || drain(stdout, limit));
-    let err = thread::spawn(move || drain(stderr, limit));
+    let out = thread::spawn(move || drain(stdout, limit, watch.stdout));
+    let err = thread::spawn(move || drain(stderr, limit, watch.stderr));
     let writer = input.map(|input| {
         let mut stdin = child.stdin().take().unwrap();
         thread::spawn(move || stdin.write_all(&input))
@@ -142,9 +176,48 @@ pub fn capture(
 mod tests {
     use super::*;
     #[test]
+    fn observer_handles_split_utf8_and_bounds_the_last_line() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let input = "🦀\ntext".as_bytes();
+        let reader = input[..2].chain(&input[2..]);
+        let out = drain(
+            reader,
+            7,
+            Some(Box::new(move |s| tx.send(s.to_string()).unwrap())),
+        )
+        .unwrap();
+        assert_eq!(out, "🦀\nte\n[output truncated]");
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["🦀\n", "te"]);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn live_line_arrives_before_exit_and_stop_ends_a_stalled_stream() {
+        use std::sync::Arc;
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = stop.clone();
+        let watch = Watch {
+            stdout: Some(Box::new(move |line| {
+                assert_eq!(line, "preview\n");
+                signal.store(true, Ordering::Relaxed);
+            })),
+            stderr: None,
+        };
+        let mut cmd = Command::new("/bin/bash");
+        cmd.env_remove("BASH_ENV")
+            .args(["--noprofile", "--norc", "-c", "echo preview; sleep 10"]);
+        let err = capture_live(cmd, None, 1024, Duration::from_secs(3), &stop, watch)
+            .err()
+            .unwrap();
+        assert_eq!(err.to_string(), "Stopped");
+        assert!(stop.load(Ordering::Relaxed));
+    }
+    #[test]
     fn truncation_is_visible() {
-        assert_eq!(drain(&b"12345"[..], 4).unwrap(), "1234\n[output truncated]");
-        assert_eq!(drain(&b"1234"[..], 4).unwrap(), "1234");
+        assert_eq!(
+            drain(&b"12345"[..], 4, None).unwrap(),
+            "1234\n[output truncated]"
+        );
+        assert_eq!(drain(&b"1234"[..], 4, None).unwrap(), "1234");
     }
     #[test]
     fn deadline_and_stop_end_a_running_command() {

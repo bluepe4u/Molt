@@ -8,7 +8,10 @@ pub mod plans;
 pub use codex::{CodexStatus, codex_connection};
 mod fable;
 mod workflow;
-use crate::process::capture;
+use crate::{
+    agent::{Delta, Sink},
+    process::{Watch, capture, capture_live},
+};
 pub use fable::{Tier, check_tier};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -546,9 +549,61 @@ impl Model {
     }
 }
 
+// Interpret only public text fields for display. A second, independent parse of
+// the complete capture enforces the full protocol before returning a reply.
+fn watch(provider: Provider, sink: Option<Sink>) -> Watch {
+    let Some(emit) = sink else {
+        return Watch::default();
+    };
+    Watch {
+        stdout: Some(Box::new(move |line| {
+            let Ok(frame) = serde_json::from_str::<Value>(line) else {
+                return;
+            };
+            let kind = frame["type"].as_str();
+            let item = &frame["item"];
+            let event = &frame["event"];
+            let text = match provider {
+                Provider::Claude
+                    if kind == Some("stream_event")
+                        && frame["parent_tool_use_id"].is_null()
+                        && event["type"] == "content_block_delta"
+                        && event["delta"]["type"] == "text_delta" =>
+                {
+                    event["delta"]["text"].as_str()
+                }
+                Provider::OpenAI
+                    if kind == Some("item.completed") && item["type"] == "agent_message" =>
+                {
+                    item["text"].as_str()
+                }
+                Provider::OpenAI
+                    if kind == Some("item.completed") && item["type"] == "reasoning" =>
+                {
+                    if let Some(summary) = item["text"].as_str() {
+                        emit(Delta::Summary(summary));
+                    }
+                    None
+                }
+                Provider::Ollama
+                    if frame["message"]["role"] == "assistant" && frame["error"].is_null() =>
+                {
+                    frame["message"]["content"].as_str()
+                }
+                _ => None,
+            };
+            if let Some(s) = text.filter(|s| !s.is_empty()) {
+                emit(Delta::Text(s));
+            }
+        })),
+        stderr: None,
+    }
+}
+
 pub(crate) fn ask(
     request: crate::agent::Request<'_>,
     stop: &AtomicBool,
+    sink: Option<Sink>,
 ) -> Result<Completion, String> {
     let model = request.model;
     let cwd = request.cwd;
@@ -557,7 +612,7 @@ pub(crate) fn ask(
         return Err("Live providers disabled during tests".into());
     }
     match model.provider {
-        Provider::OpenAI => codex::ask(model, request.encoded, stop),
+        Provider::OpenAI => codex::ask(model, request.encoded, stop, sink),
         Provider::Claude => {
             let cli = executable("claude")?;
             if model.ultracode {
@@ -566,9 +621,9 @@ pub(crate) fn ask(
             if let Some(Consent::Fable(tier) | Consent::Workflows(Some(tier))) = consent {
                 fable::verify(Some(tier), fable::status(&cli, cwd, stop)?)?;
             }
-            ask_claude(Command::new(cli), model, cwd, request.encoded, stop)
+            ask_claude(Command::new(cli), model, cwd, request.encoded, stop, sink)
         }
-        Provider::Ollama => ollama::ask(request, stop),
+        Provider::Ollama => ollama::ask(request, stop, sink),
         Provider::Api(_) | Provider::Direct(_) => api::ask(request, stop),
         Provider::Studio => Err(model.provider.instructions().into()),
     }
@@ -580,6 +635,7 @@ pub(crate) fn ask_claude(
     cwd: &Path,
     bytes: Vec<u8>,
     stop: &AtomicBool,
+    sink: Option<Sink>,
 ) -> Result<Completion, String> {
     // Legacy aliases must not be redirected to a billable Fable model by an environment override.
     for var in [
@@ -622,8 +678,21 @@ pub(crate) fn ask_claude(
         PROMPT,
         "--verbose",
     ]);
-    let out = capture(cmd, Some(bytes), 1_048_576, Duration::from_secs(300), stop)
-        .map_err(|e| format!("Claude Code: {e}"))?;
+    let watch = if !model.ultracode && sink.is_some() {
+        cmd.arg("--include-partial-messages");
+        watch(Provider::Claude, sink)
+    } else {
+        Watch::default()
+    };
+    let out = capture_live(
+        cmd,
+        Some(bytes),
+        1_048_576,
+        Duration::from_secs(300),
+        stop,
+        watch,
+    )
+    .map_err(|e| format!("Claude Code: {e}"))?;
     if !out.status.success() {
         let detail = out
             .stdout
@@ -648,6 +717,30 @@ pub(crate) fn ask_claude(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn display_filters_exclude_tool_input_and_private_thinking() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink: Sink = std::sync::Arc::new(move |event| match event {
+            Delta::Text(text) | Delta::Summary(text) => tx.send(text.to_string()).unwrap(),
+            _ => panic!(),
+        });
+        let mut claude = watch(Provider::Claude, Some(sink.clone())).stdout.unwrap();
+        for kind in ["thinking_delta", "input_json_delta", "text_delta"] {
+            claude(&json!({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":kind,"text":kind}}}).to_string());
+        }
+        let mut codex = watch(Provider::OpenAI, Some(sink.clone())).stdout.unwrap();
+        for line in include_str!("../tests/codex.jsonl").lines() {
+            codex(line);
+        }
+        let mut ollama = watch(Provider::Ollama, Some(sink)).stdout.unwrap();
+        ollama(
+            r#"{"done":false,"message":{"role":"assistant","content":"part","thinking":"private"}}"#,
+        );
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            ["text_delta", "ok", "part"]
+        );
+    }
     #[test]
     fn lists_only_valid_local_model_ids() {
         let tags = r#"{"models":[{"name":"qwen:7b"},{"name":"-bad"},{"name":"qwen:7b"}]}"#;

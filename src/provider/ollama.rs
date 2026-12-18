@@ -39,27 +39,40 @@ fn body(model: &Model, input: &Input) -> Value {
     data
 }
 
-pub(super) fn ask(request: Request<'_>, stop: &AtomicBool) -> Result<Completion, String> {
-    let bytes = body(request.model, request.input).to_string().into_bytes();
+pub(super) fn ask(
+    request: Request<'_>,
+    stop: &AtomicBool,
+    sink: Option<Sink>,
+) -> Result<Completion, String> {
+    let mut data = body(request.model, request.input);
+    data["stream"] = json!(sink.is_some());
+    let bytes = data.to_string().into_bytes();
     if bytes.len() > 2_000_000 {
         return Err("Ollama request exceeds the context limit.".into());
     }
     let mut cmd = local_client()?;
     cmd.args([
+        "--no-buffer",
         "--header",
         "Content-Type: application/json",
         "--data-binary",
         "@-",
         "http://127.0.0.1:11434/api/chat",
     ]);
-    let out = capture(cmd, Some(bytes), 1_048_576, Duration::from_secs(300), stop)
-        .map_err(|e| e.to_string())?;
+    let out = capture_live(
+        cmd,
+        Some(bytes),
+        1_048_576,
+        Duration::from_secs(300),
+        stop,
+        watch(Provider::Ollama, sink),
+    )
+    .map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err(format!(
-            "{} Use a tool-capable model or Plan mode.\n{} {}",
+            "{} Use a tool-capable model or Plan mode.\n{}",
             Provider::Ollama.instructions(),
-            out.stderr,
-            out.stdout
+            out.stderr
         ));
     }
     parse(&out.stdout)
@@ -68,7 +81,7 @@ pub(super) fn ask(request: Request<'_>, stop: &AtomicBool) -> Result<Completion,
 #[derive(Deserialize)]
 struct Frame {
     done: bool,
-    done_reason: String,
+    done_reason: Option<String>,
     message: Message,
     error: Option<Value>,
     prompt_eval_count: Option<u64>,
@@ -111,20 +124,35 @@ pub(super) fn parse(text: &str) -> Result<Completion, String> {
     if text.contains('\u{fffd}') {
         return Err(invalid.into());
     }
-    let data: Frame = serde_json::from_str(text).map_err(|_| invalid)?;
-    let msg = data.message;
-    if !data.done
-        || data.done_reason != "stop"
-        || data.error.is_some()
-        || msg.role != "assistant"
-        || msg.function_call.is_some()
-    {
-        return Err(invalid.into());
+    let mut content = String::new();
+    let mut calls = Vec::new();
+    let mut final_frame = None;
+    for line in text.lines() {
+        let mut frame: Frame = serde_json::from_str(line).map_err(|_| invalid)?;
+        let msg = &mut frame.message;
+        if final_frame.is_some()
+            || frame.error.is_some()
+            || msg.role != "assistant"
+            || msg.function_call.is_some()
+            || (frame.done && frame.done_reason.as_deref() != Some("stop"))
+            || (!frame.done && frame.done_reason.is_some())
+        {
+            return Err(invalid.into());
+        }
+        content.push_str(&msg.content);
+        calls.append(&mut msg.tool_calls);
+        if calls.len() > 1 {
+            return Err(invalid.into());
+        }
+        if frame.done {
+            final_frame = Some(frame);
+        }
     }
-    let mut result = match msg.tool_calls.as_slice() {
-        [] => Completion::answer(msg.content)?,
+    let data = final_frame.ok_or(invalid)?;
+    let mut result = match calls.as_slice() {
+        [] => Completion::answer(content)?,
         [call]
-            if msg.content.trim().is_empty()
+            if content.trim().is_empty()
                 && call.function.name == "shell"
                 && call.kind.as_deref().is_none_or(|k| k == "function")
                 && call.function.index.unwrap_or(0) == 0 =>
@@ -221,6 +249,33 @@ mod tests {
             Completion::answer("done".into())
         })
         .unwrap();
+    }
+    #[test]
+    fn streamed_answer_or_native_proposal_needs_one_clean_stop() {
+        let piece = json!({"done":false,"message":{"role":"assistant","content":"hello 🦀"}});
+        let end = json!({"done":true,"done_reason":"stop","prompt_eval_count":5,"eval_count":2,"message":{"role":"assistant","content":"!"}});
+        let reply = parse(&format!("{piece}\n{end}\n")).unwrap();
+        assert_eq!(reply.result, "hello 🦀!");
+        assert_eq!(reply.usage.output_tokens, 2);
+        let mut tool = frame();
+        tool["done"] = json!(false);
+        tool.as_object_mut().unwrap().remove("done_reason");
+        let mut close = end.clone();
+        close["message"]["content"] = json!("");
+        assert!(matches!(
+            parse(&format!("{tool}\n{close}")).unwrap().intent,
+            Intent::Shell { .. }
+        ));
+        for bad in [
+            piece.to_string(),
+            tool.to_string(),
+            format!("{piece}\n{end}\n{end}"),
+            format!("{piece}\n{tool}\n{close}"),
+            format!("{tool}\n{tool}\n{close}"),
+            format!("{piece}\n{{\"error\":\"failed\"}}"),
+        ] {
+            assert!(parse(&bad).is_err());
+        }
     }
     #[test]
     fn rejects_mixed_or_partial_tool_frames() {
