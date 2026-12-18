@@ -6,7 +6,8 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ### 0.4.0 native API contracts
 
-- Compare Claude Code and Codex token usage with standard API prices in Settings → Usage, separate from reported prices and API spend. Plan limits hides expired and stale Claude percentages and identifies missing Codex quota data.
+- Compare Claude Code and Codex token usage with standard API prices in Settings → Usage, separate from reported prices and API spend.
+- Check Claude sign-in and tier or refresh ChatGPT usage windows, reset times and reported credits in Plan limits and Settings → Usage. Manual checks are cancellable and separate from saved Claude reports.
 - Use [direct HTTPS](docs/direct-api.md) with API keys in macOS Keychain, Windows Credential Manager or Linux Secret Service. Save, check and remove keys separately from model profiles. An opt-in, potentially billable verification prompt contains no project or chat context.
 - Choose provider-specific reasoning settings for known models in either API route. Track cache reads, cache writes, uncached input and reasoning within output. Separate reported prices from estimated API cost and unpriced calls.
 

@@ -67,10 +67,7 @@ fn estimate_label(d: &Details) -> String {
     }
 }
 
-use crate::{
-    now,
-    provider::{CodexStatus, Gateway, Model, Protocol, Provider},
-};
+use crate::provider::{CodexStatus, Gateway, Model, Protocol, Provider};
 use std::{
     collections::BTreeMap,
     sync::{Arc, atomic::AtomicBool, mpsc},
@@ -1216,6 +1213,12 @@ impl Molt {
         }
     }
     fn usage(&mut self, ui: &mut Ui) {
+        section(ui, "Plan limits");
+        group(ui, |ui| {
+            ui.add_space(13.);
+            self.plan_limits(ui);
+            ui.add_space(13.);
+        });
         let mut totals: BTreeMap<&str, Meter> = BTreeMap::new();
         let mut details = Details::default();
         let mut tokens = 0_u64;
@@ -1240,12 +1243,6 @@ impl Molt {
                 calls = calls.saturating_add(m.calls);
             }
         }
-        section(ui, "Plan limits");
-        group(ui, |ui| {
-            ui.add_space(13.);
-            self.plan_limits(ui);
-            ui.add_space(13.);
-        });
         section(ui, "All saved conversations");
         group(ui, |ui| {
             ui.add_space(14.);
@@ -1397,68 +1394,6 @@ impl Molt {
             });
         }
         ui.weak("Reported prices and API estimates are separate. Text rates from models.dev (2026-12-18), not invoices. Credits, discounts, gateway fees and verification requests are excluded.");
-    }
-    pub(super) fn plan_limits(&self, ui: &mut Ui) {
-        ui.strong("Claude Code · last reported");
-        let mut limits = BTreeMap::new();
-        for chat in &self.chats {
-            if chat.session.model.provider != Provider::Claude {
-                continue;
-            }
-            for info in &chat.session.limits {
-                let key = info.rate_limit_type.as_deref().unwrap_or("Plan");
-                if limits
-                    .get(key)
-                    .is_none_or(|(at, _)| *at <= info.observed_at)
-                {
-                    limits.insert(key, (info.observed_at, info));
-                }
-            }
-        }
-        if limits.is_empty() {
-            ui.label("No plan data reported. Check /usage in Claude Code for current limits.");
-        }
-        let now = now();
-        for (name, (_, info)) in limits {
-            let label = match name {
-                "five_hour" => "5-hour".to_owned(),
-                "seven_day" => "Weekly".to_owned(),
-                s => s.replace('_', " "),
-            };
-            ui.label(format!(
-                "{label} · {} · {}",
-                info.status,
-                info.age_label(now)
-            ));
-            // Only request a wake-up while this panel is visible, at a label
-            // boundary or expiry. Never poll a provider or repaint continuously.
-            if info.observed_at > 0
-                && info.observed_at <= now
-                && info.resets_at.is_none_or(|r| r > now)
-            {
-                let age = now - info.observed_at;
-                let unit = if age < 3600 { 60 } else { 3600 };
-                let mut next = unit - age % unit;
-                if let Some(reset) = info.resets_at {
-                    next = next.min(1 + (reset - now - 1) % 60);
-                }
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_secs(next));
-            }
-            if let Some(ratio) = info.recent_utilization(now) {
-                ui.add(ProgressBar::new(ratio as f32).text(format!("{:.0}% used", ratio * 100.)));
-            }
-            if let Some(reset) = info.resets_at.filter(|t| *t > now) {
-                let mins = (reset - now).div_ceil(60);
-                ui.small(format!("Resets in {}h {}m", mins / 60, mins % 60));
-            }
-        }
-        ui.small(
-            "Saved snapshots, not live balances. Percentages expire after 15 minutes or at reset.",
-        );
-        ui.add_space(8.);
-        ui.strong("Codex · ChatGPT");
-        ui.label("No quota data from Codex exec. Check /status in interactive Codex.");
     }
     fn about(&self, ui: &mut Ui) {
         ui.horizontal(|ui| {

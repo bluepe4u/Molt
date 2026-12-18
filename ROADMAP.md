@@ -56,7 +56,7 @@ Add native message, usage and tool-result mapping for hosted APIs only where sup
 
 **Deferred release qualification:** [GitHub issue #1](https://github.com/bluepe4u/Molt/issues/1) tracks live API inference, usage and OS credential testing with explicit account-holder consent. This does not block starting 0.5 development. Verify all three platforms. Test the OS-specific key storage lifecycle, live text and tool calls, usage and stop behavior independently. No automatic subscription-to-API switch.
 
-CLI usage has a separate [API-equivalent comparison](docs/direct-api.md#api-equivalent-for-cli-usage). Claude plan snapshots are opportunistic. Account-scoped refresh and Codex quota windows remain follow-ups, not part of the native inference exit test.
+CLI usage has a separate [API-equivalent comparison](docs/direct-api.md#api-equivalent-for-cli-usage). Manual checks cover Claude sign-in and tier and Codex account, quota windows and reported credits. Claude quota events remain anonymous observations. Verify both CLIs with authorized accounts, including account changes and missing data; this is separate from the native inference exit test.
 
 ## Next — 0.5.0 · Live conversations and context inspection
 

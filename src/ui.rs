@@ -2,6 +2,7 @@ mod dialogs;
 mod direct;
 pub(crate) mod panels;
 mod picker;
+mod plans;
 mod reply;
 mod settings;
 use crate::{
@@ -1594,6 +1595,41 @@ mod tests {
         assert!(!app.session().model.ultracode);
         assert_eq!(app.chats[0].draft, "unsent");
         assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn plan_checks_do_not_send_or_persist_and_close_with_usage() {
+        let (ctx, mut app) = fixture();
+        app.chats[0].draft = "unsent".into();
+        click(&mut app, &ctx, "Plan limits");
+        click(&mut app, &ctx, "Check account");
+        click(&mut app, &ctx, "Refresh limits");
+        app.overlay.plans.simulate();
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let view = frame(&mut app, &ctx, vec![]);
+        center(&view, "Credits · 98.76");
+        assert!(
+            !serde_json::to_string(&app.snapshot())
+                .unwrap()
+                .contains("98.76")
+        );
+        click(&mut app, &ctx, "View usage");
+        assert_eq!(app.page, Page::Usage);
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+        assert!(app.dialog.is_none());
+        click(&mut app, &ctx, "Plan limits");
+        assert!(app.dialog == Some(Dialog::Plan));
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let view = frame(&mut app, &ctx, vec![]);
+        center(&view, "Check sign-in and plan tier");
+        assert!(app.session().history.is_empty() && app.workers.is_empty());
+        assert_eq!(app.chats[0].draft, "unsent");
     }
     #[test]
     fn chatgpt_connection_and_default_are_separate_from_current_chat() {

@@ -42,16 +42,27 @@ pub fn check_tier(cwd: &Path) -> Result<Tier, String> {
 }
 pub(super) fn status(cli: &Path, cwd: &Path, stop: &AtomicBool) -> Result<Tier, String> {
     // Print mode may prefer an API credential even when interactive Claude is signed in.
-    if [
+    if overridden() {
+        return Err("Fable needs an unambiguous Claude subscription. Remove API or gateway overrides and restart Molt. No request sent.".into());
+    }
+    let out = auth(cli, cwd, stop).ok_or(UNKNOWN)?;
+    if !out.status.success() {
+        return Err(UNKNOWN.into());
+    }
+    parse(&out.stdout)
+}
+
+pub(super) fn overridden() -> bool {
+    [
         "ANTHROPIC_API_KEY",
         "ANTHROPIC_AUTH_TOKEN",
         "ANTHROPIC_BASE_URL",
     ]
     .iter()
     .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
-    {
-        return Err("Fable needs an unambiguous Claude subscription. Remove API or gateway overrides and restart Molt. No request sent.".into());
-    }
+}
+
+pub(super) fn auth(cli: &Path, cwd: &Path, stop: &AtomicBool) -> Option<crate::process::Output> {
     let mut cmd = Command::new(cli);
     cmd.current_dir(cwd).args([
         "--safe-mode",
@@ -61,11 +72,7 @@ pub(super) fn status(cli: &Path, cwd: &Path, stop: &AtomicBool) -> Result<Tier, 
         "status",
         "--json",
     ]);
-    let out = capture(cmd, None, 65536, Duration::from_secs(8), stop).map_err(|_| UNKNOWN)?;
-    if !out.status.success() {
-        return Err(UNKNOWN.into());
-    }
-    parse(&out.stdout)
+    capture(cmd, None, 65536, Duration::from_secs(8), stop).ok()
 }
 
 pub(super) fn verify(authorized: Option<Tier>, actual: Tier) -> Result<(), String> {

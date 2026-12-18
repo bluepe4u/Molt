@@ -149,11 +149,16 @@ Subscription access and API billing are separate. Eligibility and promotional cr
 </details>
 
 <details>
-<summary>How Claude Code authentication, costs and plan limits work</summary>
+<summary>How subscription status, plan limits and costs work</summary>
 
 Molt starts a fresh `claude -p` process for each inference. It disables project customizations and built-in tools (except `Workflow` after explicit Ultracode confirmation), and requests no CLI session persistence. Use a CLI supporting `--safe-mode`, `--restricted` and `--permission-prompts none`. Managed organizational policies can still apply.
 
-Claude Code controls sign-in, entitlement, retention and billing. One request can take multiple model calls. **Settings → Usage** separates local token totals and reported cost estimates from Claude limit snapshots. A token goal is not a spending cap, and a missing provider event doesn't mean zero usage. The **Plan limits** panel shows recently reported Claude percentages only until reset or 15 minutes after observation. It is not a live account monitor. Codex `exec` supplies tokens, not plan limits. Check `/usage` in Claude Code or `/status` in interactive Codex for current limits. Review [Anthropic’s terms](https://code.claude.com/docs/en/legal-and-compliance) for your use.
+Open **Plan limits** in the sidebar or **Settings → Usage**. Token counts and API-equivalent prices are separate from subscription allowances. Neither a token goal nor a displayed balance is a spending cap.
+
+- **Claude Code → Check account** checks sign-in and subscription tier. It does not refresh quota. The saved rate windows are anonymous observations from past requests and can span accounts. Use `/usage` in Claude Code for current limits. Claude controls eligibility, retention and billing; review [Anthropic’s terms](https://code.claude.com/docs/en/legal-and-compliance).
+- **ChatGPT · Codex → Refresh limits** asks the official Codex CLI for account and online usage data, including model-specific windows, reset times, included usage, credits and reset credits when supplied. Requires an up-to-date CLI signed in with ChatGPT. If unavailable, try `/status` in Codex.
+
+Neither button sends a prompt or starts a model. No polling. Refresh after switching accounts. Manual checks stay in memory only while this panel is open. Percentages disappear after 15 minutes or at reset. Missing reports mean unknown, not zero.
 
 </details>
 

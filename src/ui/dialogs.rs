@@ -21,6 +21,7 @@ pub(crate) struct Overlay {
     pub(crate) cursor: usize,
     pub(super) direct: Option<super::direct::DirectForm>,
     pub(super) api: Option<super::settings::ApiForm>,
+    pub(super) plans: super::plans::Panel,
     pub(super) codex: super::settings::CodexPanel,
     pub(crate) connections: bool,
     pub(crate) connection: Option<usize>,
@@ -28,6 +29,7 @@ pub(crate) struct Overlay {
 }
 impl Overlay {
     pub(crate) fn shutdown(&mut self) {
+        self.plans.shutdown();
         self.codex.shutdown();
     }
 }
@@ -76,7 +78,7 @@ impl Molt {
             Dialog::ConfirmTurn => (450., 410.),
             Dialog::Model => (340., 460.),
             Dialog::Project => (320., 260.),
-            Dialog::Plan => (295., 215.),
+            Dialog::Plan => (346., 458.),
             Dialog::Policy => (360., 310.),
             Dialog::Rename => (325., 130.),
             Dialog::Actions => (272., 278.),
@@ -94,6 +96,7 @@ impl Molt {
                 .replace(screen)
                 .is_some_and(|was| was != screen)
             {
+                self.overlay = Default::default();
                 self.dialog = None;
                 self.focus = true;
                 ctx.request_repaint();
@@ -398,7 +401,9 @@ impl Molt {
                 ui.separator();
                 if item(ui, "View usage", "", false).clicked() {
                     self.page = Page::Usage;
+                    let plans = std::mem::take(&mut self.overlay.plans);
                     self.open(Dialog::Settings);
+                    self.overlay.plans = plans;
                 }
             }
             Dialog::Actions => {

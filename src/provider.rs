@@ -4,6 +4,7 @@ pub(crate) use api::NativeCall;
 pub use api::{Gateway, KeyAction, Profile, Protocol, verify};
 mod codex;
 mod ollama;
+pub mod plans;
 pub use codex::{CodexStatus, codex_connection};
 mod fable;
 mod workflow;

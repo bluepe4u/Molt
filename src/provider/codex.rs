@@ -1,9 +1,9 @@
 //! ChatGPT via the native Codex CLI. Never open the selected project as a Codex workspace.
 use super::*;
 
-const LOGIN_STORE: &str = "cli_auth_credentials_store=\"file\"";
+pub(super) const LOGIN_STORE: &str = "cli_auth_credentials_store=\"file\"";
 
-fn child(cli: &Path, root: &Path) -> Command {
+pub(super) fn child(cli: &Path, root: &Path) -> Command {
     let mut cmd = Command::new(cli);
     cmd.current_dir(root);
     for key in [
@@ -29,7 +29,7 @@ pub enum CodexStatus {
     LoginFailed,
 }
 
-fn status(mut cmd: Command, stop: &AtomicBool) -> CodexStatus {
+pub(super) fn status(mut cmd: Command, stop: &AtomicBool) -> CodexStatus {
     use CodexStatus::*;
     // Match --ignore-user-config on exec: never check a keyring and then run a file-backed login.
     cmd.args(["login", "status", "-c", LOGIN_STORE]);

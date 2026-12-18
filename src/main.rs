@@ -241,6 +241,7 @@ impl Molt {
         self.chats[idx].archived = false;
         self.focus = true;
         self.dialog = None;
+        self.overlay = Default::default();
         self.bench.close();
         self.dirty();
     }
