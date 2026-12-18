@@ -1,0 +1,479 @@
+//! The only path from a model reply to a shell job is Session::approve.
+pub use crate::provider::Completion;
+use crate::{
+    files::Inspect,
+    process::capture,
+    provider::{self, Limit, Model},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::{path::PathBuf, process::Command, sync::atomic::AtomicBool, time::Duration};
+
+#[cfg(unix)]
+pub const SHELL: &str = "/bin/bash";
+#[cfg(windows)]
+pub const SHELL: &str = "Windows PowerShell";
+const MAX_CALLS: usize = 32;
+
+#[derive(Clone, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Proposal {
+    molt: String,
+    pub command: String,
+    pub timeout_s: u64,
+    memory: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Debug)]
+pub enum Policy {
+    #[default]
+    Ask,
+    Plan,
+    Inspect,
+}
+impl Policy {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ask => "Ask",
+            Self::Plan => "Plan",
+            Self::Inspect => "Auto inspect",
+        }
+    }
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Ask => "Review every shell command.",
+            Self::Plan => "Answer only. No project reads or commands.",
+            Self::Inspect => {
+                "Automatically share folder listings and requested source files with this provider. Ask before any shell execution. Resets on restart."
+            }
+        }
+    }
+}
+
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{ad}'|'\u{61c}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}'|'\u{fffd}')
+}
+
+fn proposal(text: &str) -> Result<Option<Proposal>, String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Ok(None);
+    };
+    if value.get("molt").is_none() {
+        return Ok(None);
+    }
+    let p: Proposal = serde_json::from_str(text).map_err(|_| "Invalid Molt proposal")?;
+    if p.molt != "shell"
+        || !(1..=600).contains(&p.timeout_s)
+        || p.command.trim().is_empty()
+        || p.command.len() > 8192
+        || p.command
+            .chars()
+            .any(|c| !matches!(c, '\n' | '\t') && hidden(c))
+    {
+        return Err("Rejected invalid command, invisible controls or timeout.".into());
+    }
+    Ok(Some(p))
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    User,
+    Assistant,
+    Command,
+    Output,
+    Notice,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Entry {
+    pub role: Role,
+    pub text: String,
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct Meter {
+    pub calls: usize,
+    pub tokens: u64,
+    pub context: u64,
+    pub list_usd: Option<f64>,
+    pub elapsed_s: u64,
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct Session {
+    pub model: Model,
+    pub policy: Policy,
+    pub usage: BTreeMap<String, Meter>,
+    pub limits: Vec<Limit>,
+    cwd: PathBuf,
+    pub history: Vec<Entry>,
+    pub meter: Meter,
+    #[serde(skip)]
+    pending: Option<Proposal>,
+    memory: Option<String>,
+    from: usize,
+    #[serde(skip)]
+    steps: usize,
+}
+
+impl Session {
+    pub fn new(cwd: PathBuf) -> Self {
+        Self {
+            cwd,
+            ..Self::default()
+        }
+    }
+    pub fn restored(&mut self) -> Result<(), String> {
+        if !self.cwd.is_absolute() || self.from > self.history.len() || !self.model.valid() {
+            return Err("Invalid saved session".into());
+        }
+        if self.policy == Policy::Inspect {
+            self.policy = Policy::Ask;
+        }
+        Ok(())
+    }
+    pub fn cwd(&self) -> &std::path::Path {
+        &self.cwd
+    }
+    fn push(&mut self, role: Role, text: String) {
+        self.history.push(Entry { role, text });
+    }
+    pub fn submit(&mut self, text: String) -> Job {
+        self.steps = 0;
+        self.push(Role::User, text);
+        self.ask()
+    }
+    fn ask(&mut self) -> Job {
+        self.steps += 1;
+        let input = json!({
+            "mode": self.policy.label(), "cwd":self.cwd.to_string_lossy(), "shell":SHELL, "memory":self.memory,
+            "history":&self.history[self.from..], "meter":self.meter, "calls_left":MAX_CALLS-self.steps
+        });
+        Job {
+            cwd: self.cwd.clone(),
+            action: Action::Ask(input.to_string().into_bytes(), self.model.clone()),
+        }
+    }
+    pub fn review(&self) -> Option<&Proposal> {
+        self.pending.as_ref()
+    }
+    // The UI binds its decision to a single model response, not just a command string.
+    pub fn approve(&mut self, call: usize) -> Option<Job> {
+        if self.policy == Policy::Plan || call != self.meter.calls {
+            return None;
+        }
+        let p = self.pending.take()?;
+        self.remember(p.memory);
+        self.push(Role::Command, p.command.clone());
+        Some(Job {
+            cwd: self.cwd.clone(),
+            action: Action::Run(p.command, p.timeout_s),
+        })
+    }
+    fn remember(&mut self, memory: Option<String>) {
+        if let Some(memory) = memory {
+            self.from = self
+                .history
+                .iter()
+                .rposition(|entry| entry.role == Role::User)
+                .unwrap_or(0);
+            self.memory = Some(memory);
+        }
+    }
+    pub fn end(&mut self, message: String) {
+        if let Some(p) = self.pending.take() {
+            self.push(Role::Notice, format!("Not run: {}", p.command));
+        }
+        self.push(Role::Notice, message);
+    }
+    pub fn receive(&mut self, result: Result<Reply, String>) -> Option<Job> {
+        match result {
+            Ok(Reply::Model(c)) => {
+                for limit in c.limits {
+                    self.limits
+                        .retain(|l| l.rate_limit_type != limit.rate_limit_type);
+                    self.limits.push(limit);
+                }
+                let key = format!("{} / {}", self.model.provider.name(), self.model.id);
+                for m in [&mut self.meter, self.usage.entry(key).or_default()] {
+                    m.calls = m.calls.saturating_add(1);
+                    m.context = c
+                        .usage
+                        .input_tokens
+                        .saturating_add(c.usage.cache_creation_input_tokens)
+                        .saturating_add(c.usage.cache_read_input_tokens);
+                    m.tokens = m
+                        .tokens
+                        .saturating_add(m.context)
+                        .saturating_add(c.usage.output_tokens);
+                    if let Some(cost) = c.total_cost_usd {
+                        *m.list_usd.get_or_insert(0.) += cost;
+                    }
+                }
+                match proposal(&c.result) {
+                    Ok(Some(_)) if self.policy == Policy::Plan => {
+                        self.end("Plan mode blocked a command. Nothing ran.".into())
+                    }
+                    Ok(Some(p)) => {
+                        if self.cwd.to_str().is_some_and(|s| !s.chars().any(hidden)) {
+                            if self.policy == Policy::Inspect
+                                && let Some(request) = Inspect::parse(&p.command)
+                            {
+                                self.remember(p.memory);
+                                self.push(Role::Command, format!("Native read: {}", p.command));
+                                return Some(Job {
+                                    cwd: self.cwd.clone(),
+                                    action: Action::Inspect(request),
+                                });
+                            }
+                            self.pending = Some(p);
+                        } else {
+                            self.end("Cannot display the working directory exactly. Choose another project.".into());
+                        }
+                    }
+                    Ok(None) => self.push(Role::Assistant, c.result),
+                    Err(e) => self.end(e),
+                }
+            }
+            Ok(Reply::Output(text)) => {
+                self.push(Role::Output, text);
+                if self.steps < MAX_CALLS {
+                    return Some(self.ask());
+                }
+                self.end("Step limit reached. Send a message to continue.".into());
+            }
+            Err(e) => self.end(e),
+        }
+        None
+    }
+}
+
+pub struct Job {
+    cwd: PathBuf,
+    action: Action,
+}
+enum Action {
+    Ask(Vec<u8>, Model),
+    Inspect(Inspect),
+    Run(String, u64),
+}
+pub enum Reply {
+    Model(Completion),
+    Output(String),
+}
+
+impl Job {
+    pub fn running_shell(&self) -> bool {
+        matches!(self.action, Action::Run(..))
+    }
+    pub fn run(self, stop: &AtomicBool) -> Result<Reply, String> {
+        match self.action {
+            Action::Inspect(request) => {
+                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("Stopped".into());
+                }
+                let mut output = request.run(&self.cwd)?;
+                if output.len() > 32768 {
+                    output.truncate(output.floor_char_boundary(32768));
+                    output.push_str("\n[output truncated]");
+                }
+                Ok(Reply::Output(output))
+            }
+            Action::Ask(bytes, model) => {
+                if bytes.len() > 2_000_000 {
+                    return Err("Context limit reached. Start a new conversation.".into());
+                }
+                provider::ask(&model, &self.cwd, bytes, stop).map(Reply::Model)
+            }
+            Action::Run(script, secs) => {
+                #[cfg(unix)]
+                let mut cmd = {
+                    let mut c = Command::new(SHELL);
+                    c.env_remove("BASH_ENV")
+                        .args(["--noprofile", "--norc", "-c", "--", &script]);
+                    c
+                };
+                #[cfg(windows)]
+                let mut cmd = {
+                    let system =
+                        std::env::var_os("SystemRoot").ok_or("Missing Windows system directory")?;
+                    let mut c = Command::new(
+                        PathBuf::from(system)
+                            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+                    );
+                    c.args([
+                        "-NoLogo",
+                        "-NonInteractive",
+                        "-NoProfile",
+                        "-Command",
+                        &script,
+                    ]);
+                    c
+                };
+                cmd.current_dir(self.cwd);
+                let out = capture(cmd, None, 32768, Duration::from_secs(secs), stop)
+                    .map_err(|e| format!("{SHELL}: {e}"))?;
+                let err = if out.stderr.is_empty() {
+                    String::new()
+                } else {
+                    format!("\nstderr:\n{}", out.stderr)
+                };
+                Ok(Reply::Output(format!(
+                    "{}\n{}{}",
+                    out.status, out.stdout, err
+                )))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const SCRIPT: &str = "echo \"first line\"\necho 'molt-test'";
+    fn reply(text: &str) -> Result<Reply, String> {
+        Completion::parse(&json!({"type":"result","subtype":"success","stop_reason":"end_turn","is_error":false,"result":text,"usage":{"input_tokens":42,"output_tokens":3}}).to_string()).map(Reply::Model)
+    }
+    fn pending() -> Session {
+        let mut s = Session::new(std::env::temp_dir());
+        s.submit("earlier task".into());
+        s.receive(reply("earlier result"));
+        s.submit("current task".into());
+        let model = json!({"molt":"shell","command":SCRIPT,"timeout_s":10,"memory":"summary"});
+        assert!(s.receive(reply(&model.to_string())).is_none());
+        assert_eq!(s.review().unwrap().command, SCRIPT);
+        s
+    }
+    #[test]
+    fn malformed_or_partial_content_never_runs() {
+        for input in [
+            "echo hi",
+            "{",
+            "{}",
+            r#"{"command":"echo hello"}"#,
+            r#"{"molt":"shell","command":" ","timeout_s":1}"#,
+            r#"{"molt":"shell","command":"a\u202eb","timeout_s":1}"#,
+            r#"{"molt":"shell","command":"date","timeout_s":601}"#,
+            r#"{"molt":"shell","command":"date","timeout_s":1,"allow":true}"#,
+        ] {
+            assert!(!matches!(proposal(input), Ok(Some(_))));
+        }
+        for (error, stop) in [(true, "end_turn"), (false, "max_tokens")] {
+            assert!(Completion::parse(&json!({"type":"result","subtype":"success","stop_reason":stop,"is_error":error,"result":"unfinished"}).to_string()).is_err());
+        }
+    }
+    #[test]
+    fn denial_consumes_the_request() {
+        let mut s = pending();
+        s.end("Denied".into());
+        assert!(s.approve(2).is_none());
+        assert!(!s.history.iter().any(|e| e.role == Role::Command));
+    }
+    #[test]
+    fn approval_runs_once_and_keeps_the_reviewed_context() {
+        let mut s = pending();
+        let job = s.approve(2).unwrap();
+        assert!(s.approve(2).is_none());
+        assert_eq!(job.cwd, s.cwd());
+        assert!(matches!(&job.action,Action::Run(command,10) if command==SCRIPT));
+        let result = job.run(&AtomicBool::new(false)).unwrap();
+        let Action::Ask(bytes, _) = s.receive(Ok(result)).unwrap().action else {
+            panic!()
+        };
+        let input: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(input["memory"], "summary");
+        assert_eq!(input["history"][0]["text"], "current task");
+        assert!(
+            input["history"][2]["text"]
+                .as_str()
+                .unwrap()
+                .contains("molt-test")
+        );
+        assert_eq!(s.history[0].text, "earlier task");
+        assert_eq!(s.meter.tokens, 90);
+        assert!(
+            s.receive(reply(
+                &json!({"molt":"shell","command":SCRIPT,"timeout_s":10}).to_string()
+            ))
+            .is_none()
+        );
+        assert_eq!(s.review().unwrap().command, SCRIPT);
+        assert!(
+            s.approve(2).is_none(),
+            "a stale click cannot approve a repeat"
+        );
+        assert!(s.approve(3).is_some());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn offline_cli_round_trip() {
+        // The fixture is the child, not a mock of capture: test the real argv, stdin and exit status.
+        let fixture = |mode: &str, bytes| {
+            let mut child = Command::new("/bin/bash");
+            child.args([
+                "--noprofile",
+                "--norc",
+                "-c",
+                include_str!("../tests/claude-fixture.sh"),
+                mode,
+            ]);
+            child.env_remove("BASH_ENV");
+            provider::ask_claude(child, &std::env::temp_dir(), bytes, &AtomicBool::new(false))
+                .map(Reply::Model)
+        };
+        let mut session = Session::new(std::env::temp_dir());
+        let Action::Ask(input, _) = session.submit("offline task".into()).action else {
+            panic!()
+        };
+        for mode in ["failure", "invalid", "oversize", "malformed"] {
+            assert!(fixture(mode, input.clone()).is_err(), "{mode}");
+        }
+        let model = fixture("start", input).unwrap();
+        assert!(session.receive(Ok(model)).is_none());
+        assert_eq!(session.review().unwrap().command, "echo offline-output");
+        let output = session.approve(1).unwrap().run(&AtomicBool::new(false));
+        let Action::Ask(next, _) = session.receive(output).unwrap().action else {
+            panic!()
+        };
+        assert!(session.receive(fixture("finish", next)).is_none());
+        let last = session.history.last().unwrap();
+        assert!(last.role == Role::Assistant);
+        assert_eq!(last.text, "all done");
+        assert_eq!(session.meter.calls, 2);
+    }
+
+    #[test]
+    fn auto_inspection_never_becomes_a_shell() {
+        for (mode, script) in [
+            (Policy::Plan, "ls"),
+            (Policy::Inspect, "pwd"),
+            (Policy::Inspect, "pwd; echo surprise"),
+        ] {
+            let mut session = Session::new(std::env::temp_dir());
+            session.policy = mode;
+            session.submit("test".into());
+            let job = session.receive(reply(
+                &json!({"molt":"shell","command":script,"timeout_s":1}).to_string(),
+            ));
+            if script == "pwd" {
+                assert!(matches!(job.unwrap().action, Action::Inspect(_)))
+            } else {
+                assert!(job.is_none());
+                assert_eq!(session.review().is_some(), mode == Policy::Inspect);
+            }
+        }
+    }
+    #[test]
+    fn cancelled_before_spawn() {
+        assert!(
+            pending()
+                .approve(2)
+                .unwrap()
+                .run(&AtomicBool::new(true))
+                .is_err()
+        );
+    }
+}
