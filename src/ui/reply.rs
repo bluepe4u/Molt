@@ -158,6 +158,29 @@ fn table_start(header: &str, separator: &str) -> Option<usize> {
         }))
     .then_some(cells.len())
 }
+// Command text and process output never pass through the prose formatter.
+pub(super) fn literal(ui: &mut Ui, name: &str, value: &str, c: Palette) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(name).size(12.).color(c.muted));
+        if ui.small_button("Copy").clicked() {
+            ui.ctx().copy_text(value.to_owned());
+        }
+    });
+    ui.add(
+        Label::new(RichText::new(value).monospace().size(12.5))
+            .wrap()
+            .selectable(true),
+    );
+}
+fn heading_size(size: f32, level: usize) -> f32 {
+    size + match level {
+        1 => 5.,
+        2 => 3.,
+        3 => 1.5,
+        _ => 0.5,
+    }
+}
+
 pub(super) fn show(ui: &mut Ui, body: &str, size: f32, c: Palette) {
     // Keep pathological responses from creating unbounded numbers of widgets.
     if body.len() > 65_536 || body.lines().take(801).count() > 800 {
@@ -168,36 +191,46 @@ pub(super) fn show(ui: &mut Ui, body: &str, size: f32, c: Palette) {
         );
         return;
     }
-    let mut lines = body.lines().peekable();
-    while let Some(line) = lines.next() {
+    let mut lines = body.lines().enumerate().peekable();
+    while let Some((line_no, line)) = lines.next() {
         if let Some(language) = line.strip_prefix("```") {
             let code = lines
                 .by_ref()
+                .map(|(_, s)| s)
                 .take_while(|s| s.trim() != "```")
                 .collect::<Vec<_>>()
                 .join("\n");
             Frame::new()
                 .fill(c.side)
                 .stroke(Stroke::new(1_f32, c.edge))
-                .corner_radius(11.)
-                .inner_margin(12.)
+                .corner_radius(10.)
+                .inner_margin(Margin::symmetric(13, 8))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.weak(shorten(language, 24));
+                        ui.label(
+                            RichText::new(shorten(language, 24))
+                                .color(c.faint)
+                                .size(11.5),
+                        );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("Copy code").clicked() {
                                 ui.ctx().copy_text(code.clone());
                             }
                         });
                     });
-                    ui.add(
-                        Label::new(code_job(&code, language, size - 1., c))
-                            .wrap()
-                            .selectable(true),
-                    );
+                    ScrollArea::horizontal()
+                        .id_salt(("code", line_no))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.add(
+                                Label::new(code_job(&code, language, size - 1.5, c))
+                                    .extend()
+                                    .selectable(true),
+                            );
+                        });
                 });
-        } else if let Some(n) = lines.peek().and_then(|next| table_start(line, next)) {
+        } else if let Some(n) = lines.peek().and_then(|(_, next)| table_start(line, next)) {
             lines.next();
             let mut current = line;
             let mut heading = true;
@@ -218,8 +251,8 @@ pub(super) fn show(ui: &mut Ui, body: &str, size: f32, c: Palette) {
                 });
                 ui.separator();
                 heading = false;
-                let Some(next) =
-                    lines.next_if(|s| table_cells(s).is_some_and(|cells| cells.len() == n))
+                let Some((_, next)) =
+                    lines.next_if(|(_, s)| table_cells(s).is_some_and(|cells| cells.len() == n))
                 else {
                     break;
                 };
@@ -232,12 +265,31 @@ pub(super) fn show(ui: &mut Ui, body: &str, size: f32, c: Palette) {
         } else if let Some((marks, label)) = line.split_once(' ')
             && matches!(marks, "#" | "##" | "###" | "####")
         {
-            ui.add_space(5.);
+            if line_no > 0 {
+                ui.add_space(9.);
+            }
             ui.add(
-                Label::new(RichText::new(label).font(bold(size + 4.)))
+                Label::new(RichText::new(label).font(bold(heading_size(size, marks.len()))))
                     .wrap()
                     .selectable(true),
             );
+        } else if let Some(quote) = line.strip_prefix("> ") {
+            let r = Frame::new()
+                .inner_margin(Margin {
+                    left: 14,
+                    ..Default::default()
+                })
+                .show(ui, |ui| {
+                    ui.add(
+                        Label::new(inline(quote, size, Palette { ink: c.muted, ..c }))
+                            .selectable(true)
+                            .wrap(),
+                    );
+                })
+                .response
+                .rect;
+            ui.painter()
+                .vline(r.left() + 1., r.y_range(), Stroke::new(2_f32, c.edge));
         } else if let Some(bullet) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
             ui.horizontal_top(|ui| {
                 ui.label(" • ");

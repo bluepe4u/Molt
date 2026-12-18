@@ -94,7 +94,7 @@ Hover over a row to star it, or use **⌘D / Ctrl+D** on the highlighted result.
 | [Claude Code](https://code.claude.com/docs/en/setup) | Install the current native CLI. Run `claude auth login`, then `claude auth status`. For a subscription, select an eligible Claude account rather than API billing. | Versioned Sonnet, Opus, Haiku and Fable choices, including older releases. Available effort levels vary by model. |
 | [OpenAI / Codex](https://developers.openai.com/codex/cli/) | Install the native Codex CLI. Open **Settings → Models → OpenAI · ChatGPT** and choose **Sign in** if needed. | Select GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.1 Terra or GPT-6 Luna. Availability [depends on your plan and client](https://developers.openai.com/codex/models). |
 | [Direct HTTPS](docs/direct-api.md) | No CLI or gateway required. Use a provider API account. | **Settings → Models → Direct API**: save a key to the OS store, choose a model and add the profile. **Verify live…** is optional and may incur charges. |
-| [API gateways](docs/api-gateways.md) | Run a trusted loopback gateway with native API support and upstream authentication. Requires `curl` 7.76+. | **Settings → Models → API gateways**: add the protocol, port and model ID, then pick the API group in a new chat. |
+| [API gateways](docs/api-gateways.md) | Run a trusted loopback gateway with native API support and upstream authentication. | **Settings → Models → API gateways**: add the protocol, port and model ID, then pick the API group in a new chat. |
 | [Ollama](https://ollama.com/) | Start the local server at `127.0.0.1:11434` with an installed chat model. | Use **List models** to replace the example tags with your installed models. |
 
 
@@ -174,7 +174,7 @@ A completed script's status and output go back to the selected provider. Output 
 
 ### Live conversations
 
-The desktop shows **Receiving · Preview only** while an answer is in flight. For normal Claude Code requests this uses public text deltas. Ollama sends streamed chat frames. Codex `exec` exposes completed message items and sometimes reasoning summaries, not token-by-token output. **Ultracode, direct HTTPS and gateway requests** still wait for a validated complete response. Molt never retries a paid call to change its transport.
+The desktop shows **Receiving · Preview only** while an answer is in flight. For normal Claude Code requests this uses public text deltas. Ollama sends streamed chat frames. Codex `exec` exposes completed message items and sometimes reasoning summaries, not token-by-token output. **Direct HTTPS and local gateways** stream public text via Anthropic Messages, OpenAI Responses and Gemini SSE. Ultracode still waits for a validated complete response. Molt never retries a paid call to change its transport.
 
 - Scroll up without losing your place. **Jump to latest** or **⌘ / Ctrl + End** resumes following output. Copy fenced code separately from the reply. Colors are lightweight syntax hints, not validation.
 - Only a validated terminal reply can propose a command or update usage. A shell-shaped preview cannot start a review, native inspection or execution. After **Run once**, watch literal stdout and stderr lines. Expand the completed output to inspect and copy it. Timings and summaries stay local to this window.
@@ -241,7 +241,7 @@ Molt is named for the way a crab sheds its old shell. **Pip** splits the shell a
 
 ## Development and performance
 
-The stripped macOS arm64 **0.5.0 client measured 8.07 MiB**, including the UI, fonts and harness. This excludes Claude Code, Codex, `curl`, gateways, local model servers and weights. See [measurements and methodology](docs/performance.md) for the comparison with Freehand and the open CPU/RAM checks.
+The stripped macOS arm64 **0.5.0 client measured 8.10 MiB**, including the UI, fonts and harness. This excludes Claude Code, Codex, `curl`, gateways, local model servers and weights. See [measurements and methodology](docs/performance.md) for two matched macOS idle trials against Freehand and remaining qualification work.
 
 The [roadmap](ROADMAP.md) tracks live conversation qualification, followed by recovery and parallel projects. This build does not include an embedded terminal, checkpoints, remote Git operations or installers. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
 

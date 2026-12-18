@@ -771,46 +771,70 @@ impl Molt {
                         }
                         match entry.role {
                             Role::User => {
+                                ui.add_space(if self.prefs.compact { 2. } else { 10. });
                                 Frame::new()
-                                    .fill(c.raised)
-                                    .corner_radius(10.)
-                                    .inner_margin(Margin::symmetric(14, 11))
+                                    .fill(c.side)
+                                    .stroke(Stroke::new(1_f32, c.edge))
+                                    .corner_radius(12.)
+                                    .inner_margin(Margin::symmetric(14, 10))
                                     .show(ui, |ui| {
                                         ui.set_min_width(ui.available_width());
                                         ui.add(
-                                            Label::new(RichText::new(&entry.text).size(size))
+                                            Label::new(RichText::new(&entry.text).size(size + 0.5))
                                                 .wrap()
                                                 .selectable(true),
                                         );
                                     });
+                                if !self.prefs.compact {
+                                    ui.add_space(8.);
+                                }
                             }
                             Role::Command | Role::Output => {
-                                let is_cmd = entry.role == Role::Command;
-                                let label = if is_cmd {
-                                    shorten(&entry.text, 52)
+                                let history = &self.session().history;
+                                if entry.role == Role::Output
+                                    && idx > 0
+                                    && history[idx - 1].role == Role::Command
+                                {
+                                    return;
+                                }
+                                let output = history.get(idx + 1).filter(|e| {
+                                    entry.role == Role::Command && e.role == Role::Output
+                                });
+                                let elapsed = self
+                                    .shell_times
+                                    .get(&(self.active, idx + 1))
+                                    .map(|t| format!("  ·  {:.2}s", t.as_secs_f32()))
+                                    .unwrap_or_default();
+                                let excerpt = shorten(&entry.text, 46);
+                                let title = if entry.role == Role::Command {
+                                    format!("{excerpt}{elapsed}")
                                 } else {
-                                    let elapsed = self
-                                        .shell_times
-                                        .get(&(self.active, idx))
-                                        .map(|t| format!("  ·  {:.2}s", t.as_secs_f32()))
-                                        .unwrap_or_default();
-                                    format!("Output  ·  {}{elapsed}", shorten(&entry.text, 32))
+                                    format!("Output  ·  {excerpt}")
                                 };
                                 CollapsingHeader::new(
-                                    RichText::new(label).color(c.muted).size(12.),
+                                    RichText::new(title).color(c.muted).size(13.),
                                 )
                                 .id_salt(idx)
                                 .show(ui, |ui| {
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(&entry.text).monospace().size(12.),
-                                        )
-                                        .wrap()
-                                        .selectable(true),
-                                    );
-                                    if ui.small_button("Copy").clicked() {
-                                        ui.ctx().copy_text(entry.text.clone())
-                                    }
+                                    ScrollArea::vertical()
+                                        .id_salt("command-detail")
+                                        .max_height((r.height() * 0.5).min(320.))
+                                        .show(ui, |ui| {
+                                            reply::literal(
+                                                ui,
+                                                if entry.role == Role::Command {
+                                                    "Command"
+                                                } else {
+                                                    "Output"
+                                                },
+                                                &entry.text,
+                                                c,
+                                            );
+                                            if let Some(output) = output {
+                                                ui.separator();
+                                                reply::literal(ui, "Output", &output.text, c);
+                                            }
+                                        });
                                 });
                             }
                             Role::Notice => {

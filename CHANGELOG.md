@@ -6,6 +6,8 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ### 0.5.0 live conversations and context inspection
 
+- Stream Anthropic, OpenAI and Gemini API answers over direct HTTPS or a trusted loopback gateway. API gateways no longer require `curl`. Tool proposals wait for validated completion and clean EOF.
+- Group a command and its result into one expandable row. Scroll wide code within a block, distinguish heading levels and render blockquotes.
 - Preview normal Claude Code text, Ollama frames and completed Codex items while a turn runs. Approved scripts show literal, line-by-line output. Interrupted previews remain outside model context and saved history. Terminal results alone carry usage and tool intent.
 - Follow the latest output or scroll back without being pulled down. Jump back with the button or ⌘ / Ctrl + End. Code fences gain syntax accents, output cards show elapsed time, and Pip acknowledges completion or review unless motion is reduced.
 - Inspect and copy the next neutral request with inline attachments in Settings → Context.

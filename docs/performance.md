@@ -6,6 +6,7 @@ macOS 26.3.1, arm64, Rust 1.99.0, `cargo build --release --locked`, Freehand Des
 
 | Component | Bytes |
 | --- | ---: |
+| Molt 0.5.0 with native API streaming and transcript polish | 8,497,168 |
 | Molt 0.5.0 desktop with live previews and recovery | 8,462,800 |
 | Molt 0.4.0 desktop with CLI API-equivalent reporting | 8,275,392 |
 | Molt 0.4.0 headless with CLI API-equivalent reporting | 3,445,200 |
@@ -42,6 +43,19 @@ On macOS arm64 run `python3 scripts/replay-macos.py` (Python 3.12+, Cargo with b
 | 0.5 development | 54,374 | 20,348,928 |
 
 This tests delivery to a simulated UI with a deliberately delayed terminal event, **not** faster inference. The newer fixture used **933,888 more bytes** of peak RSS at the median. It neither measures real desktop memory nor establishes a CPU or RAM win.
+
+## Matched desktop idle trials
+
+macOS 26.3.1 arm64, Molt 0.5.0 release with SSE, installed Freehand 0.1.5. Two fresh, isolated launches in opposite order, same empty project within each trial, separate temporary homes and Freehand service/profile. Both windows were visible at 1280 × 840 logical pixels (CoreGraphics bounds verified before and after), without interaction. Launches were 2.5 seconds apart with at least 11 seconds of warmup after the second launch. Each run used 31 `ps` samples one second apart. PID sets were stable, all RSS samples nonzero and cumulative CPU times monotonic.
+
+| First launched | Desktop | Processes | Seconds | Mean RSS MiB | Peak RSS MiB | CPU seconds | One core |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Freehand | Freehand | 5 | 30.027 | 574.21 | 612.28 | 1.15 | 3.83% |
+| Freehand | Molt | 1 | 30.027 | 124.73 | 133.98 | 0.00 | below resolution |
+| Molt | Freehand | 5 | 30.063 | 463.54 | 499.48 | 2.30 | 7.65% |
+| Molt | Molt | 1 | 30.063 | 83.95 | 85.08 | 0.00 | below resolution |
+
+Freehand includes the main app, renderer, two helpers and the detached service from the **temporary profile**. Count only the launched roots and their descendants, not the separate active development instance. No CLI or model process was needed at idle. RSS can double-count shared pages. CPU uses the delta of summed `ps time` (0.01 s resolution), not smoothed `%cpu`; 0.00 is not a claim of zero work. These are matched idle **observations** on a development machine with other processes running, not active inference, a clean-host comparison or a cross-platform guarantee.
 
 ## CPU and memory — acceptance pending
 

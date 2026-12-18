@@ -72,7 +72,7 @@ CLI usage has a separate [API-equivalent comparison](docs/direct-api.md#api-equi
 
 Include a read-only preview of the next model input and attachments. Add recovery, export, permanent deletion and backup retention controls before introducing checkpoints. Test an interrupted 0.2 migration and ensure old readers cannot rewrite new data.
 
-**Implementation status:** the desktop has text deltas for ordinary Claude Code and Ollama, completed items for Codex, and complete replies for Ultracode and hosted API routes. No partial output is actionable. Offline checks include the cancellation race, scrollback and restoration, backup replacement and an [810 × 580 replay against 0.2](docs/performance.md#offline-live-conversation-replay). Live-provider and three-platform qualification remain distinct. The replay is not an OS-level CPU/RAM acceptance result.
+**Implementation status:** the desktop has text deltas for ordinary Claude Code and Ollama, completed items for Codex, SSE for native HTTPS and loopback API routes, and complete replies for Ultracode. No partial output is actionable. Offline checks include the cancellation race, scrollback and restoration, backup replacement and an [810 × 580 replay against 0.2](docs/performance.md#offline-live-conversation-replay). Live-provider and three-platform qualification remain distinct. The replay is not an OS-level CPU/RAM acceptance result.
 
 ## Later — proposed feature milestones
 
