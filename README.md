@@ -14,11 +14,11 @@
 
 Molt takes the one-shell idea from [Microsoft Freehand](https://github.com/microsoft/FreeHand) and builds it into a native desktop. Rust manages the transcript, model context and command execution. There’s no Electron runtime, Python service, Molt account or background agent to keep running.
 
-> **0.5.0 · In development.** Build from source. The macOS arm64 build has been tested locally. [CI](https://github.com/bluepe4u/Molt/actions) targets macOS, Windows and Linux. Live provider compatibility, cross-platform desktop testing and matched CPU/RAM comparisons are still being verified. There are no official installers yet.
+> **0.6.0 · In development.** Build from source. The macOS arm64 build has been tested locally. [CI](https://github.com/bluepe4u/Molt/actions) targets macOS, Windows and Linux. Live provider compatibility, cross-platform desktop testing and matched CPU/RAM comparisons are still being verified. There are no official installers yet.
 
 ## Quick start
 
-Install [stable Rust](https://rustup.rs/) and the platform dependencies below. Git 2.23+ enables the Git workbench. **No account or model is needed to launch the desktop, browse files or inspect a diff.**
+Install [stable Rust](https://rustup.rs/) and the platform dependencies below. Use Git 2.31+ for the full Git workbench. **No account or model is needed to launch the desktop, browse files or inspect a diff.**
 
 ```sh
 git clone https://github.com/bluepe4u/Molt.git
@@ -226,6 +226,15 @@ Molt is named for the way a crab sheds its old shell. **Pip** splits the shell a
 | Send / insert a line | `Enter` / `Shift Enter` | `Enter` / `Shift Enter` |
 | Close dialog, stop or deny | `Esc` | `Esc` |
 
+### Recover a file or isolate a task
+
+- **Changes → Recovery:** turn on checkpoints for this chat before clicking **Run once**. Molt takes a private copy just before each approved shell, then lists changed or deleted tracked text files after the process stops. Expand one, compare **− before** and **+ after**, then choose **Restore this file… → Apply once**. The index stays untouched. If the file has changed since the command, Molt refuses the restore. Interrupted copies without a verified end state are copy-only. Checkpoints are off again on restart.
+- **Git → Worktrees:** at a committed repository root, enter a task such as `retry-tests` and review the path and commit. **Apply once** creates a sibling checkout on `molt/retry-tests` and a separate chat. Uncommitted files stay behind. **Activity → All** shows task assignments. In the task chat, **Remove clean worktree…** keeps the branch and archives its chats. Commit or move out changes first, including untracked and ignored files. Removing or archiving a chat alone never removes files.
+- **Conversation menu → Fork conversation:** copy settled history and accepted context into a new chat in the **same folder**, not a new checkout. Drafts, spending totals, pending commands and consent do not carry over. For simultaneous edits use separate worktrees. Molt blocks overlapping shell writers in this window, not external editors or other programs.
+- **Changes → Working diff / Staged:** stage or unstage one hunk of a modified regular text file. Review the literal patch and confirm it once. Refresh if the diff changes. Unresolved merges are marked in Status; resolve them before committing.
+
+**Recovery limits:** local plaintext in `~/.molt/checkpoints-*.json`, shared by project path, separate from chat exports and backups. Up to 8 completed checkpoints or 8 MiB of changed text per folder. Capture is limited to 2,048 tracked entries, 128 KiB per file and 4 MiB of eligible text per side. Hidden, linked, binary, build and common secret-name files are excluded; arbitrary source can still contain secrets. New or untracked files, directory removal, Git history and external side effects are not covered. Clear unwanted copies in Recovery before removing a worktree. [Safety and storage details](docs/implementation.md#06--recovery-and-parallel-projects).
+
 ## Troubleshooting
 
 | Symptom | Check |
@@ -243,7 +252,7 @@ Molt is named for the way a crab sheds its old shell. **Pip** splits the shell a
 
 The stripped macOS arm64 **0.5.0 client measured 8.10 MiB**, including the UI, fonts and harness. This excludes Claude Code, Codex, `curl`, gateways, local model servers and weights. See [measurements and methodology](docs/performance.md) for two matched macOS idle trials against Freehand and remaining qualification work.
 
-The [roadmap](ROADMAP.md) tracks live conversation qualification, followed by recovery and parallel projects. This build does not include an embedded terminal, checkpoints, remote Git operations or installers. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
+The [roadmap](ROADMAP.md) tracks recovery and parallel projects, followed by a developer workbench. This build does not include an embedded terminal, remote Git operations or installers. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
 
 ```sh
 cargo fmt --check
