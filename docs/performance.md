@@ -1,0 +1,30 @@
+# Performance checks
+
+## Release size — measured
+
+macOS 26.3.1, arm64, Rust 1.99.0, `cargo build --release --locked`, Freehand Desktop 0.1.5. File lengths, **not** compressed downloads:
+
+| Component | Bytes |
+| --- | ---: |
+| Molt 0.2.0 native executable (UI, fonts, workbench and harness) | 5,389,008 |
+| Molt 0.1.0 native executable (previous milestone) | 4,977,552 |
+| Freehand launcher stub | 52,560 |
+| Freehand bundled agent executable | 14,261,520 |
+| Freehand Electron framework executable | 207,568,272 |
+| Claude Code 2.1.332, separate user installation | 383,795,280 |
+
+The 5.14 MiB 0.2 client is smaller than Freehand’s agent alone. It is **not** smaller than the launcher stub. The installed Freehand `.app` occupied 332,992 KiB (`du -sk`). Molt needs no app bundle here, but a new installation of Claude Code adds significant disk use. These measurements do not show a smaller combined install for someone without the CLI. The optional local servers and their model weights are separate installations, not included here. Include the selected server and its workers during active trials.
+
+## CPU and memory — acceptance pending
+
+The local Freehand instance was actively hosting development. The 0.1 Molt measurement window exited early, leaving zero RSS and a reset CPU counter. The sampler rejects these runs; neither is a valid idle baseline. The `idle_window_has_no_repaint_timer` test checks egui scheduling after startup, **not** OS CPU or memory.
+
+### Reproduce an idle run on macOS
+
+1. Build the release. Start only the installed Freehand app from `/Applications`, not a dev copy. Use an empty project, no active sessions, visible windows at the same scale and dimensions (Molt defaults to 1120 × 750 logical pixels). Allow Freehand to settle. Run from a separate terminal, not a Freehand task.
+2. Run `python3 scripts/measure-macos.py`. Leave both windows open and untouched. The helper launches Molt with a temporary home and empty project folder, waits eight seconds for startup, then takes 31 snapshots at one-second intervals and closes only that Molt instance. It does not start Claude Code.
+3. The script groups app processes by PID including descendants and Freehand’s detached service. It prints per-PID tuples (RSS in KiB, cumulative CPU seconds, `ps` CPU %) and reports mean and peak summed RSS plus CPU time divided by elapsed time (100% = one core). Summed RSS can double-count shared pages. `ps` percentages are a secondary, smoothed indicator. Reject changing PID sets, counter resets and interrupted runs. Repeat on a quiet host, alternating foreground order.
+
+### Remaining release gates
+
+Target lower mean CPU and RAM under matched idle conditions on each platform, **and** report matched active workloads separately. For active trials fix provider/model, task, project snapshot, expected outputs and decision times. Record total CPU seconds, wall time and peak summed RSS, including short-lived CLI and shell descendants. Use an OS process trace for those trials, not the stable-PID idle sampler. No paid task or Windows/Linux benchmark has been run here.
