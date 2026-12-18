@@ -4,6 +4,8 @@
 
 Molt rebuilds the core loop of [Microsoft Freehand](https://github.com/microsoft/FreeHand) for macOS, Windows and Linux. Rust owns the conversation, context and execution. Run chats side by side using the official Claude Code CLI or a local model server. There’s no Electron window, Python service or separate Molt login.
 
+**0.2.0 · In development** — [Roadmap to 1.0](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Versioning and releases](docs/versioning.md)
+
 ![Molt’s native welcome screen, with Pip the crab, a project picker and a conversation composer](docs/desktop.png)
 
 Pip the crab splits its old shell, jumps out and carries the wordmark into the sidebar. Click Pip on the welcome screen for a wave. Click or press a key to skip the intro. **Settings → Appearance** has light and dark themes, message size, replay and reduced motion. `MOLT_REDUCED_MOTION=1` also skips the intro.

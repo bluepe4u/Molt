@@ -4,6 +4,7 @@ Read `docs/implementation.md` before changing behavior. Keep the desktop a nativ
 
 - No provider keys or login flow. Use the official local Claude Code CLI for Claude. Keep Ollama and LM Studio on fixed loopback endpoints. Use offline fixtures in tests, not a paid account or a real workspace.
 - Every command, even a repeat, needs a new explicit decision tied to its exact script and working directory. Fail closed. Keep approval text selectable and never render it as Markdown. Test denial, cancellation and malformed replies when changing the loop.
+- Follow `docs/versioning.md` for milestone and release changes. Keep plans in `ROADMAP.md` and user-visible changes under Unreleased in `CHANGELOG.md`.
 - Keep `Cargo.lock` tracked. Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` and `cargo build --release --locked`. Verify changes on the three CI targets; state any untested platforms.
 - Preserve the Microsoft MIT notice, README credit and font licenses. Keep measured results separate from goals; include child processes in resource comparisons.
 

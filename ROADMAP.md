@@ -1,0 +1,68 @@
+# Molt roadmap
+
+**Current: 0.2.0 in development · Next: qualify the workbench, then stream replies in 0.3.0.**
+
+Molt should let someone open a repository, understand a proposed change, authorize it once, inspect the result and recover if it goes wrong. It should cost little to leave the window open. That workflow matters more than reproducing every Freehand panel.
+
+[Versioning and releases](docs/versioning.md) · [Change history](CHANGELOG.md) · [Implementation contract](docs/implementation.md) · [Performance evidence](docs/performance.md)
+
+## Where we are
+
+| Milestone | Status | What exists |
+| --- | --- | --- |
+| 0.1.0 · One shell | Historical prototype, not tagged | Native desktop, Claude Code, model-managed context, command review and cancellation. |
+| 0.2.0 · Workbench | Current source, not released | Concurrent chats across Claude Code, Ollama and LM Studio; local history, model and usage controls, Ask/Plan/Auto inspect, files and Git, dark UI and animated Pip. |
+| 0.3.0 · Live conversations | Next feature target | Incremental replies and a readable transcript without weakening command review. |
+| 0.4–0.9 · Daily use | Proposed sequence | Ownership of local data, recovery, parallel work, tools, distribution and compatibility. |
+| 1.0.0 · Stable desktop | Conditional on evidence | A supported workflow across Windows, Linux and macOS, with documented upgrade guarantees. |
+
+These are outcomes, not dates. A milestone is a scope boundary, not a promise to ship. A version in Cargo identifies the build; only a published release is available as a release. If 0.2 remains an internal milestone, do not manufacture a historical release when 0.3 starts.
+
+## Now — qualify 0.2.0
+
+The macOS arm64 client measured **5.14 MiB** and passed 20 offline tests. The figure excludes provider installs. Lower CPU and RAM, live provider compatibility and cross-platform behavior are **not** yet established.
+
+| Priority | Remaining work | Evidence needed to close it |
+| --- | --- | --- |
+| P0 | Protect the approval boundary | On each OS, exercise repeated scripts, malformed replies, Stop during output, a pending review in a background chat, and quit/reopen. No stale decision, cross-chat output or resumed execution. |
+| P0 | Protect saved work | Test interrupted writes, a second window, missing projects, invalid data and a full or unwritable disk in temporary homes. Preserve the last readable snapshot or show a recovery path; never overwrite an unreadable original. |
+| P0 | Validate the three desktop targets | Green native CI plus manual smoke checks: fresh launch, 810 × 580 and scaled displays, keyboard-only review, folder selection, Git in a disposable repository, reduced motion and clean exit. Record OS and architecture. |
+| P1 | Confirm provider compatibility | Record CLI/server and model versions for a short answer, command proposal, denial, cancellation and usage display. Use disposable projects, local models and an explicitly authorized Claude account outside CI. When no plan event arrives, show usage as unknown, not zero. |
+| P1 | Compare resource use | Follow the [measurement protocol](docs/performance.md). Record matched idle and active trials with child processes on each target. Investigate regressions and publish the limitations alongside the numbers. |
+
+All five rows are release checks. P0 failures interrupt feature development; P1 gaps block publication, not isolated prototyping. Fix defects found here in the untagged build. Reserve **0.2.1** for compatible fixes *after* a 0.2.0 release, not for a planned feature batch.
+
+## Next — 0.3.0 · Live conversations
+
+**User outcome:** see an answer as it arrives, stop it immediately, and copy code without confusing a preview with a command.
+
+1. **Event contract.** Define start, text delta, usage, completion, cancellation and error events keyed to session and request. Bound both the event queue and accumulated output. Retain a complete-response path for providers without streaming; never retry a paid request just to change transport.
+2. **Adapters.** Replay recorded synthetic Claude, Ollama and LM Studio frames offline. Test split UTF-8, missing terminators, duplicate results, stalled streams and errors after partial text. Count usage once. Show a partial answer as interrupted, never as a successful turn.
+3. **Transcript.** Render assistant Markdown, fenced code, copy controls and a jump-to-latest action. Keep scroll position when reading earlier messages. Do not load remote images. Keep approvals in a distinct, selectable **plain-text** surface.
+4. **Interaction.** Add a short Pip acknowledgement for completion or review, with reduced-motion and keyboard equivalents. Coalesce redraws during output and return to zero scheduled idle redraws.
+
+**Exit test:** interleave two fixture streams, switch chats during delivery and cancel one halfway through a shell-shaped JSON object. The other finishes exactly once. No partial text can trigger a review, native inspection or shell job. A complete validated proposal still needs its own decision. Replay a long transcript at minimum size and record first-visible-text latency and peak memory against 0.2.
+
+## Later — proposed feature milestones
+
+| Version | User outcome and scope | Exit test |
+| --- | --- | --- |
+| **0.4.0 · Local data and context** | Version the existing snapshot format before changing it. Add recovery, export, permanent deletion, project removal and a preview of attachments and context sent to a provider. Break usage down by project and period; distinguish unknown historical dates. | Upgrade a 0.2 fixture, interrupt migration and recover from the original. An older reader must not rewrite a newer format. Verify deletion and document backup retention. No migration restores permission. |
+| **0.5.0 · Review and recovery** | Add per-turn file changes, per-file diffs and opt-in local checkpoints with clear size and exclusion rules. Preview selected restores; never imply that network calls or arbitrary scripts are reversible. | In a dirty temporary repo, preserve staged changes and unrelated edits. Detect a file edited after the checkpoint and refuse silent overwrite. Show skipped files. Test non-Git behavior explicitly. |
+| **0.6.0 · Parallel projects** | Warn on concurrent writers to the same folder. Offer a separate Git worktree per task, branch ownership in Activity and explicit cleanup. Add hunk staging and conflict visibility. | Run two chats against separate worktrees, stop one, restart, then inspect both diffs. Neither chat can approve the other. Cleanup refuses a dirty worktree without an explicit rescue path. |
+| **0.7.0 · Developer workbench** | Add a person-operated terminal with bounded scrollback, resize, interrupt and clean shutdown. Keep its input and output separate from model context. Evaluate a local preview in the system browser, not a bundled browser runtime. | Exercise PTY/ConPTY on all targets. No model-to-terminal input path or automatic transcript sharing. Close the window and verify child cleanup and idle costs. Defer preview if it requires a resident service. |
+| **0.8.0 · Install and access** | Deliver native installable builds, provenance and checksums, signing/notarization where applicable, upgrade and uninstall instructions. Audit focus, contrast, screen-reader labels, scaling and motion. | Install on clean hosts without Rust. Complete setup, review, cancellation and upgrade by keyboard. Verify artifacts and preservation of user data; document provider prerequisites separately. |
+| **0.9.0 · Compatibility beta** | Freeze the proposed 1.0 user contracts. Test upgrades from every published storage format, long histories, provider failures and sustained concurrent use. Publish a supported OS/provider matrix and known limitations. | Run a full release rehearsal, including rollback from backup. Record repeated performance trials. Resolve data-loss, authorization and isolation defects before entering 1.0 release candidates. |
+
+**Dependencies:** streaming must not persist partial work as completed history. Storage recovery precedes checkpoints; checkpoints and dirty-tree handling precede managed worktree cleanup. Packaging experiments can start early. Optional panels can move beyond 1.0 if they delay the core workflow or compromise the native footprint.
+
+## 1.0.0 — release decision
+
+Ship only when a release candidate meets all of these conditions:
+
+- **Trust:** no open defect allowing unintended execution, lost user edits, silent provider switching or cross-session disclosure. Denial, Stop, timeout, restart and malformed input pass the regression suite.
+- **Daily workflow:** on every supported OS, install, connect, open a project, run concurrent conversations, review a command, inspect changes, recover a file, resume a draft and upgrade without losing state.
+- **Efficiency:** compare like-for-like builds. Retain the reference macOS arm64 client size target below 14,261,520 bytes. Demonstrate lower mean idle CPU and summed RSS than Freehand on each supported target; publish matched active CPU, elapsed time and peak RSS separately. Missing or inconclusive data is not a pass.
+- **Support:** document compatibility, migration, recovery, licensing, provider limits and known issues. Publish checksums and repeat the release checks on the exact final build.
+
+After 1.0, prioritize compatible fixes, then evaluate remote Git workflows, additional keyless provider adapters and richer previews based on use. No standing shell grants, background model polling, bundled Electron runtime or Molt-managed provider credentials are planned.
