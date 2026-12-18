@@ -1,4 +1,7 @@
 //! One inference per request. Only the harness can turn a proposal into a reviewed job.
+mod api;
+pub(crate) use api::NativeCall;
+pub use api::{Gateway, Protocol};
 mod codex;
 mod ollama;
 pub use codex::{CodexStatus, codex_connection};
@@ -24,12 +27,13 @@ To request the shell, reply with ONLY this JSON object (no fences):
 Any other text is a final answer."#
 );
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Provider {
     #[default]
     Claude,
     OpenAI,
     Ollama,
+    Api(Gateway),
     // Retained only to deserialize old sessions. No transport or automatic fallback.
     Studio,
 }
@@ -41,6 +45,7 @@ impl Provider {
             Self::OpenAI => "OpenAI",
             Self::Ollama => "Ollama",
             Self::Studio => "LM Studio",
+            Self::Api(g) => g.protocol.name(),
         }
     }
     pub fn heading(self) -> &'static str {
@@ -53,7 +58,7 @@ impl Provider {
         match self {
             Self::Claude => CLAUDE,
             Self::OpenAI => OPENAI,
-            Self::Ollama | Self::Studio => &[],
+            Self::Ollama | Self::Studio | Self::Api(_) => &[],
         }
     }
     pub fn catalog(self) -> impl Iterator<Item = &'static str> {
@@ -83,6 +88,7 @@ impl Provider {
             Self::Ollama => {
                 "Start Ollama on 127.0.0.1:11434. Use List models to find installed tags. No models are downloaded by Molt."
             }
+            Self::Api(_) => "Connect a trusted loopback API gateway in Settings → Models.",
             Self::Studio => "Legacy conversation. Start a new chat with a supported connection.",
         }
     }
@@ -164,7 +170,7 @@ impl Model {
         Self {
             provider,
             ultracode: false,
-            id: provider.catalog().next().expect("provider default").into(),
+            id: provider.catalog().next().unwrap_or_default().into(),
             effort: if !provider.models().is_empty() {
                 "high"
             } else {
@@ -182,6 +188,9 @@ impl Model {
                 .all(|c| c.is_ascii_alphanumeric() || "_.-:/@".contains(c))
     }
     pub fn valid(&self) -> bool {
+        if let Provider::Api(gateway) = self.provider {
+            return gateway.valid_id(&self.id) && self.effort == "auto" && !self.ultracode;
+        }
         Self::valid_id(&self.id)
             && matches!(
                 self.effort.as_str(),
@@ -268,6 +277,8 @@ pub(crate) enum Intent {
 pub struct Completion {
     #[serde(skip)]
     pub(crate) intent: Intent,
+    #[serde(skip)]
+    pub(crate) native_call: Option<NativeCall>,
     #[serde(rename = "type")]
     kind: String,
     subtype: String,
@@ -295,6 +306,7 @@ impl Completion {
     fn native(intent: Intent, result: String) -> Self {
         Self {
             intent,
+            native_call: None,
             kind: "result".into(),
             subtype: "success".into(),
             is_error: false,
@@ -417,12 +429,17 @@ pub fn discover_ollama() -> Result<Vec<String>, String> {
 /// A per-turn grant, never serialized with the model preference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Consent {
+    Api(Gateway),
     Fable(Tier),
     Workflows(Option<Tier>),
 }
 impl Model {
     pub fn authorized(&self, grant: Option<Consent>) -> bool {
+        if let Provider::Api(gateway) = self.provider {
+            return grant == Some(Consent::Api(gateway));
+        }
         match grant {
+            Some(Consent::Api(_)) => false,
             None => !self.ultracode && !self.is_fable(),
             Some(Consent::Fable(_)) => !self.ultracode && self.is_fable(),
             Some(Consent::Workflows(tier)) => self.ultracode && self.is_fable() == tier.is_some(),
@@ -453,6 +470,7 @@ pub(crate) fn ask(
             ask_claude(Command::new(cli), model, cwd, request.encoded, stop)
         }
         Provider::Ollama => ollama::ask(request, stop),
+        Provider::Api(gateway) => api::ask(gateway, request, stop),
         Provider::Studio => Err(model.provider.instructions().into()),
     }
 }

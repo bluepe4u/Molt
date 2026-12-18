@@ -1,0 +1,410 @@
+//! Public runner against disposable HTTP fixtures. Never contact an installed service.
+use molt::{
+    agent::{Job, Policy, Reply, Role, Session},
+    provider::{Consent, Gateway, Protocol},
+};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+
+const MODEL: &str = "fixture-1";
+const COMMAND: &str = "echo result-from-working-directory";
+fn fixture(protocol: Protocol) -> (TcpListener, Gateway) {
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let gateway = Gateway {
+        protocol,
+        port: listener.local_addr().unwrap().port(),
+    };
+    (listener, gateway)
+}
+
+// Accept at most one POST while running the actual provider job, supplying no keys.
+fn send(
+    listener: &TcpListener,
+    g: Gateway,
+    job: Job,
+    status: u16,
+    body: &str,
+) -> (Result<Reply, String>, Value) {
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let task = scope.spawn(|| job.run(&stop));
+        let start = Instant::now();
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if task.is_finished() || start.elapsed() > Duration::from_secs(6) {
+                        stop.store(true, Ordering::Relaxed);
+                        panic!("Missing request: {:?}", task.join().unwrap().err());
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut read = BufReader::new(&stream);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert_ne!(read.read_line(&mut headers).unwrap(), 0);
+        }
+        let headers = headers.to_ascii_lowercase();
+        let len = headers
+            .lines()
+            .find_map(|h| h.strip_prefix("content-length: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut bytes = vec![0; len];
+        read.read_exact(&mut bytes).unwrap();
+        if status == 0 {
+            stop.store(true, Ordering::Relaxed);
+        } else {
+            write!(stream,"HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\nLocation: /not-another-request\r\n\r\n{body}",body.len()).unwrap();
+        }
+        // Keep the socket open during cancellation so failure cannot be attributed to EOF.
+        while !task.is_finished() {
+            if start.elapsed() > Duration::from_secs(8) {
+                stop.store(true, Ordering::Relaxed);
+                panic!("HTTP fixture timed out");
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let result = task.join().unwrap();
+        assert!(headers.starts_with(&format!(
+            "post {} http/1.1\r\n",
+            g.protocol.path(MODEL).to_ascii_lowercase()
+        )));
+        assert!(headers.contains("content-type: application/json"));
+        assert!(!headers.contains("authorization:") && !headers.contains("api-key:"));
+        assert_eq!(
+            headers.contains("anthropic-version: 2023-06-01"),
+            g.protocol == Protocol::Anthropic
+        );
+        assert!(listener.accept().is_err(), "no retry");
+        (result, serde_json::from_slice(&bytes).unwrap())
+    })
+}
+
+fn call(protocol: Protocol, id: &str) -> Value {
+    let args = json!({"command":COMMAND,"timeout_s":10});
+    match protocol {
+        Protocol::Anthropic => {
+            json!({"type":"message","role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","name":"shell","id":id,"input":args}],"usage":{"input_tokens":7,"cache_read_input_tokens":3,"output_tokens":2}})
+        }
+        Protocol::OpenAI => {
+            json!({"status":"completed","output":[{"type":"reasoning","encrypted_content":"opaque-reasoning"},{"type":"function_call","name":"shell","id":"not-call-id","call_id":id,"arguments":args.to_string(),"status":"completed"}],"usage":{"input_tokens":10,"output_tokens":2}})
+        }
+        Protocol::Gemini => {
+            json!({"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{"functionCall":{"name":"shell","args":args,"id":id},"thoughtSignature":"opaque-signature"}]}}],"usageMetadata":{"promptTokenCount":10,"totalTokenCount":12}})
+        }
+    }
+}
+fn answer(protocol: Protocol, text: &str) -> Value {
+    match protocol {
+        Protocol::Anthropic => {
+            json!({"type":"message","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":text}],"usage":{"input_tokens":10,"output_tokens":2}})
+        }
+        Protocol::OpenAI => {
+            json!({"status":"completed","output":[{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":text}]}],"usage":{"input_tokens":10,"output_tokens":2}})
+        }
+        Protocol::Gemini => {
+            json!({"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{"text":text}]}}],"usageMetadata":{"promptTokenCount":10,"totalTokenCount":12}})
+        }
+    }
+}
+fn assert_replay(protocol: Protocol, request: Value) {
+    let output = match protocol {
+        Protocol::Anthropic => {
+            let m = &request["messages"];
+            assert_eq!(m[1]["content"][0]["id"], "call-1");
+            assert_eq!(m[2]["content"][0]["tool_use_id"], "call-1");
+            &m[2]["content"][0]["content"]
+        }
+        Protocol::OpenAI => {
+            let m = &request["input"];
+            assert_eq!(request["store"], false);
+            assert_eq!(m[1]["encrypted_content"], "opaque-reasoning");
+            assert_eq!(m[2]["call_id"], "call-1");
+            assert_eq!(m[3]["type"], "function_call_output");
+            assert_eq!(m[3]["call_id"], "call-1");
+            &m[3]["output"]
+        }
+        Protocol::Gemini => {
+            let m = &request["contents"];
+            assert_eq!(m[1]["parts"][0]["thoughtSignature"], "opaque-signature");
+            assert_eq!(m[1]["parts"][0]["functionCall"]["id"], "call-1");
+            let result = &m[2]["parts"][0]["functionResponse"];
+            assert_eq!(result["id"], "call-1");
+            &result["response"]["output"]
+        }
+    };
+    assert!(
+        output
+            .as_str()
+            .unwrap()
+            .contains("result-from-working-directory")
+    );
+}
+
+#[test]
+fn native_round_trip_repeat_denial_and_restore() {
+    for protocol in Protocol::ALL {
+        let tmp = tempfile::tempdir().unwrap();
+        let (listener, g) = fixture(protocol);
+        let mut session = Session::new(tmp.path().into());
+        session.model = g.model(MODEL).unwrap();
+        let job = session.submit("task".into(), Some(Consent::Api(g)));
+        let (reply, request) = send(
+            &listener,
+            g,
+            job,
+            200,
+            &call(protocol, "call-1").to_string(),
+        );
+        let tools = request["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        let tool = if protocol == Protocol::Gemini {
+            &tools[0]["functionDeclarations"][0]
+        } else {
+            assert_eq!(request["model"], MODEL);
+            &tools[0]
+        };
+        assert_eq!(tool["name"], "shell");
+        assert!(session.receive(reply).is_none());
+        assert_eq!(session.review().unwrap().command, COMMAND);
+        assert_eq!(session.meter.context, 10);
+        let job = session.approve(1).unwrap();
+        assert!(session.approve(1).is_none());
+        let follow = session.receive(job.run(&AtomicBool::new(false))).unwrap();
+        let (reply, request) = send(
+            &listener,
+            g,
+            follow,
+            200,
+            &call(protocol, "call-2").to_string(),
+        );
+        assert_replay(protocol, request);
+        assert!(session.receive(reply).is_none());
+        assert_eq!(session.review().unwrap().command, COMMAND);
+        assert!(session.approve(1).is_none());
+        session.end("Denied".into());
+        assert!(session.approve(2).is_none());
+        assert_eq!(session.meter.tokens, 24);
+        let saved = serde_json::to_string(&session).unwrap();
+        for hidden in ["call-1", "call-2", "opaque-", "consent"] {
+            assert!(!saved.contains(hidden));
+        }
+        let mut restored: Session = serde_json::from_str(&saved).unwrap();
+        restored.restored().unwrap();
+        assert!(restored.review().is_none());
+        assert!(
+            restored
+                .submit("no consent".into(), None)
+                .run(&AtomicBool::new(false))
+                .is_err()
+        );
+        assert!(listener.accept().is_err());
+        restored.policy = Policy::Plan;
+        let job = restored.submit("plan".into(), Some(Consent::Api(g)));
+        let example = r#"{"molt":"shell","command":"echo text","timeout_s":10}"#;
+        let (reply, request) = send(
+            &listener,
+            g,
+            job,
+            200,
+            &answer(protocol, example).to_string(),
+        );
+        assert!(request.get("tools").is_none());
+        assert!(!request.to_string().contains("call-1"));
+        assert!(restored.receive(reply).is_none());
+        assert!(restored.history.last().unwrap().role == Role::Assistant);
+        assert_eq!(restored.history.last().unwrap().text, example);
+        assert_eq!(restored.meter.tokens, 36);
+    }
+}
+#[test]
+fn http_errors_redirects_cancellation_and_bad_frames_stop_the_turn() {
+    for protocol in Protocol::ALL {
+        let tmp = tempfile::tempdir().unwrap();
+        let (listener, g) = fixture(protocol);
+        let mut s = Session::new(tmp.path().into());
+        s.model = g.model(MODEL).unwrap();
+        let valid = call(protocol, "call-1").to_string();
+        for (status, body) in [
+            (302, valid.as_str()),
+            (401, "private upstream diagnostic"),
+            (200, "{bad frame"),
+            (0, ""),
+        ] {
+            let job = s.submit("fail".into(), Some(Consent::Api(g)));
+            let (reply, _) = send(&listener, g, job, status, body);
+            let error = reply.err().expect("must reject");
+            if status == 0 {
+                assert!(error.contains("Stopped"));
+            }
+            assert!(!error.contains("private upstream diagnostic"));
+            assert!(s.receive(Err(error)).is_none());
+            assert!(s.review().is_none());
+            assert_eq!(s.meter.calls, 0);
+        }
+    }
+}
+#[test]
+fn changing_provider_or_port_never_reuses_authority() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = Session::new(tmp.path().into());
+    let (listener, g) = fixture(Protocol::Anthropic);
+    let (_second_listener, other) = fixture(Protocol::OpenAI);
+    s.model = g.model(MODEL).unwrap();
+    assert!(!s.model.authorized(Some(Consent::Api(other))));
+    s.submit("original".into(), Some(Consent::Api(g)));
+    for next in [
+        other,
+        Gateway {
+            protocol: Protocol::OpenAI,
+            ..g
+        },
+        Gateway {
+            port: other.port,
+            ..g
+        },
+    ] {
+        s.model = next.model(MODEL).unwrap();
+        let job = s.submit("do not share".into(), Some(Consent::Api(next)));
+        assert!(
+            job.run_with(&AtomicBool::new(false), |_, _| panic!("changed route"))
+                .is_err()
+        );
+    }
+    assert_eq!(s.history.len(), 1);
+    assert!(listener.accept().is_err());
+}
+
+#[test]
+fn malformed_or_ambiguous_tool_calls_cannot_reach_review() {
+    for protocol in Protocol::ALL {
+        let tmp = tempfile::tempdir().unwrap();
+        let (listener, g) = fixture(protocol);
+        let mut s = Session::new(tmp.path().into());
+        s.model = g.model(MODEL).unwrap();
+        let valid = call(protocol, "call-1");
+        let (stop, usage, parts, args) = match protocol {
+            Protocol::Anthropic => ("/stop_reason", "/usage", "/content", "/content/0/input"),
+            Protocol::OpenAI => ("/status", "/usage", "/output", "/output/1/arguments"),
+            Protocol::Gemini => (
+                "/candidates/0/finishReason",
+                "/usageMetadata",
+                "/candidates/0/content/parts",
+                "/candidates/0/content/parts/0/functionCall/args",
+            ),
+        };
+        let mut incomplete = valid.clone();
+        *incomplete.pointer_mut(stop).unwrap() = json!("incomplete");
+        let mut missing = valid.clone();
+        *missing.pointer_mut(usage).unwrap() = json!({});
+        let mut parallel = valid.clone();
+        let blocks = parallel.pointer_mut(parts).unwrap().as_array_mut().unwrap();
+        blocks.push(blocks.last().unwrap().clone());
+        let mut invalid = vec![
+            incomplete,
+            missing,
+            parallel,
+            call(protocol, ""),
+            serde_json::from_str(&valid.to_string().replace("\"shell\"", "\"another_tool\""))
+                .unwrap(),
+        ];
+        for bad in [
+            json!([COMMAND, 10]),
+            json!({"command":COMMAND,"timeout_s":2,"approve":true}),
+            json!({"command":COMMAND,"timeout_s":"10"}),
+        ] {
+            let mut frame = valid.clone();
+            *frame.pointer_mut(args).unwrap() = if protocol == Protocol::OpenAI {
+                Value::String(bad.to_string())
+            } else {
+                bad
+            };
+            invalid.push(frame);
+        }
+        for frame in invalid {
+            let job = s.submit("malformed".into(), Some(Consent::Api(g)));
+            let (reply, _) = send(&listener, g, job, 200, &frame.to_string());
+            assert!(reply.is_err(), "accepted {frame}");
+            assert!(s.receive(reply).is_none());
+            assert!(s.review().is_none());
+        }
+    }
+}
+
+#[test]
+fn auto_inspect_returns_native_results_but_reusing_the_same_id_fails() {
+    for protocol in Protocol::ALL {
+        let tmp = tempfile::tempdir().unwrap();
+        let (listener, g) = fixture(protocol);
+        let mut s = Session::new(tmp.path().into());
+        s.model = g.model(MODEL).unwrap();
+        s.policy = Policy::Inspect;
+        let job = s.submit("inspect".into(), Some(Consent::Api(g)));
+        let frame = call(protocol, "identical")
+            .to_string()
+            .replace(COMMAND, "pwd");
+        let (reply, _) = send(&listener, g, job, 200, &frame);
+        let inspect = s.receive(reply).unwrap();
+        assert!(!inspect.running_shell());
+        let next = s.receive(inspect.run(&AtomicBool::new(false))).unwrap();
+        let (reply, request) = send(&listener, g, next, 200, &frame);
+        assert_eq!(request.to_string().matches("identical").count(), 2);
+        assert!(reply.err().unwrap().contains("repeated"));
+    }
+}
+
+#[test]
+fn invalid_profile_or_changed_model_never_dispatches() {
+    let tmp = tempfile::tempdir().unwrap();
+    for protocol in Protocol::ALL {
+        let g = Gateway {
+            port: 8181,
+            protocol,
+        };
+        for invalid in [
+            "",
+            "..",
+            "a/b",
+            "https://other",
+            "name?x",
+            "path#frag",
+            "a\n",
+            "sk-not-a-model",
+            "AIza-not-a-model",
+        ] {
+            assert!(g.model(invalid).is_err());
+        }
+        assert!(Gateway { port: 0, ..g }.model(MODEL).is_err());
+        let mut s = Session::new(tmp.path().into());
+        s.model = g.model(MODEL).unwrap();
+        let job = s.submit("unconfirmed".into(), None);
+        assert!(
+            job.run_with(&AtomicBool::new(false), |_, _| panic!("missing consent"))
+                .is_err()
+        );
+        assert!(s.history.is_empty());
+        s.submit("turn".into(), Some(Consent::Api(g)));
+        s.model = g.model("different-price").unwrap();
+        let next = s.receive(Ok(Reply::Output("result".into()))).unwrap();
+        assert!(
+            next.run_with(&AtomicBool::new(false), |_, _| panic!("wrong model"))
+                .is_err()
+        );
+    }
+}

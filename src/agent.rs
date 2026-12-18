@@ -4,7 +4,7 @@ pub use crate::provider::Completion;
 use crate::{
     files::Inspect,
     process::capture,
-    provider::{self, Consent, Intent, Limit, Model},
+    provider::{self, Consent, Intent, Limit, Model, NativeCall, Provider},
 };
 pub use context::Transcript;
 use context::{MAX_INPUT, Workspace};
@@ -24,6 +24,8 @@ const MAX_CALLS: usize = 32;
 #[serde(deny_unknown_fields)]
 pub struct Proposal {
     molt: String,
+    #[serde(skip)]
+    native_call: Option<NativeCall>,
     pub command: String,
     pub timeout_s: u64,
     memory: Option<String>,
@@ -100,6 +102,8 @@ pub struct Entry {
     // never synthetic provider tool events, even when they use the command role.
     #[serde(skip)]
     pub(crate) shell_timeout: Option<u64>,
+    #[serde(skip)]
+    pub(crate) native_call: Option<NativeCall>,
     pub role: Role,
     pub text: String,
 }
@@ -135,6 +139,10 @@ pub struct Session {
     steps: usize,
     #[serde(skip)]
     consent: Option<Consent>,
+    #[serde(skip)]
+    bound: Option<Provider>,
+    #[serde(skip)]
+    turn_model: Option<Model>,
 }
 
 impl Session {
@@ -148,6 +156,7 @@ impl Session {
         if !self.cwd.is_absolute() || self.from > self.history.len() || !self.model.valid() {
             return Err("Invalid saved session".into());
         }
+        self.bound = (!self.history.is_empty()).then_some(self.model.provider);
         if self.policy == Policy::Inspect {
             self.policy = Policy::Ask;
         }
@@ -161,11 +170,25 @@ impl Session {
             role,
             text,
             shell_timeout: None,
+            native_call: None,
         });
     }
     pub fn submit(&mut self, text: String, consent: Option<Consent>) -> Job {
         self.pending = None;
         self.candidate = None;
+        self.consent = None;
+        self.turn_model = None;
+        if self.bound.is_some_and(|route| route != self.model.provider)
+            || !self.model.valid()
+            || !self.model.authorized(consent)
+        {
+            return Job {
+                cwd: self.cwd.clone(),
+                action: Action::Rejected,
+            };
+        }
+        self.bound = Some(self.model.provider);
+        self.turn_model = Some(self.model.clone());
         self.consent = consent;
         self.steps = 0;
         self.push(Role::User, text);
@@ -179,6 +202,7 @@ impl Session {
                 role: Role::Notice,
                 text: memory.clone(),
                 shell_timeout: None,
+                native_call: None,
             });
         }
         view.items.extend_from_slice(&self.history[self.from..]);
@@ -213,7 +237,11 @@ impl Session {
         self.steps += 1;
         Job {
             cwd: self.cwd.clone(),
-            action: Action::Ask(self.input(), self.model.clone(), self.consent),
+            action: if self.turn_model.as_ref() == Some(&self.model) {
+                Action::Ask(self.input(), self.model.clone(), self.consent)
+            } else {
+                Action::Rejected
+            },
         }
     }
     pub fn review(&self) -> Option<&Proposal> {
@@ -221,7 +249,10 @@ impl Session {
     }
     // The UI binds its decision to a single model response, not just a command string.
     pub fn approve(&mut self, call: usize) -> Option<Job> {
-        if self.policy == Policy::Plan || call != self.meter.calls {
+        if self.policy == Policy::Plan
+            || call != self.meter.calls
+            || self.turn_model.as_ref().is_some_and(|m| m != &self.model)
+        {
             return None;
         }
         let p = self.pending.take()?;
@@ -231,6 +262,7 @@ impl Session {
             role: Role::Command,
             text: p.command.clone(),
             shell_timeout: Some(p.timeout_s),
+            native_call: p.native_call,
         });
         Some(Job {
             cwd: self.cwd.clone(),
@@ -250,6 +282,7 @@ impl Session {
     }
     pub fn end(&mut self, message: String) {
         self.consent = None;
+        self.turn_model = None;
         if self.candidate.take().is_some() {
             self.push(
                 Role::Notice,
@@ -290,6 +323,7 @@ impl Session {
                     Intent::Answer => Ok(None),
                     Intent::Shell { command, timeout_s } => validate(Proposal {
                         molt: "shell".into(),
+                        native_call: c.native_call,
                         command,
                         timeout_s,
                         memory: None,
@@ -312,7 +346,12 @@ impl Session {
                                 && let Some(request) = Inspect::parse(&p.command)
                             {
                                 self.remember(p.memory);
-                                self.push(Role::Command, format!("Native read: {}", p.command));
+                                self.history.push(Entry {
+                                    role: Role::Command,
+                                    text: format!("Native read: {}", p.command),
+                                    shell_timeout: None,
+                                    native_call: p.native_call,
+                                });
                                 return Some(Job {
                                     cwd: self.cwd.clone(),
                                     action: Action::Inspect(request),
@@ -325,6 +364,7 @@ impl Session {
                     }
                     Ok(None) => {
                         self.consent = None;
+                        self.turn_model = None;
                         self.push(Role::Assistant, c.result)
                     }
                     Err(e) => self.end(e),
@@ -398,6 +438,7 @@ pub struct Job {
     action: Action,
 }
 enum Action {
+    Rejected,
     Ask(Input, Model, Option<Consent>),
     Inspect(Inspect),
     Run(String, u64, Transcript),
@@ -429,6 +470,7 @@ impl Job {
             return Err("Stopped".into());
         }
         let reply = match self.action {
+            Action::Rejected => Err("Connection changed or unconfirmed. No request sent.".into()),
             Action::Inspect(request) => {
                 let mut output = request.run(&self.cwd)?;
                 if output.len() > 32768 {
@@ -605,7 +647,7 @@ mod tests {
         let restored: Session = serde_json::from_str(&saved).unwrap();
         assert_eq!(restored.consent, None);
         let next = session.submit("another".into(), None);
-        assert!(matches!(next.action, Action::Ask(_, _, None)));
+        assert!(matches!(next.action, Action::Rejected));
     }
     #[cfg(unix)]
     #[test]

@@ -126,7 +126,7 @@ impl ModelPicker {
     ) {
         let expanded = self.expanded.contains(&provider);
         let (bounds, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
-        let more = row(ui, ("more", provider as u8), bounds, true);
+        let more = row(ui, ("more", provider), bounds, true);
         let tint = chip(ui, &more, reduced, c);
         icon(
             ui.painter(),
@@ -358,7 +358,7 @@ impl ModelPicker {
                     }
                     let (r, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
-                    let key = (model.provider as u8, &model.id);
+                    let key = (model.provider, &model.id);
                     let hit = row(
                         ui,
                         (key, "pick"),

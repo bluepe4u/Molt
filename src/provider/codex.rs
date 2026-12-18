@@ -223,6 +223,7 @@ fn parse(text: &str) -> Result<Completion, String> {
             Event::End { usage } if started && events.next().is_none() => {
                 return Ok(Completion {
                     intent: Intent::Bridge,
+                    native_call: None,
                     kind: "result".into(),
                     subtype: "success".into(),
                     is_error: false,

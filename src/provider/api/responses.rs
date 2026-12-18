@@ -1,0 +1,109 @@
+use super::*;
+
+pub(super) fn body(model: &str, input: Vec<Value>, tools: bool) -> Value {
+    let mut data = json!({"model":model,"instructions":RUNTIME,"input":input,"store":false,"stream":false,"include":["reasoning.encrypted_content"]});
+    if tools {
+        data["tools"] = json!([{"type":"function","name":"shell","description":DESCRIPTION,"parameters":parameters(),"strict":true}]);
+        data["parallel_tool_calls"] = false.into();
+    }
+    data
+}
+pub(super) fn replay(
+    messages: &mut Vec<Value>,
+    id: &str,
+    reasoning: &[Value],
+    args: &Args,
+    result: &str,
+) {
+    messages.extend_from_slice(reasoning);
+    messages.push(json!({"type":"function_call","call_id":id,"name":"shell","arguments":json!(args).to_string()}));
+    messages.push(json!({"type":"function_call_output","call_id":id,"output":result}));
+}
+#[derive(Deserialize)]
+struct Frame {
+    status: String,
+    output: Vec<Item>,
+    usage: Counts,
+    error: Option<Value>,
+    incomplete_details: Option<Value>,
+}
+#[derive(Deserialize)]
+struct Counts {
+    input_tokens: u64,
+    output_tokens: u64,
+}
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Item {
+    Reasoning {
+        encrypted_content: Option<String>,
+    },
+    FunctionCall {
+        call_id: String,
+        name: String,
+        arguments: String,
+        status: Option<String>,
+    },
+    Message {
+        role: String,
+        status: String,
+        content: Vec<Part>,
+    },
+}
+#[derive(Deserialize)]
+struct Part {
+    #[serde(rename = "type")]
+    kind: String,
+    text: String,
+}
+pub(super) fn parse(model: &Model, text: &str) -> Result<Completion, String> {
+    let data: Frame = serde_json::from_str(text).map_err(|_| INVALID)?;
+    if data.status != "completed" || data.error.is_some() || data.incomplete_details.is_some() {
+        return Err(INVALID.into());
+    }
+    let mut reasoning = vec![];
+    let mut items = data.output.into_iter();
+    let mut reply = loop {
+        match items.next().ok_or(INVALID)? {
+            Item::Reasoning { encrypted_content } => {
+                if let Some(blob) = encrypted_content {
+                    reasoning
+                        .push(json!({"type":"reasoning","encrypted_content":blob,"summary":[]}));
+                }
+            }
+            Item::FunctionCall {
+                call_id,
+                name,
+                arguments,
+                status,
+            } if name == "shell" && status.as_deref().is_none_or(|s| s == "completed") => {
+                check_id(&call_id)?;
+                let args = serde_json::from_str(&arguments).map_err(|_| INVALID)?;
+                break shell(model, args, Correlation::Responses { call_id, reasoning });
+            }
+            Item::Message {
+                role,
+                status,
+                content,
+            } if role == "assistant" && status == "completed" => {
+                if content.iter().any(|p| p.kind != "output_text") {
+                    return Err(INVALID.into());
+                }
+                break Completion::answer(
+                    content
+                        .into_iter()
+                        .map(|p| p.text)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                )?;
+            }
+            _ => return Err(INVALID.into()),
+        }
+    };
+    if items.next().is_some() {
+        return Err(INVALID.into());
+    }
+    reply.usage.input_tokens = data.usage.input_tokens;
+    reply.usage.output_tokens = data.usage.output_tokens;
+    Ok(reply)
+}
