@@ -39,6 +39,8 @@ struct Chat {
     title: String,
     pinned: bool,
     archived: bool,
+    #[serde(default)]
+    trashed: bool,
     unread: bool,
     updated: u64,
 }
@@ -51,6 +53,7 @@ impl Chat {
             title: String::new(),
             pinned: false,
             archived: false,
+            trashed: false,
             unread: false,
             updated: now(),
         }
@@ -74,6 +77,12 @@ struct Preferences {
     model: Model,
     plan: bool,
     budget: u64,
+    #[serde(default)]
+    favorites: Vec<Model>,
+    #[serde(default)]
+    recent: Vec<Model>,
+    #[serde(default)]
+    compact: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -84,7 +93,26 @@ impl Default for Preferences {
             model: Model::default(),
             plan: false,
             budget: 0,
+            favorites: vec![],
+            recent: vec![],
+            compact: false,
         }
+    }
+}
+impl Preferences {
+    fn remember(&mut self, model: &Model) {
+        let mut count = 0;
+        self.recent.retain(|m| {
+            if m.provider != model.provider {
+                return true;
+            }
+            if m.id == model.id {
+                return false;
+            }
+            count += 1;
+            count < 8
+        });
+        self.recent.insert(0, model.clone());
     }
 }
 struct Worker {
@@ -98,8 +126,11 @@ struct Worker {
 #[derive(PartialEq, Clone, Copy)]
 enum Dialog {
     Settings,
+    Fable,
     Search,
-    Activity,
+    Plan,
+    Actions,
+    Rename,
     Session,
     Model,
     Project,
@@ -118,7 +149,9 @@ struct Molt {
     save_due: Option<Instant>,
     warning: Option<String>,
     dialog: Option<Dialog>,
-    page: usize,
+    page: ui::Page,
+    overlay: ui::Overlay,
+    activity: Option<usize>,
     picker: ui::ModelPicker,
     search: String,
     collapsed: BTreeSet<PathBuf>,
@@ -140,7 +173,9 @@ impl Molt {
             save_due: None,
             warning: None,
             dialog: None,
-            page: 0,
+            page: Default::default(),
+            overlay: Default::default(),
+            activity: None,
             picker: Default::default(),
             search: String::new(),
             collapsed: BTreeSet::new(),
@@ -187,6 +222,7 @@ impl Molt {
     fn session(&self) -> &Session {
         &self.chats[self.active].session
     }
+    #[cfg(test)]
     fn busy(&self) -> bool {
         self.running(self.active)
     }
@@ -195,6 +231,8 @@ impl Molt {
     }
     fn select(&mut self, idx: usize) {
         self.active = idx;
+        self.activity = None;
+        self.chats[idx].trashed = false;
         self.chats[idx].unread = false;
         self.chats[idx].archived = false;
         self.focus = true;
@@ -355,9 +393,12 @@ impl Molt {
         if ctx.input(|i| i.key_pressed(Key::Escape))
             && self.dialog.is_none()
             && !Popup::is_any_open(ctx)
-            && self.bench.confirm.is_none()
         {
-            self.stop();
+            if self.bench.confirm.take().is_some() {
+                self.focus = true;
+            } else {
+                self.stop();
+            }
         }
         self.poll(ctx);
         self.desktop(ctx);
@@ -400,7 +441,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_inner_size([1120., 750.])
+            .with_title_shown(false)
+            .with_titlebar_shown(false)
+            .with_fullsize_content_view(true)
+            .with_inner_size([1280., 840.])
             .with_min_inner_size([810., 580.]),
         ..Default::default()
     };
@@ -419,10 +463,10 @@ mod tests {
     fn concurrent_replies_stay_with_their_project() {
         let ctx = Context::default();
         let mut app = Molt::new(&ctx, std::env::temp_dir());
-        app.chats[0].session.submit("old task".into());
+        app.chats[0].session.submit("old task".into(), None);
         app.new_chat(std::env::temp_dir().join("other"));
         app.chats[1].session.model = Model::new(provider::Provider::Ollama);
-        app.chats[1].session.submit("new task".into());
+        app.chats[1].session.submit("new task".into(), None);
         for idx in [1, 0] {
             let (tx, inbox) = mpsc::channel();
             let msg = serde_json::json!({"type":"result","subtype":"success","stop_reason":"end_turn","is_error":false,"result":format!("answer {idx}")});

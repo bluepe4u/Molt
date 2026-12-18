@@ -3,7 +3,7 @@ pub use crate::provider::Completion;
 use crate::{
     files::Inspect,
     process::capture,
-    provider::{self, Limit, Model},
+    provider::{self, Limit, Model, Tier},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -117,6 +117,8 @@ pub struct Session {
     from: usize,
     #[serde(skip)]
     steps: usize,
+    #[serde(skip)]
+    fable_tier: Option<Tier>,
 }
 
 impl Session {
@@ -141,7 +143,8 @@ impl Session {
     fn push(&mut self, role: Role, text: String) {
         self.history.push(Entry { role, text });
     }
-    pub fn submit(&mut self, text: String) -> Job {
+    pub fn submit(&mut self, text: String, tier: Option<Tier>) -> Job {
+        self.fable_tier = tier;
         self.steps = 0;
         self.push(Role::User, text);
         self.ask()
@@ -154,7 +157,11 @@ impl Session {
         });
         Job {
             cwd: self.cwd.clone(),
-            action: Action::Ask(input.to_string().into_bytes(), self.model.clone()),
+            action: Action::Ask(
+                input.to_string().into_bytes(),
+                self.model.clone(),
+                self.fable_tier,
+            ),
         }
     }
     pub fn review(&self) -> Option<&Proposal> {
@@ -184,6 +191,7 @@ impl Session {
         }
     }
     pub fn end(&mut self, message: String) {
+        self.fable_tier = None;
         if let Some(p) = self.pending.take() {
             self.push(Role::Notice, format!("Not run: {}", p.command));
         }
@@ -234,7 +242,10 @@ impl Session {
                             self.end("Cannot display the working directory exactly. Choose another project.".into());
                         }
                     }
-                    Ok(None) => self.push(Role::Assistant, c.result),
+                    Ok(None) => {
+                        self.fable_tier = None;
+                        self.push(Role::Assistant, c.result)
+                    }
                     Err(e) => self.end(e),
                 }
             }
@@ -256,7 +267,7 @@ pub struct Job {
     action: Action,
 }
 enum Action {
-    Ask(Vec<u8>, Model),
+    Ask(Vec<u8>, Model, Option<Tier>),
     Inspect(Inspect),
     Run(String, u64),
 }
@@ -282,11 +293,11 @@ impl Job {
                 }
                 Ok(Reply::Output(output))
             }
-            Action::Ask(bytes, model) => {
+            Action::Ask(bytes, model, tier) => {
                 if bytes.len() > 2_000_000 {
                     return Err("Context limit reached. Start a new conversation.".into());
                 }
-                provider::ask(&model, &self.cwd, bytes, stop).map(Reply::Model)
+                provider::ask(&model, tier, &self.cwd, bytes, stop).map(Reply::Model)
             }
             Action::Run(script, secs) => {
                 #[cfg(unix)]
@@ -339,9 +350,9 @@ mod tests {
     }
     fn pending() -> Session {
         let mut s = Session::new(std::env::temp_dir());
-        s.submit("earlier task".into());
+        s.submit("earlier task".into(), None);
         s.receive(reply("earlier result"));
-        s.submit("current task".into());
+        s.submit("current task".into(), None);
         let model = json!({"molt":"shell","command":SCRIPT,"timeout_s":10,"memory":"summary"});
         assert!(s.receive(reply(&model.to_string())).is_none());
         assert_eq!(s.review().unwrap().command, SCRIPT);
@@ -380,7 +391,7 @@ mod tests {
         assert_eq!(job.cwd, s.cwd());
         assert!(matches!(&job.action,Action::Run(command,10) if command==SCRIPT));
         let result = job.run(&AtomicBool::new(false)).unwrap();
-        let Action::Ask(bytes, _) = s.receive(Ok(result)).unwrap().action else {
+        let Action::Ask(bytes, _, _) = s.receive(Ok(result)).unwrap().action else {
             panic!()
         };
         let input: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -407,6 +418,21 @@ mod tests {
         );
         assert!(s.approve(3).is_some());
     }
+    #[test]
+    fn fable_consent_follows_only_one_turn_and_does_not_restore() {
+        let mut session = Session::new(std::env::temp_dir());
+        session.model = Model::default().with_id("fable");
+        assert!(session.model.is_fable());
+        let first = session.submit("review".into(), Some(Tier::Pro));
+        assert!(matches!(first.action, Action::Ask(_, _, Some(Tier::Pro))));
+        let after = session.receive(Ok(Reply::Output("result".into()))).unwrap();
+        assert!(matches!(after.action, Action::Ask(_, _, Some(Tier::Pro))));
+        let saved = serde_json::to_string(&session).unwrap();
+        let restored: Session = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.fable_tier, None);
+        let next = session.submit("another".into(), None);
+        assert!(matches!(next.action, Action::Ask(_, _, None)));
+    }
     #[cfg(unix)]
     #[test]
     fn offline_cli_round_trip() {
@@ -421,21 +447,35 @@ mod tests {
                 mode,
             ]);
             child.env_remove("BASH_ENV");
-            provider::ask_claude(child, &std::env::temp_dir(), bytes, &AtomicBool::new(false))
-                .map(Reply::Model)
+            let mut model = Model::default().with_id("claude-fable-5-2");
+            model.effort = if mode == "ultra" {
+                "ultracode"
+            } else {
+                "xhigh"
+            }
+            .into();
+            provider::ask_claude(
+                child,
+                &model,
+                &std::env::temp_dir(),
+                bytes,
+                &AtomicBool::new(false),
+            )
+            .map(Reply::Model)
         };
         let mut session = Session::new(std::env::temp_dir());
-        let Action::Ask(input, _) = session.submit("offline task".into()).action else {
+        let Action::Ask(input, _, _) = session.submit("offline task".into(), None).action else {
             panic!()
         };
         for mode in ["failure", "invalid", "oversize", "malformed"] {
             assert!(fixture(mode, input.clone()).is_err(), "{mode}");
         }
+        assert!(fixture("ultra", input.clone()).is_ok());
         let model = fixture("start", input).unwrap();
         assert!(session.receive(Ok(model)).is_none());
         assert_eq!(session.review().unwrap().command, "echo offline-output");
         let output = session.approve(1).unwrap().run(&AtomicBool::new(false));
-        let Action::Ask(next, _) = session.receive(output).unwrap().action else {
+        let Action::Ask(next, _, _) = session.receive(output).unwrap().action else {
             panic!()
         };
         assert!(session.receive(fixture("finish", next)).is_none());
@@ -454,7 +494,7 @@ mod tests {
         ] {
             let mut session = Session::new(std::env::temp_dir());
             session.policy = mode;
-            session.submit("test".into());
+            session.submit("test".into(), None);
             let job = session.receive(reply(
                 &json!({"molt":"shell","command":script,"timeout_s":1}).to_string(),
             ));

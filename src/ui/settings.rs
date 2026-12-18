@@ -1,0 +1,1104 @@
+use super::panels::{item, segments};
+use super::*;
+use crate::{
+    now,
+    provider::{Model, Provider},
+};
+use std::collections::BTreeMap;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Page {
+    #[default]
+    General,
+    Appearance,
+    Shortcuts,
+    Models,
+    Context,
+    Mcp,
+    Skills,
+    Usage,
+    Workspaces,
+    Trash,
+    About,
+}
+use Page::*;
+const PAGES: [(Page, &str, &str, &str); 11] = [
+    (
+        General,
+        "Settings",
+        "General",
+        "How conversations behave, and when Molt asks for your attention.",
+    ),
+    (
+        Appearance,
+        "",
+        "Appearance",
+        "Theme, type and spacing. Changes apply to every window.",
+    ),
+    (Shortcuts, "", "Shortcuts", "Keys for what you do most."),
+    (
+        Models,
+        "",
+        "Models",
+        "The model new conversations use, and how Molt reaches it. Open conversations keep theirs.",
+    ),
+    (
+        Context,
+        "",
+        "Context",
+        "What happens when a long conversation outgrows the model’s context window.",
+    ),
+    (
+        Mcp,
+        "Tools",
+        "MCP servers",
+        "Preview only. No MCP servers can be started or connected in this build.",
+    ),
+    (
+        Skills,
+        "",
+        "Skills",
+        "Reusable instructions for particular kinds of tasks. Preview only.",
+    ),
+    (
+        Usage,
+        "Data",
+        "Usage",
+        "Reported model usage and list-price estimates, separate from subscription limits.",
+    ),
+    (
+        Workspaces,
+        "",
+        "Workspaces",
+        "Project folders used by your conversations.",
+    ),
+    (
+        Trash,
+        "",
+        "Trash",
+        "Restore conversations you moved here. Nothing is permanently deleted.",
+    ),
+    (About, "Molt", "About", ""),
+];
+// Catalog entries are presentation, not dispatchable provider or credential types.
+const CONNECTIONS: [(&str, &str, Option<Provider>); 4] = [
+    ("Claude Code", "Anthropic", Some(Provider::Claude)),
+    ("Codex / ChatGPT", "OpenAI", Some(Provider::OpenAI)),
+    ("Gemini / Antigravity", "Google", None),
+    ("Ollama", "Local server", Some(Provider::Ollama)),
+];
+fn palette(ui: &Ui) -> Palette {
+    colors(!ui.visuals().dark_mode)
+}
+fn section(ui: &mut Ui, title: &str) {
+    ui.add_space(23.);
+    ui.label(RichText::new(title).font(bold(14.)));
+    ui.add_space(4.);
+}
+fn group(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    let c = palette(ui);
+    Frame::new()
+        .fill(c.side)
+        .corner_radius(14.)
+        .stroke(Stroke::new(1_f32, c.edge))
+        .inner_margin(Margin::symmetric(18, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.;
+            body(ui);
+        });
+}
+fn setting(ui: &mut Ui, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
+    let c = palette(ui);
+    let w = ui.available_width();
+    let (r, hit) = ui.allocate_exact_size(
+        vec2(w, if desc.is_empty() { 60. } else { 71. }),
+        Sense::hover(),
+    );
+    let mut options = ui.new_child(
+        UiBuilder::new()
+            .max_rect(r)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    control(&mut options);
+    let width = (options.min_rect().left() - r.left() - 14.).max(12.);
+    let p = ui.painter();
+    let mut heading =
+        text::LayoutJob::simple_singleline(title.into(), FontId::proportional(14.), c.ink);
+    heading.wrap = text::TextWrapping::truncate_at_width(width);
+    let heading = p.layout_job(heading);
+    let mut note = text::LayoutJob::simple(desc.into(), FontId::proportional(12.5), c.muted, width);
+    note.wrap.max_rows = 2;
+    let note = p.layout_job(note);
+    let height = heading.size().y
+        + if desc.is_empty() {
+            0.
+        } else {
+            note.size().y + 4.
+        };
+    let at = r.left_center() - vec2(0., height * 0.5);
+    if heading.elided || note.elided {
+        hit.on_hover_text(format!("{title}\n{desc}"));
+    }
+    if !desc.is_empty() {
+        p.galley(at + vec2(0., heading.size().y + 4.), note, c.muted);
+    }
+    p.galley(at, heading, c.ink);
+    if r.top() > ui.max_rect().top() + 1. {
+        p.hline(r.x_range(), r.top(), Stroke::new(1_f32, c.edge));
+    }
+}
+fn switch(ui: &mut Ui, on: &mut bool) {
+    let (r, hit) = ui.allocate_exact_size(vec2(40., 23.), Sense::click());
+    if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        *on = !*on;
+    }
+    ui.painter().rect_filled(
+        r,
+        12.,
+        if *on {
+            Color32::from_rgb(43, 112, 241)
+        } else {
+            palette(ui).hover
+        },
+    );
+    ui.painter().circle_filled(
+        pos2(
+            if *on {
+                r.right() - 11.5
+            } else {
+                r.left() + 11.5
+            },
+            r.center().y,
+        ),
+        9.,
+        Color32::WHITE,
+    );
+}
+fn preview_toggle(ui: &mut Ui, title: &str, note: &str) {
+    setting(ui, title, note, |ui| {
+        ui.add_enabled_ui(false, |ui| switch(ui, &mut false));
+        ui.weak("Preview");
+    });
+}
+fn preview(ui: &mut Ui, title: &str, note: &str, value: &str) {
+    setting(ui, title, note, |ui| {
+        ui.add_enabled(false, Button::new(value).min_size(vec2(106., 30.)))
+            .on_disabled_hover_text("Preview only");
+    });
+}
+fn empty(ui: &mut Ui, label: &str) {
+    group(ui, |ui| {
+        ui.add_space(30.);
+        ui.vertical_centered(|ui| {
+            ui.weak(label);
+        });
+        ui.add_space(30.);
+    });
+}
+fn card(ui: &mut Ui, idx: usize, title: &str, sub: &str, selected: bool) -> Response {
+    let c = palette(ui);
+    let (r, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 78.), Sense::click());
+    let col = [
+        CORAL,
+        Color32::from_rgb(80, 201, 165),
+        Color32::from_rgb(104, 151, 255),
+        c.ink,
+    ][idx];
+    let p = ui.painter();
+    p.rect(
+        r,
+        13.,
+        if hit.hovered() { c.hover } else { c.side },
+        Stroke::new(1_f32, if selected { col } else { c.edge }),
+        StrokeKind::Inside,
+    );
+    let at = r.left_center() + vec2(28., 0.);
+    match idx {
+        0 => {
+            for i in 0..7 {
+                let v = Vec2::angled(i as f32 * std::f32::consts::PI / 7.) * 10.;
+                p.line_segment([at - v, at + v], Stroke::new(2_f32, col));
+            }
+        }
+        1 => {
+            for i in 0..6 {
+                p.circle_stroke(
+                    at + Vec2::angled(i as f32 * std::f32::consts::PI / 3.) * 5.,
+                    5.,
+                    Stroke::new(1.3_f32, col),
+                );
+            }
+        }
+        2 => {
+            for s in [-1., 1.] {
+                p.add(Shape::convex_polygon(
+                    vec![
+                        at + vec2(0., -11.),
+                        at + vec2(s * 11., 0.),
+                        at + vec2(0., 11.),
+                    ],
+                    col,
+                    Stroke::NONE,
+                ));
+            }
+        }
+        _ => {
+            icon(p, at, Icon::Chat, col);
+        }
+    }
+    let w = r.width() - 61.;
+    line(
+        p,
+        r.left_center() + vec2(50., -10.),
+        w,
+        title,
+        bold(14.),
+        c.ink,
+    );
+    line(
+        p,
+        r.left_center() + vec2(50., 11.),
+        w,
+        sub,
+        FontId::proportional(12.),
+        c.muted,
+    );
+    hit.on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(format!("{title}\n{sub}"))
+}
+impl Molt {
+    pub(super) fn settings(&mut self, ui: &mut Ui, height: f32) {
+        let c = self.palette();
+        let size = vec2(ui.available_width(), height);
+        let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+        let mut rail = r;
+        rail.set_width((size.x * 0.222).max(170.));
+        ui.painter().rect_filled(
+            rail,
+            CornerRadius {
+                nw: 19,
+                sw: 19,
+                ..Default::default()
+            },
+            c.side,
+        );
+        ui.painter()
+            .vline(rail.right(), rail.y_range(), Stroke::new(1_f32, c.edge));
+        if glyph(
+            ui,
+            r.right_top() + vec2(-34., 34.),
+            "Close settings",
+            Icon::Close,
+            c,
+        ) {
+            ui.close();
+        }
+        let mut menu = space(ui, rail.shrink2(vec2(14., 20.)));
+        ScrollArea::vertical()
+            .id_salt("settings-rail")
+            .show(&mut menu, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                for (page, group, title, _) in PAGES {
+                    if !group.is_empty() {
+                        if page != General {
+                            ui.add_space(17.);
+                        }
+                        let (r, _) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::hover());
+                        text(
+                            ui.painter(),
+                            r.left_center() + vec2(11., 0.),
+                            group,
+                            12.,
+                            c.faint,
+                        );
+                    }
+                    let (r, hit) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 35.), Sense::click());
+                    if self.page == page || hit.hovered() {
+                        ui.painter().rect_filled(
+                            r,
+                            8.,
+                            if self.page == page {
+                                c.faint.gamma_multiply(0.33)
+                            } else {
+                                c.hover
+                            },
+                        );
+                    }
+                    text(
+                        ui.painter(),
+                        r.left_center() + vec2(12., 0.),
+                        title,
+                        14.,
+                        if self.page == page { c.ink } else { c.muted },
+                    );
+                    if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        self.page = page;
+                        self.picker = Default::default();
+                        self.overlay = Default::default();
+                    }
+                }
+            });
+        let inset = ((r.width() - rail.width() - 720.) * 0.5).max(30.);
+        let mut area = space(
+            ui,
+            Rect::from_min_max(rail.right_top() + vec2(inset, 6.), r.max - vec2(12., 6.)),
+        );
+        ScrollArea::vertical()
+            .id_salt(("preferences", self.page as u8))
+            .auto_shrink([false, false])
+            .show(&mut area, |ui| {
+                ui.set_width(ui.available_width() - inset.max(52.) + 12.);
+                ui.add_space(if height > 600. { 56. } else { 32. });
+                ui.spacing_mut().item_spacing.y = 6.;
+                let (_, _, title, note) = PAGES[self.page as usize];
+                ui.label(RichText::new(title).font(bold(26.)));
+                if !note.is_empty() {
+                    ui.add(Label::new(RichText::new(note).color(c.muted).size(13.)).wrap());
+                }
+                ui.add_space(8.);
+                self.settings_page(ui);
+                ui.add_space(52.);
+            });
+    }
+    fn settings_page(&mut self, ui: &mut Ui) {
+        match self.page {
+            General => {
+                section(ui, "Conversation");
+                group(ui, |ui| {
+                    setting(
+                        ui,
+                        "Start in Plan mode",
+                        "New conversations answer without running commands.",
+                        |ui| switch(ui, &mut self.prefs.plan),
+                    );
+                    preview_toggle(
+                        ui,
+                        "Progress updates",
+                        "Brief updates before tools, at key findings and when work goes quiet.",
+                    );
+                    preview(
+                        ui,
+                        "Apply progress updates to",
+                        "",
+                        "New conversations  ·  Preview",
+                    );
+                    preview_toggle(
+                        ui,
+                        "Next question",
+                        "A suggested next message after a reply. Nothing is sent automatically.",
+                    );
+                    preview(
+                        ui,
+                        "Apply next-question suggestions to",
+                        "",
+                        "New conversations  ·  Preview",
+                    );
+                    preview(
+                        ui,
+                        "Open files in",
+                        "The editor used by Open in editor.",
+                        "System  ·  Preview",
+                    );
+                });
+                section(ui, "Notifications");
+                group(ui, |ui| {
+                    preview_toggle(
+                        ui,
+                        "When a reply is ready",
+                        "Background conversations show an unread indicator.",
+                    )
+                });
+                section(ui, "Commands and network");
+                group(ui, |ui| {
+                    if item(
+                        ui,
+                        if self.overlay.network {
+                            "Hide details   ↑"
+                        } else {
+                            "Show limits and policies   ↓"
+                        },
+                        "",
+                        false,
+                    )
+                    .clicked()
+                    {
+                        self.overlay.network = !self.overlay.network;
+                    }
+                    if self.overlay.network {
+                        for (title, desc, value) in [
+                            (
+                                "Command timeout",
+                                "Chosen per proposal, shown before you approve.",
+                                "1–600 s",
+                            ),
+                            ("Model timeout", "Per inference.", "300 s"),
+                            ("Request retries", "No automatic retries or fallback.", "0"),
+                            (
+                                "Shell environment",
+                                "Commands inherit the local environment.",
+                                "System",
+                            ),
+                        ] {
+                            setting(ui, title, desc, |ui| {
+                                ui.weak(value);
+                            });
+                        }
+                    }
+                });
+                ui.weak("Every shell script requires a new decision. Auto inspect is opt-in for one conversation and resets on restart.");
+            }
+            Appearance => {
+                section(ui, "Appearance");
+                group(ui, |ui| {
+                    setting(ui, "Theme", "Choose the window colors.", |ui| {
+                        if let Some(i) =
+                            segments(ui, &["Dark", "Light"], usize::from(self.prefs.light))
+                        {
+                            self.prefs.light = i == 1;
+                        }
+                    });
+                    setting(ui, "Density", "Room between messages.", |ui| {
+                        if let Some(i) = segments(
+                            ui,
+                            &["Comfortable", "Compact"],
+                            usize::from(self.prefs.compact),
+                        ) {
+                            self.prefs.compact = i == 1;
+                        }
+                    });
+                });
+                section(ui, "Text");
+                group(ui, |ui| {
+                    setting(ui, "Font", "Conversations and the message box.", |ui| {
+                        ui.weak("DM Sans");
+                    });
+                    setting(ui, "Font size", "", |ui| {
+                        ui.add(
+                            DragValue::new(&mut self.prefs.font)
+                                .range(12..=18)
+                                .suffix(" px"),
+                        );
+                    });
+                });
+                section(ui, "Language");
+                group(ui, |ui| {
+                    setting(ui, "Language", "Molt’s interface language.", |ui| {
+                        ui.weak("English");
+                    })
+                });
+                section(ui, "Pip");
+                group(ui, |ui| {
+                    setting(ui, "Reduce motion", "Skip the welcome animation.", |ui| {
+                        switch(ui, &mut self.prefs.reduced)
+                    });
+                    setting(ui, "Opening animation", "", |ui| {
+                        if ui
+                            .add_enabled(
+                                !self.reduced() && self.workers.is_empty(),
+                                Button::new("Replay intro"),
+                            )
+                            .clicked()
+                        {
+                            self.splash = Some(Instant::now());
+                            self.dialog = None;
+                            self.sidebar = true;
+                            ui.ctx().request_repaint();
+                        }
+                    });
+                });
+            }
+            Shortcuts => {
+                let modifier = if cfg!(target_os = "macos") {
+                    "⌘"
+                } else {
+                    "Ctrl + "
+                };
+                group(ui, |ui| {
+                    for (label, key) in [
+                        ("New conversation", "N"),
+                        ("Go anywhere", "K"),
+                        ("Settings", ","),
+                        ("Show or hide the sidebar", "B"),
+                        ("Files", "1"),
+                        ("Git", "2"),
+                        ("Terminal preview", "3"),
+                        ("Activity", "4"),
+                        ("Send", "Enter"),
+                        ("New line", "Shift + Enter"),
+                        ("Close, stop or deny", "Esc"),
+                    ] {
+                        let k = if key.len() == 1 {
+                            format!("{modifier}{key}")
+                        } else {
+                            key.to_owned()
+                        };
+                        setting(ui, label, "", |ui| {
+                            ui.add(
+                                Button::new(k)
+                                    .corner_radius(14.)
+                                    .min_size(vec2(76., 29.))
+                                    .sense(Sense::hover()),
+                            );
+                        });
+                    }
+                });
+            }
+            Models => self.models(ui),
+            Context => {
+                section(ui, "Context management");
+                group(ui, |ui| {
+                    preview(
+                        ui,
+                        "Summarize automatically",
+                        "Off. The model manages its own context. Original history stays visible.",
+                        "Off · Preview",
+                    );
+                    preview(ui, "Apply to", "", "New conversations");
+                    setting(
+                        ui,
+                        "Last model input",
+                        "Reported for this conversation.",
+                        |ui| {
+                            ui.label(format!("{} tokens", self.session().meter.context));
+                        },
+                    );
+                });
+                ui.weak(
+                    "A summary loses detail and costs tokens. Automatic compaction is not enabled.",
+                );
+            }
+            Mcp => {
+                section(ui, "Servers");
+                empty(ui, "No MCP servers yet.");
+                section(ui, "Add a server");
+                group(ui, |ui| {
+                    preview(ui, "Name", "How the model refers to it.", "Server name");
+                    preview(
+                        ui,
+                        "Command or address",
+                        "What starts it, or its HTTPS address.",
+                        "Not available",
+                    );
+                    preview(
+                        ui,
+                        "Environment",
+                        "No credentials are collected.",
+                        "Not available",
+                    );
+                });
+                ui.add_enabled(false, Button::new("Add server"));
+            }
+            Skills => {
+                section(ui, "Your skills");
+                ui.horizontal(|ui| {
+                    ui.add_enabled(false, Button::new("Import…"));
+                    ui.add_enabled(false, Button::new("New skill"));
+                });
+                empty(ui, "No skills yet. Importing SKILL.md is not available.");
+                section(ui, "Instructions for every conversation");
+                group(ui, |ui| {
+                    preview(
+                        ui,
+                        "AGENTS.md",
+                        "Project instructions are not automatically loaded.",
+                        "Preview",
+                    )
+                });
+            }
+            Usage => self.usage(ui),
+            Workspaces => {
+                section(ui, "Folders");
+                group(ui, |ui| {
+                    for path in self.projects() {
+                        let count = self
+                            .chats
+                            .iter()
+                            .filter(|c| c.session.cwd() == path && !c.archived)
+                            .count();
+                        if item(
+                            ui,
+                            &format!("{}  ·  {count} sessions", folder(&path)),
+                            &path.display().to_string(),
+                            false,
+                        )
+                        .clicked()
+                        {
+                            self.new_chat(path);
+                        }
+                    }
+                    if item(ui, "+    Add a project…", "", false).clicked() {
+                        self.pick_folder();
+                    }
+                });
+                ui.weak("A project is a folder you choose. Molt does not create a separate worktree or delete your project files.");
+            }
+            Trash => {
+                let mut any = false;
+                for i in 0..self.chats.len() {
+                    let chat = &self.chats[i];
+                    if chat.trashed {
+                        any = true;
+                        if item(ui, &shorten(chat.title(), 60), "Open to restore", false).clicked()
+                        {
+                            self.select(i);
+                        }
+                    }
+                }
+                if !any {
+                    empty(ui, "Trash is empty.");
+                }
+                ui.weak("Archived conversations are separate. Find them in Go anywhere.");
+            }
+            About => self.about(ui),
+        }
+    }
+    fn models(&mut self, ui: &mut Ui) {
+        let provider = self.prefs.model.provider;
+        let index = CONNECTIONS
+            .iter()
+            .position(|(_, _, p)| *p == Some(provider));
+        ui.add_space(18.);
+        if let Some(index) = index {
+            if card(
+                ui,
+                index,
+                self.prefs.model.label(),
+                &format!("{}  ·  New conversations", provider.name()),
+                false,
+            )
+            .clicked()
+            {
+                self.overlay.connection = Some(index);
+                self.overlay.connections = true;
+                self.picker = Default::default();
+            }
+        } else {
+            ui.weak("Legacy default unavailable. Choose a supported default before sending.");
+        }
+        ui.add_space(24.);
+        ui.horizontal(|ui| {
+            let adding = self.overlay.connections;
+            ui.label(
+                RichText::new(if adding {
+                    "Add a connection"
+                } else {
+                    "Your connections"
+                })
+                .font(bold(14.)),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(
+                        Button::new(if adding { "Back" } else { "+   Add connection" })
+                            .frame(false),
+                    )
+                    .clicked()
+                {
+                    self.overlay.connections = !adding;
+                    self.overlay.connection = None;
+                    self.picker = Default::default();
+                }
+            });
+        });
+        if !self.overlay.connections {
+            for (i, (name, _, route)) in CONNECTIONS.iter().enumerate() {
+                let Some(p) = route else {
+                    continue;
+                };
+                let source = if *p != Provider::Ollama {
+                    "Official CLI"
+                } else {
+                    "127.0.0.1:11434"
+                };
+                let status = if provider == *p {
+                    "Default"
+                } else {
+                    "Choose model"
+                };
+                if card(ui, i, name, &format!("{source}  ·  {status}"), false).clicked() {
+                    self.overlay.connections = true;
+                    self.overlay.connection = Some(i);
+                }
+            }
+            ui.weak("Availability is checked only when you use a connection.");
+            return;
+        }
+        ui.weak("Choose a service. Preview routes cannot sign in or send requests.");
+        for pair in [0, 2] {
+            ui.columns(2, |cols| {
+                for (offset, col) in cols.iter_mut().enumerate() {
+                    let i = pair + offset;
+                    let (name, _, route) = CONNECTIONS[i];
+                    let desc = match route {
+                        Some(Provider::Ollama) => "Local server",
+                        Some(_) => "CLI  ·  API preview",
+                        None => "Subscription + API preview",
+                    };
+                    if card(col, i, name, desc, self.overlay.connection == Some(i)).clicked() {
+                        self.overlay.connection = Some(i);
+                        self.picker = Default::default();
+                    }
+                }
+            });
+        }
+        if let Some(i) = self.overlay.connection {
+            let (name, api, route) = CONNECTIONS[i];
+            section(ui, name);
+            if route != Some(Provider::Ollama) {
+                group(ui, |ui| {
+                    if let Some(provider) = route {
+                        setting(
+                            ui,
+                            if provider == Provider::OpenAI {
+                                "Subscription via Codex"
+                            } else {
+                                "Subscription via Claude Code"
+                            },
+                            if provider == Provider::OpenAI {
+                                "Requires ChatGPT sign-in in the Codex CLI."
+                            } else {
+                                "Fable: Max subscription or Pro usage credits. Checked before sending."
+                            },
+                            |ui| {
+                                ui.label("Official CLI");
+                            },
+                        );
+                    } else {
+                        preview(
+                            ui,
+                            "Subscription",
+                            "Provider sign-in is not implemented.",
+                            "Preview",
+                        );
+                    }
+                    preview(
+                        ui,
+                        &format!("{api} API"),
+                        "Separate billing. Credits depend on your account.",
+                        "Preview",
+                    );
+                });
+            }
+            if let Some(provider) = route {
+                ui.add_space(10.);
+                ui.weak(provider.instructions());
+                let model = self.picker.default_choice.clone().unwrap_or_else(|| {
+                    if self.prefs.model.provider == provider {
+                        self.prefs.model.clone()
+                    } else {
+                        Model::new(provider)
+                    }
+                });
+                let reduced = self.reduced();
+                let choice = ui
+                    .scope(|ui| {
+                        self.picker
+                            .controls(ui, &model, true, &mut self.prefs, 320., reduced)
+                    })
+                    .inner;
+                let model = choice.unwrap_or(model);
+                self.picker.default_choice = Some(model.clone());
+                if ui.button("Use for new conversations").clicked() {
+                    self.prefs.remember(&model);
+                    self.prefs.model = model;
+                    self.overlay = Default::default();
+                    self.picker = Default::default();
+                }
+            }
+        }
+    }
+    fn usage(&mut self, ui: &mut Ui) {
+        let mut totals: BTreeMap<&str, (u64, usize, Option<f64>)> = BTreeMap::new();
+        let mut tokens = 0_u64;
+        let mut calls = 0_usize;
+        let mut cost = None;
+        let mut conversations = 0;
+        for chat in &self.chats {
+            if !chat.session.usage.is_empty() {
+                conversations += 1;
+            }
+            for (key, m) in &chat.session.usage {
+                let row = totals.entry(key).or_default();
+                row.0 = row.0.saturating_add(m.tokens);
+                row.1 = row.1.saturating_add(m.calls);
+                if let Some(price) = m.list_usd {
+                    *row.2.get_or_insert(0.) += price;
+                    *cost.get_or_insert(0.) += price;
+                }
+                tokens = tokens.saturating_add(m.tokens);
+                calls = calls.saturating_add(m.calls);
+            }
+        }
+        section(ui, "Plan limits");
+        group(ui, |ui| {
+            ui.add_space(13.);
+            self.plan_limits(ui);
+            ui.add_space(13.);
+        });
+        section(ui, "All saved conversations");
+        group(ui, |ui| {
+            ui.add_space(14.);
+            ui.weak("Reported list prices  ·  all time");
+            ui.label(
+                RichText::new(
+                    cost.map_or_else(|| "Not reported".into(), |price| format!("${price:.4}")),
+                )
+                .font(bold(28.)),
+            );
+            ui.add_space(16.);
+            ui.columns(3, |columns| {
+                for (col, (title, value)) in columns.iter_mut().zip([
+                    ("Conversations", conversations.to_string()),
+                    ("Model calls", calls.to_string()),
+                    ("Tokens", tokens.to_string()),
+                ]) {
+                    col.weak(title);
+                    col.label(RichText::new(value).font(bold(17.)));
+                }
+            });
+            ui.add_space(12.);
+            ui.separator();
+            setting(
+                ui,
+                "Local token goal",
+                "For tracking only. Not a billing limit.",
+                |ui| {
+                    ui.add(
+                        DragValue::new(&mut self.prefs.budget)
+                            .range(0..=1_000_000_000)
+                            .speed(1000),
+                    );
+                },
+            );
+            if self.prefs.budget > 0 {
+                ui.add(
+                    ProgressBar::new(tokens as f32 / self.prefs.budget as f32).show_percentage(),
+                );
+            }
+        });
+        section(ui, "By model");
+        if totals.is_empty() {
+            empty(ui, "No usage reported yet.");
+        } else {
+            group(ui, |ui| {
+                let c = palette(ui);
+                let colors = [
+                    CORAL,
+                    Color32::from_rgb(104, 151, 255),
+                    Color32::from_rgb(59, 184, 144),
+                    Color32::from_rgb(170, 121, 226),
+                ];
+                ui.horizontal_top(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(168., 180.), Sense::hover());
+                    let p = ui.painter();
+                    let at = r.center();
+                    p.circle_stroke(at, 67., Stroke::new(17_f32, c.hover));
+                    let mut angle = -std::f32::consts::FRAC_PI_2;
+                    for (idx, (count, _, _)) in totals.values().enumerate() {
+                        let arc = std::f32::consts::TAU * (*count as f32 / tokens.max(1) as f32);
+                        if arc > 0. {
+                            let steps = (arc * 23.).ceil() as usize;
+                            p.add(Shape::line(
+                                (0..=steps)
+                                    .map(|n| {
+                                        at + Vec2::angled(angle + arc * n as f32 / steps as f32)
+                                            * 67.
+                                    })
+                                    .collect(),
+                                Stroke::new(17_f32, colors[idx % colors.len()]),
+                            ));
+                        }
+                        angle += arc;
+                    }
+                    p.text(
+                        at - vec2(0., 8.),
+                        Align2::CENTER_CENTER,
+                        format!("{}", totals.len()),
+                        bold(22.),
+                        c.ink,
+                    );
+                    p.text(
+                        at + vec2(0., 13.),
+                        Align2::CENTER_CENTER,
+                        "Models",
+                        FontId::proportional(12.),
+                        c.muted,
+                    );
+                    ui.vertical(|ui| {
+                        ui.add_space(if totals.len() == 1 { 52. } else { 10. });
+                        for (idx, (label, (count, calls, price))) in totals.into_iter().enumerate()
+                        {
+                            let cost =
+                                price.map_or_else(|| "No price".into(), |v| format!("${v:.4}"));
+                            let pos = ui.cursor().min;
+                            ui.painter().circle_filled(
+                                pos + vec2(5., 35.),
+                                4.,
+                                if tokens == 0 {
+                                    c.faint
+                                } else {
+                                    colors[idx % colors.len()]
+                                },
+                            );
+                            ui.indent(idx, |ui| {
+                                setting(
+                                    ui,
+                                    label,
+                                    &format!(
+                                        "{calls} call{}  ·  {count} tokens",
+                                        if calls == 1 { "" } else { "s" }
+                                    ),
+                                    |ui| {
+                                        ui.label(cost);
+                                    },
+                                )
+                            });
+                        }
+                    });
+                });
+            });
+        }
+        ui.weak("Estimates exclude unpriced calls. Tokens include reported cache usage. Plan credits and actual charges may differ.");
+    }
+    pub(super) fn plan_limits(&self, ui: &mut Ui) {
+        ui.strong("Claude plan · last reported");
+        let mut limits = BTreeMap::new();
+        for chat in &self.chats {
+            for info in &chat.session.limits {
+                let key = info.rate_limit_type.as_deref().unwrap_or("Plan");
+                if limits
+                    .get(key)
+                    .is_none_or(|(at, _)| *at <= info.observed_at)
+                {
+                    limits.insert(key, (info.observed_at, info));
+                }
+            }
+        }
+        if limits.is_empty() {
+            ui.label("No plan data reported. Check /usage in Claude Code for current limits.");
+        }
+        for (name, (at, info)) in limits {
+            let age = if at == 0 {
+                "time unknown".to_owned()
+            } else {
+                format!("{}m ago", now().saturating_sub(at) / 60)
+            };
+            ui.label(format!(
+                "{} · {} · {age}",
+                name.replace('_', " "),
+                info.status
+            ));
+            if let Some(ratio) = info.utilization {
+                ui.add(ProgressBar::new(ratio as f32).show_percentage());
+            }
+            if let Some(reset) = info.resets_at {
+                let left = reset.saturating_sub(now());
+                ui.small(if left == 0 {
+                    "Reset window elapsed".into()
+                } else {
+                    format!("Resets in {}h {}m", left / 3600, left / 60 % 60)
+                });
+            }
+        }
+        ui.small("Provider events are snapshots, not a live account balance.");
+    }
+    fn about(&self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(64., 60.), Sense::hover());
+            pip(ui.painter(), r.center(), 0.64, 0.3, 0., Vec2::ZERO);
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(format!("Molt {}", env!("CARGO_PKG_VERSION"))).font(bold(15.)),
+                );
+                ui.weak("One loop, one shell. Inspired by Microsoft Freehand.");
+            });
+        });
+        section(ui, "Where things are");
+        group(ui, |ui| {
+            setting(
+                ui,
+                "Settings and conversations",
+                "~/.molt/sessions.json  ·  local plaintext",
+                |ui| {
+                    if ui.button("Copy path").clicked()
+                        && let Some(home) = std::env::home_dir()
+                    {
+                        ui.ctx()
+                            .copy_text(home.join(".molt/sessions.json").display().to_string());
+                    }
+                },
+            );
+            setting(
+                ui,
+                "Project",
+                &self.session().cwd().display().to_string(),
+                |ui| {
+                    if ui.button("Copy path").clicked() {
+                        ui.ctx()
+                            .copy_text(self.session().cwd().display().to_string());
+                    }
+                },
+            );
+        });
+        section(ui, "Local process");
+        group(ui, |ui| {
+            for (title, value) in [
+                ("Status", format!("{} workers", self.workers.len())),
+                ("Process", format!("PID {}", std::process::id())),
+                (
+                    "Platform",
+                    format!("{} · {}", std::env::consts::OS, std::env::consts::ARCH),
+                ),
+                (
+                    "Persistence",
+                    if self.store.is_some() {
+                        "Local"
+                    } else {
+                        "Temporary"
+                    }
+                    .into(),
+                ),
+            ] {
+                setting(ui, title, "", |ui| {
+                    ui.weak(value);
+                });
+            }
+        });
+        section(ui, "Help");
+        group(ui, |ui| {
+            setting(
+                ui,
+                "Diagnostics",
+                "Version, platform and worker count only.",
+                |ui| {
+                    if ui.button("Copy diagnostics").clicked() {
+                        ui.ctx().copy_text(format!(
+                            "Molt {} / {} {} / {} workers",
+                            env!("CARGO_PKG_VERSION"),
+                            std::env::consts::OS,
+                            std::env::consts::ARCH,
+                            self.workers.len()
+                        ));
+                    }
+                },
+            );
+            setting(
+                ui,
+                "Message box",
+                "Copy this draft to the clipboard.",
+                |ui| {
+                    if ui.button("Copy draft").clicked() {
+                        ui.ctx().copy_text(self.chats[self.active].draft.clone());
+                    }
+                },
+            );
+        });
+        ui.hyperlink_to(
+            "Project, licenses and documentation",
+            "https://github.com/bluepe4u/Molt",
+        );
+    }
+}

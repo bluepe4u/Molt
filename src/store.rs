@@ -107,7 +107,7 @@ mod tests {
         chat.pinned = true;
         chat.session.policy = Policy::Inspect;
         chat.session.model.provider = Provider::Studio;
-        chat.session.submit("task".into());
+        chat.session.submit("task".into(), None);
         let cmd = serde_json::json!({"molt":"shell","command":"echo test","timeout_s":10});
         let c = serde_json::json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":cmd.to_string()});
         chat.session

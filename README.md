@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-ff917a)](LICENSE)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024-282930?logo=rust)](Cargo.toml)
 
-**A native Rust desktop for coding with Claude Code, Ollama and LM Studio.** Run conversations in parallel, inspect Git changes beside the chat and decide exactly which scripts can run.
+**A native Rust desktop for coding with Claude Code, Codex and Ollama.** Run conversations in parallel, inspect Git changes beside the chat and decide exactly which scripts can run.
 
 [Quick start](#quick-start) · [Providers](#connect-a-model) · [Command approvals](#command-approvals) · [Privacy](#what-leaves-your-machine) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
 
@@ -58,18 +58,58 @@ Prefer to start without commands? Choose **Plan**, attach a short text file with
 
 Choose the provider **before the first message**. Each chat stays with that provider, so changing models doesn't silently forward the conversation to another service. Start a second chat to run a different provider at the same time. Set new-chat defaults under **Settings → Models**.
 
+Click the model name in the composer to search by name, version or provider. Click a result or use **↑ / ↓** and **Enter** to apply it immediately. Pick a reasoning effort the same way by clicking the bar at the bottom. **Esc** closes the list without selecting anything. None of these actions sends the draft.
+
+Hover over a row to star it, or use **⌘D / Ctrl+D** on the highlighted result. The active provider comes first. Each group shows current models, with favorites and recent choices first within each generation. **More models** reveals older versions for that provider alone. Search includes older models even when collapsed; try `Opus 4.6`, `Codex` or `Ollama`.
+
 | Provider | What to run | What to select in Molt |
 | --- | --- | --- |
-| [Claude Code](https://code.claude.com/docs/en/setup) | Install the current native CLI. Run `claude auth login`, then `claude auth status`. For a subscription, select an eligible Claude account rather than API billing. | Sonnet, Opus, Haiku or a model ID. Choose a supported reasoning effort or leave it on **auto**. |
-| [Ollama](https://ollama.com/) | Start the local server at `127.0.0.1:11434` with an installed chat model. | **List models**, or enter a tag from `ollama list`. |
-| [LM Studio](https://lmstudio.ai/) | Start its OpenAI-compatible local server at `127.0.0.1:1234` and load a chat model. | **List models**, or enter the loaded model ID. |
+| [Claude Code](https://code.claude.com/docs/en/setup) | Install the current native CLI. Run `claude auth login`, then `claude auth status`. For a subscription, select an eligible Claude account rather than API billing. | Versioned Sonnet, Opus, Haiku and Fable choices, including older releases. Available effort levels vary by model. |
+| [OpenAI / Codex](https://developers.openai.com/codex/cli/) | Install the native Codex CLI. Run `codex login` with ChatGPT and check `codex login status`. | Select GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.1 Terra or GPT-6 Luna. Availability [depends on your plan and client](https://developers.openai.com/codex/models). |
+| [Ollama](https://ollama.com/) | Start the local server at `127.0.0.1:11434` with an installed chat model. | Use **List models** to replace the example tags with your installed models. |
 
-Local servers need `curl` 7.76+ and unauthenticated loopback access. Molt doesn't download models, collect provider API keys or fall back to another service. Model listing is on demand and sends no transcript.
+
+The model lists are offline catalogs, not proof of access. A fresh install starts with Sonnet 5.5 at High. Older chats keep their saved aliases or exact model IDs. If the CLI rejects a version, choose one your account supports; Molt won’t retry with another model.
+
+**Fable billing.** [Claude Code print mode can spend usage credits without prompting](https://code.claude.com/docs/en/model-config#fable-and-usage-credits). Molt checks `claude auth status --json` before sending. **Max** users review their subscription route. **Pro** users must explicitly choose **Use credits for this turn**. Consent covers that message and its follow-ups (up to 32 model calls), not the next message or any shell command. Cancel keeps the draft. Molt rechecks the tier before each call and blocks unverified plans, changed tiers and ambiguous API overrides. Claude controls actual limits, extra usage and charges; Molt cannot check a credit balance.
+
+<details>
+<summary>See the Pro confirmation with a simulated account</summary>
+
+![Pro usage-credit confirmation for a single Fable turn](docs/fable-review.png)
+
+</details>
+
+**Ultracode.** For Claude models that support Extra high, the effort footer offers [Ultracode](https://code.claude.com/docs/en/model-config#adjust-effort-level). This requests `--effort ultracode` (Extra high plus workflow orchestration), which can increase token usage. Choosing another effort disables the preset. **Native tools stay disabled**: Claude may run at Extra high without dynamic workflows. Molt does not authorize unattended workflow scripts.
+
+**Codex.** Molt requires a ChatGPT login in the CLI’s standard file-backed store. It checks the sign-in type, not your plan balance, and does not read the credential file itself. Codex runs ephemeral, read-only requests in a temporary directory with user config, rules, native shell, code host, hooks and plugins disabled. Only a successful, complete text answer can propose a Molt command. Older CLIs that reject these flags must be updated. The CLI protocol was checked with Codex 0.178.0 and a local mock server, not a paid account.
+
+Ollama needs `curl` 7.76+ and unauthenticated loopback access. Molt doesn't download models, collect provider API keys or fall back to another service. Model listing is on demand and sends no transcript.
 
 <details>
 <summary>See the model and effort picker</summary>
 
-![Claude Code, Ollama and LM Studio selection with model ID and reasoning effort controls](docs/model-picker.png)
+![Search grouped Anthropic and OpenAI models, reveal older releases and select reasoning effort](docs/model-picker.png)
+
+</details>
+
+### Connections through 1.0
+
+**Settings → Models → Add connection** shows four families. Only working routes appear in the composer. A preview card cannot sign in, take a key, send a prompt or change your default.
+
+| Family | Subscription | API or local route |
+| --- | --- | --- |
+| Claude Code | Official CLI, using its configured account | Dedicated Anthropic API route planned |
+| Codex / ChatGPT | Official Codex CLI with ChatGPT login | OpenAI API planned |
+| Gemini / Antigravity | Planned, subject to supported access | Google API planned |
+| Ollama | Not required | Local Ollama server available |
+
+Subscription access and API billing are separate. Eligibility and promotional credits depend on the provider and account. Old LM Studio history and drafts remain on disk, but that transport is retired. Start a new conversation and explicitly choose a supported provider; Molt does not forward old history.
+
+<details>
+<summary>See the connections catalog</summary>
+
+![Four provider cards with the Codex subscription route and OpenAI API preview](docs/connections.png)
 
 </details>
 
@@ -98,7 +138,7 @@ A completed script's status and output go back to the selected provider. Output 
 
 - **Model requests:** the chosen provider receives the task, working directory, shell type, relevant conversation context, usage meter and any text you attach. Approved command results and Auto inspect reads can include secrets. Check local servers’ upstream routing and retention settings, too.
 - **Workbench:** previewing a file or browsing a Git diff doesn't add it to the conversation. Choose **Add text to draft** to include a UTF-8 file up to 64 KiB. Review the draft before sending.
-- **Local history:** Molt stores drafts, settings, conversations and command output as **plaintext** in `~/.molt/sessions.json`. Archiving is not deletion. Only one window writes at a time. Neither running tasks nor approvals resume after restart.
+- **Local history:** Molt stores drafts, settings, conversations and command output as **plaintext** in `~/.molt/sessions.json`. Neither archiving nor moving to Trash deletes the underlying data. Only one window writes at a time. Neither running tasks nor approvals resume after restart.
 
 ## Around the desktop
 
@@ -106,15 +146,18 @@ A completed script's status and output go back to the selected provider. Output 
 
 Molt is named for the way a crab sheds its old shell. **Pip** splits the shell and carries the wordmark into the sidebar. Click Pip to wave. Skip the intro with a click or key, or use **Settings → Appearance** for dark/light themes, message size, replay and reduced motion. `MOLT_REDUCED_MOTION=1` skips the intro too.
 
-- **Projects and sessions:** use the sidebar **+** to open a folder. Click the conversation title to rename, pin, copy or archive it. Search includes archives; open one to restore it. **Activity** shows running tasks and pending approvals across chats. Use separate folders or worktrees to avoid conflicting edits.
-- **Git:** compare working and staged diffs, inspect history, stage or unstage files, commit the index and create or switch branches. Check the folder and arguments before **Apply once**. Git may use local configuration and hooks.
-- **Usage:** click the meter under the composer to review totals across saved chats, including archives, grouped by provider and model.
+- **Projects and sessions:** use the sidebar **+** to open a folder. Click the conversation title to rename, pin, copy or archive it. Right-click a sidebar conversation to manage it without switching chats. Go anywhere searches sessions, projects and actions, including archived chats. Open an archive to restore it. Use **Settings → Trash** to restore a trashed chat. **Activity** shows running tasks and pending approvals across chats. Use separate folders or worktrees to avoid conflicting edits.
+- **Conversation:** use the dots along the left edge to jump between turns. Assistant replies support headings, lists, inline emphasis, simple tables and copyable code fences. Proposals and shell output stay literal.
+- **Workbench:** open project actions in the upper right. Filter the current folder in Files. Terminal and web preview show the intended layout but do not launch anything. MCP servers, Skills and controls marked **Preview** are also inactive.
+- **Git:** compare working and staged diffs, inspect history, stage or unstage files, commit the index and create or switch branches. Check the folder and arguments before **Apply once**. **Esc** cancels a pending Git confirmation first. Git may use local configuration and hooks.
+- **Usage:** click **Claude plan** in the sidebar or the meter under the composer to review totals across saved chats, including archives, grouped by provider and model.
 
 | Action | macOS | Windows / Linux |
 | --- | --- | --- |
 | New conversation | `⌘ N` | `Ctrl N` |
-| Search sessions | `⌘ K` | `Ctrl K` |
+| Go anywhere | `⌘ K` | `Ctrl K` |
 | Toggle sidebar | `⌘ B` | `Ctrl B` |
+| Files / Git / Terminal preview / Activity | `⌘ 1` … `⌘ 4` | `Ctrl 1` … `Ctrl 4` |
 | Settings | `⌘ ,` | `Ctrl ,` |
 | Send / insert a line | `Enter` / `Shift Enter` | `Enter` / `Shift Enter` |
 | Close dialog, stop or deny | `Esc` | `Esc` |
@@ -125,13 +168,14 @@ Molt is named for the way a crab sheds its old shell. **Pip** splits the shell a
 | --- | --- |
 | Executable not found | Molt searches absolute directories on `PATH` and `~/.local/bin`. Restart Molt after installing `claude`, `git` or `curl`. |
 | Claude Code rejects a flag or sign-in | Update the native CLI and check `claude auth status` in a terminal. Molt won't retry with weaker restrictions. |
-| Local model list is empty | Check the server port, loaded model and `curl --version`. Try the exact model ID. |
+| Codex rejects the request | Update the native CLI. Confirm `codex login status` reports ChatGPT, not an API key. Verify that the selected model is available in Codex. |
+| Local model list is empty | Check the server port, loaded model and `curl --version`. Check `ollama list` and select **List models** again. |
 | Git panel asks for the repository root | Open the directory reported by `git rev-parse --show-toplevel`, not a subfolder. |
 | A window says it isn't saving | Check for another Molt window, folder permissions and available space. Preserve a copy of the history file before troubleshooting. |
 
 ## Development and performance
 
-The stripped macOS arm64 **0.2.0 client measured 5.14 MiB**, including the UI, fonts and harness. This excludes Claude Code, local model servers and weights. See [measurements and methodology](docs/performance.md) for the comparison with Freehand and the open CPU/RAM checks.
+The stripped macOS arm64 **0.2.0 client measured 5.39 MiB**, including the UI, fonts and harness. This excludes Claude Code, Codex, local model servers and weights. See [measurements and methodology](docs/performance.md) for the comparison with Freehand and the open CPU/RAM checks.
 
 The [roadmap](ROADMAP.md) targets streaming and rich replies next. This build does not include an embedded terminal, checkpoints, remote Git operations or installers. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
 
@@ -149,3 +193,5 @@ Tests use offline replies and temporary projects. No paid model calls are needed
 Based on [Microsoft Freehand](https://github.com/microsoft/FreeHand), especially its one-shell harness, model-managed context and desktop interaction design. Thank you to Microsoft and the Freehand contributors. Molt is an independent Rust implementation, not a Microsoft or Anthropic product.
 
 [MIT License](LICENSE) · Copyright (c) Microsoft Corporation. Keep this notice when redistributing. [DM Sans](https://github.com/googlefonts/dm-fonts) is distributed under the [SIL Open Font License 1.1](assets/OFL.txt).
+
+The Molt wordmark and tagline use subsets of [EB Garamond](assets/ebgaramond-OFL.txt) and [Playball](assets/playball-OFL.txt), respectively, under the SIL Open Font License 1.1.

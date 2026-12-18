@@ -1,162 +1,53 @@
+use super::panels::item;
 use super::*;
 use crate::{
-    Policy, now,
-    provider::{Model, Provider},
+    Policy,
+    provider::{self, Model, Tier},
 };
-use std::collections::BTreeMap;
-const PAGES: [&str; 7] = [
-    "General",
-    "Appearance",
-    "Models",
-    "Usage",
-    "Workspaces",
-    "Shortcuts",
-    "About",
-];
-fn heading(ui: &mut Ui, title: &str) {
-    ui.label(RichText::new(title).font(bold(17.)));
+use std::sync::mpsc;
+
+struct FableCheck {
+    chat: usize,
+    model: Model,
+    reply: mpsc::Receiver<Result<Tier, String>>,
+    result: Option<Result<Tier, String>>,
 }
-fn entry(ui: &mut Ui, title: &str, note: &str, active: bool) -> bool {
-    let w = ui.available_width();
-    let response = ui.add_sized([w, 30.], Button::selectable(active, title).truncate());
-    if !note.is_empty() {
-        ui.add(Label::new(RichText::new(note).weak().size(12.)).wrap());
-    }
-    ui.add_space(4.);
-    response.clicked()
-}
-type ModelList = Result<Vec<String>, String>;
 #[derive(Default)]
-pub(crate) struct ModelPicker {
-    draft: Option<Model>,
-    loading: Option<std::sync::mpsc::Receiver<ModelList>>,
-    found: Option<ModelList>,
+pub(crate) struct Overlay {
+    pub(crate) anchor: Option<Rect>,
+    pub(crate) session: Option<usize>,
+    viewport: Option<Rect>,
+    fable: Option<FableCheck>,
+    pub(crate) cursor: usize,
+    pub(crate) connections: bool,
+    pub(crate) connection: Option<usize>,
+    pub(crate) network: bool,
 }
-impl ModelPicker {
-    fn controls(&mut self, ui: &mut Ui, selected: &mut Model, locked: bool) -> bool {
-        // Never save a temporarily empty or invalid ID while the user edits it.
-        let model = self.draft.get_or_insert_with(|| selected.clone());
-        ui.horizontal_wrapped(|ui| {
-            for provider in Provider::ALL {
-                if ui
-                    .add_enabled(
-                        !locked,
-                        Button::selectable(model.provider == provider, provider.name()),
-                    )
-                    .clicked()
-                    && model.provider != provider
-                {
-                    *model = Model::new(provider);
-                    self.loading = None;
-                    self.found = None;
-                }
-            }
-        });
-        if locked {
-            ui.small("Start a new conversation to change providers. History stays with its original provider.");
-        }
-        ui.add_space(6.);
-        ui.label(model.provider.instructions());
-        ui.add_space(8.);
-        ui.label(RichText::new("Model ID").strong());
-        ui.add(
-            TextEdit::singleline(&mut model.id)
-                .char_limit(150)
-                .desired_width(f32::INFINITY),
-        );
-        ui.horizontal_wrapped(|ui| {
-            if model.provider != Provider::Claude {
-                if let Some(rx) = &self.loading {
-                    match rx.try_recv() {
-                        Ok(result) => {
-                            self.found = Some(result);
-                            self.loading = None;
-                        }
-                        Err(std::sync::mpsc::TryRecvError::Empty) => (),
-                        Err(_) => {
-                            self.found = Some(Err("Listing interrupted".into()));
-                            self.loading = None;
-                        }
-                    }
-                }
-                if ui
-                    .add_enabled(
-                        self.loading.is_none(),
-                        Button::new(if self.loading.is_some() {
-                            "Loading…"
-                        } else {
-                            "List models"
-                        }),
-                    )
-                    .clicked()
-                {
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    self.loading = Some(rx);
-                    let provider = model.provider;
-                    let ctx = ui.ctx().clone();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(crate::provider::discover(provider));
-                        ctx.request_repaint();
-                    });
-                }
-                if let Some(result) = &self.found {
-                    match result {
-                        Ok(ids) => {
-                            ComboBox::from_id_salt("local models")
-                                .selected_text(format!("{} available", ids.len()))
-                                .show_ui(ui, |ui| {
-                                    for id in ids {
-                                        if ui
-                                            .add(
-                                                Button::selectable(
-                                                    model.id == *id,
-                                                    shorten(id, 45),
-                                                )
-                                                .truncate(),
-                                            )
-                                            .on_hover_text(id)
-                                            .clicked()
-                                        {
-                                            model.id.clone_from(id);
-                                        }
-                                    }
-                                });
-                        }
-                        Err(e) => {
-                            ui.colored_label(CORAL, e);
-                        }
-                    }
-                    return;
-                }
-            }
-            for &id in model.provider.models() {
-                if ui.selectable_label(model.id == id, id).clicked() {
-                    model.id = id.into();
-                }
-            }
-        });
-        if model.provider == Provider::Claude {
-            ui.add_space(6.);
-            ui.strong("Reasoning effort");
-            ui.horizontal_wrapped(|ui| {
-                for level in ["auto", "low", "medium", "high", "max"] {
-                    if ui.selectable_label(model.effort == level, level).clicked() {
-                        model.effort = level.into();
-                    }
-                }
-            });
-            ui.small("Available models and effort levels depend on your Claude plan.");
-        }
-        if !model.valid() {
-            ui.colored_label(CORAL, "Incomplete ID. Keeping your previous selection.");
-            return false;
-        }
-        selected.clone_from(model);
-        true
+fn action(ui: &mut Ui, kind: Icon, label: &str) -> Response {
+    let c = colors(!ui.visuals().dark_mode);
+    let (r, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 31.), Sense::click());
+    let p = ui.painter();
+    if hit.hovered() {
+        p.rect_filled(r, 7., c.hover);
     }
+    let danger = matches!(kind, Icon::Trash);
+    icon(
+        p,
+        r.left_center() + vec2(16., 0.),
+        kind,
+        if danger { c.accent } else { c.muted },
+    );
+    text(
+        p,
+        r.left_center() + vec2(34., 0.),
+        label,
+        13.,
+        if danger { c.accent } else { c.ink },
+    );
+    hit.on_hover_cursor(CursorIcon::PointingHand)
 }
 impl Molt {
-    pub(super) fn pick_folder(&mut self) {
+    pub(crate) fn pick_folder(&mut self) {
         if let Some(dir) = rfd::FileDialog::new()
             .set_directory(self.session().cwd())
             .pick_folder()
@@ -167,165 +58,136 @@ impl Molt {
             }
         }
     }
-    pub(super) fn dialog_ui(&mut self, ctx: &Context, dialog: Dialog) {
+    pub(crate) fn dialog_ui(&mut self, ctx: &Context, dialog: Dialog) {
         let c = self.palette();
+        let screen = ctx.content_rect();
         let settings = dialog == Dialog::Settings;
-        let title = match dialog {
-            Dialog::Settings => "Settings",
-            Dialog::Project => "Work in",
-            Dialog::Activity => "Activity",
-            Dialog::Search => "Search sessions",
-            Dialog::Session => "Conversation",
-            Dialog::Model => "Model & effort",
-            Dialog::Policy => "Command approvals",
+        let (w, h): (f32, f32) = match dialog {
+            Dialog::Settings => (1120., 800.),
+            Dialog::Search => (650., 620.),
+            Dialog::Fable => (435., 280.),
+            Dialog::Model => (340., 460.),
+            Dialog::Project => (320., 260.),
+            Dialog::Plan => (295., 215.),
+            Dialog::Policy => (360., 310.),
+            Dialog::Rename => (325., 130.),
+            Dialog::Actions => (272., 278.),
+            Dialog::Session => (215., 218.),
+        };
+        let width = w.min(screen.width() - 36.);
+        let height = h.min(screen.height() - 36.);
+        let mut limit = height;
+        let id = Id::new(("dialog", dialog as u8));
+        let mut modal = Modal::new(id).backdrop_color(Color32::from_black_alpha(140));
+        if let Some(a) = self.overlay.anchor {
+            if self
+                .overlay
+                .viewport
+                .replace(screen)
+                .is_some_and(|was| was != screen)
+            {
+                self.dialog = None;
+                self.focus = true;
+                ctx.request_repaint();
+                return;
+            }
+            let below = screen.bottom() - a.bottom() - 14.;
+            let above = a.top() - screen.top() - 14.;
+            let up = below < height && above > below;
+            limit = (if up { above } else { below }).min(height);
+            let x = match dialog {
+                Dialog::Project => a.center().x - width * 0.5,
+                Dialog::Plan | Dialog::Policy => a.left(),
+                Dialog::Session if self.overlay.session.is_some() => a.left() + 24.,
+                _ => a.right() - width,
+            };
+            let anchor = pos2(
+                x.clamp(8., screen.right() - width - 8.),
+                if up { a.top() - 5. } else { a.bottom() + 5. },
+            );
+            modal = modal
+                .area(
+                    Area::new(id)
+                        .order(Order::Foreground)
+                        .sense(Sense::hover())
+                        .movable(false)
+                        .pivot(if up {
+                            Align2::LEFT_BOTTOM
+                        } else {
+                            Align2::LEFT_TOP
+                        })
+                        .fixed_pos(anchor),
+                )
+                .backdrop_color(Color32::TRANSPARENT);
+        }
+        let pad = if settings {
+            0.
+        } else if dialog == Dialog::Model {
+            6.
+        } else if matches!(dialog, Dialog::Search | Dialog::Fable) {
+            16.
+        } else {
+            9.
         };
         let old_prefs = self.prefs.clone();
         let old_model = self.session().model.clone();
-        let response = Modal::new(Id::new(title))
-            .frame(Frame::new().corner_radius(16.).fill(c.side).inner_margin(19.).stroke(Stroke::new(1_f32, c.edge)))
-            .show(ctx, |ui| {
-                ui.set_width(if settings { 665. } else { 440. });
-                ui.spacing_mut().item_spacing.y = 7.;
-                ui.horizontal(|ui| {
-                    heading(ui, title);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("×").clicked() {
-                            ui.close();
-                        }
-                    });
-                });
-                ui.separator();
-                if settings {
-                    self.settings(ui);
-                    return;
-                }
-                ScrollArea::vertical().max_height(400.).auto_shrink([false, true]).show(ui, |ui| {
-                    ui.set_max_width(434.);
-                    match dialog {
-                        Dialog::Model => {
-                            let locked = !self.session().history.is_empty();
-                            let session = &mut self.chats[self.active].session;
-                            let valid = self.picker.controls(ui, &mut session.model, locked);
-                            if old_model.provider != session.model.provider && session.policy == Policy::Inspect {
-                                session.policy = Policy::Ask;
-                            }
-                            if ui.add_enabled(valid, Button::new("Done")).clicked() {
-                                ui.close()
-                            }
-                        }
-                        Dialog::Project => {
-                            if ui.button("+   Open a folder…").clicked() {
-                                self.pick_folder();
-                            }
-                            for path in self.projects() {
-                                if entry(ui, &folder(&path), &path.display().to_string(), self.session().cwd() == path) {
-                                    self.new_chat(path);
-                                }
-                            }
-                        }
-                        Dialog::Policy => {
-                            for mode in [Policy::Ask, Policy::Plan, Policy::Inspect] {
-                                if entry(ui, mode.label(), mode.description(), self.session().policy == mode) {
-                                    self.chats[self.active].session.policy = mode;
-                                    self.dirty();
-                                    ui.close();
-                                }
-                            }
-                            ui.small("Trust the folder first. Approval covers the entire script, including processes it starts. Molt is not a sandbox.");
-                        }
-                        Dialog::Session => {
-                            let idx = self.active;
-                            let busy = self.busy();
-                            let chat = &mut self.chats[idx];
-                            ui.label(chat.session.cwd().display().to_string());
-                            let hint = shorten(chat.title(), 44);
-                            let mut changed = ui
-                                .add(TextEdit::singleline(&mut chat.title).desired_width(f32::INFINITY).hint_text(hint).char_limit(90))
-                                .changed();
-                            changed |= ui.checkbox(&mut chat.pinned, "Pin in sidebar").changed();
-                            let m = &chat.session.meter;
-                            ui.label(format!("{}  ·  {} calls  ·  {} tokens", chat.session.model.label(), m.calls, m.tokens));
-                            ui.small(format!("{} tokens in last input  ·  {}s working", m.context, m.elapsed_s));
-                            ui.separator();
-                            if ui.button("Copy transcript").clicked() {
-                                let transcript = chat
-                                    .session
-                                    .history
-                                    .iter()
-                                    .map(|e| format!("{}: {}", serde_json::to_value(e.role).unwrap(), e.text))
-                                    .collect::<Vec<_>>()
-                                    .join("\n\n");
-                                ctx.copy_text(transcript);
-                            }
-                            if ui.add_enabled(!busy, Button::new("Archive conversation")).clicked() {
-                                chat.archived = true;
-                                chat.pinned = false;
-                                let cwd = chat.session.cwd().to_owned();
-                                self.new_chat(cwd);
-                            }
-                            if changed {
-                                self.dirty();
-                            }
-                        }
-                        Dialog::Search | Dialog::Activity => {
-                            let activity = dialog == Dialog::Activity;
-                            if !activity {
-                                let input = ui.add(
-                                    TextEdit::singleline(&mut self.search)
-                                        .desired_width(f32::INFINITY)
-                                        .hint_text("Search projects, messages and archives…"),
-                                );
-                                input.request_focus();
-                            } else {
-                                ui.small("Open a session to review a command or stop its current task.");
-                            }
-                            let query = self.search.to_lowercase();
-                            let mut ids: Vec<_> = (0..self.chats.len()).collect();
-                            ids.sort_by_key(|&i| std::cmp::Reverse((self.running(i), self.chats[i].updated)));
-                            let mut count = 0;
-                            for idx in ids {
-                                let chat = &self.chats[idx];
-                                if activity && (chat.archived || chat.session.history.is_empty()) {
-                                    continue;
-                                }
-                                let folder = folder(chat.session.cwd());
-                                if !query.is_empty()
-                                    && !chat.title().to_lowercase().contains(&query)
-                                    && !folder.to_lowercase().contains(&query)
-                                    && !chat.session.history.iter().any(|e| e.text.to_lowercase().contains(&query))
-                                {
-                                    continue;
-                                }
-                                let state = if chat.archived {
-                                    "Archived · open to restore"
-                                } else if chat.session.review().is_some() {
-                                    "Needs approval"
-                                } else if self.running(idx) {
-                                    "Working"
-                                } else if chat.unread {
-                                    "Unread"
-                                } else if chat.session.history.last().is_some_and(|e| e.role == Role::Notice) {
-                                    "Stopped"
-                                } else {
-                                    "Idle"
-                                };
-                                let age = now().saturating_sub(chat.updated) / 60;
-                                let detail = format!("{folder}  ·  {}  ·  {state}  ·  {age}m ago", chat.session.model.provider.name());
-                                if entry(ui, &shorten(chat.title(), 60), &detail, self.active == idx) {
-                                    self.select(idx);
-                                    break;
-                                }
-                                count += 1;
-                            }
-                            if count == 0 {
-                                ui.weak(if activity { "Nothing running yet." } else { "No matches." });
-                            }
-                        }
-                        Dialog::Settings => unreachable!(),
+        let popup_frame = Frame::new()
+            .fill(if settings { c.bg } else { c.raised })
+            .corner_radius(if settings {
+                20.
+            } else if dialog == Dialog::Model {
+                10.
+            } else {
+                12.
+            })
+            .inner_margin(pad)
+            .stroke(Stroke::new(1_f32, c.edge))
+            .shadow(ctx.style().visuals.popup_shadow);
+        let response = modal.frame(popup_frame).show(ctx, |ui| {
+            ui.set_width(width - 2. * pad - 2.);
+            if settings {
+                self.settings(ui, height - 2.);
+                return;
+            }
+            if dialog == Dialog::Search {
+                self.palette_dialog(ui);
+                return;
+            }
+            if dialog == Dialog::Model {
+                let locked = !self.session().history.is_empty();
+                let reduced = self.reduced();
+                if let Some(picked) = self.picker.controls(
+                    ui,
+                    &old_model,
+                    locked,
+                    &mut self.prefs,
+                    limit - 14.,
+                    reduced,
+                ) && picked.valid()
+                    && (!locked || picked.provider == old_model.provider)
+                {
+                    let session = &mut self.chats[self.active].session;
+                    if picked.provider != old_model.provider && session.policy == Policy::Inspect {
+                        session.policy = Policy::Ask;
                     }
+                    self.prefs.remember(&picked);
+                    session.model = picked;
+                    ui.close();
+                }
+                return;
+            }
+            ui.set_max_height(limit - 24.);
+            ScrollArea::vertical()
+                .max_height(limit - 24.)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.set_max_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 3.;
+                    self.menu_content(ui, dialog);
                 });
-            });
-        if response.should_close() {
+        });
+        if response.should_close() && self.dialog == Some(dialog) {
+            self.overlay.fable = None;
             self.dialog = None;
             self.focus = true;
         }
@@ -336,237 +198,242 @@ impl Molt {
             self.dirty();
         }
     }
-    fn settings(&mut self, ui: &mut Ui) {
-        let c = self.palette();
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(143.);
-                for (i, title) in PAGES.iter().enumerate() {
-                    if ui
-                        .add_sized([142., 31.], Button::selectable(self.page == i, *title))
-                        .clicked()
-                    {
-                        self.page = i;
-                    }
-                }
-            });
-            ui.separator();
-            ui.vertical(|ui| {
-                ui.set_width(493.);
-                ui.set_min_height(370.);
-                ScrollArea::vertical()
-                    .id_salt(("prefs", self.page))
-                    .max_height(394.)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.set_max_width(480.);
-                        ui.add_space(6.);
-                        heading(ui, PAGES[self.page]);
-                        ui.add_space(6.);
-                        Frame::new()
-                            .fill(c.raised)
-                            .inner_margin(13.)
-                            .corner_radius(11.)
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.spacing_mut().item_spacing.y = 10.;
-                                self.settings_page(ui);
-                            });
-                    });
-            });
+    pub(super) fn start_fable_check(&mut self, ctx: &Context) {
+        let (tx, rx) = mpsc::channel();
+        let cwd = self.session().cwd().to_owned();
+        self.overlay.fable = Some(FableCheck {
+            chat: self.active,
+            model: self.session().model.clone(),
+            reply: rx,
+            result: None,
+        });
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(provider::check_tier(&cwd));
+            ctx.request_repaint();
         });
     }
-    fn settings_page(&mut self, ui: &mut Ui) {
-        let c = self.palette();
-        match self.page {
-            0 => {
-                ui.strong("New conversations");
-                ui.checkbox(&mut self.prefs.plan, "Start in Plan mode");
-                ui.label("Ask reviews each script. Plan disables commands. Auto inspect is opt-in for the current session only.");
-                ui.separator();
-                ui.strong("Local history");
-                ui.label("Molt stores sessions, drafts and command output as plaintext in ~/.molt/sessions.json. Archived chats are searchable. No authorization survives a restart.");
-                if let Some(error) = &self.warning {
-                    ui.colored_label(c.accent, error);
+    #[cfg(test)]
+    pub(super) fn simulate_tier(&mut self, tier: Result<Tier, String>) {
+        self.overlay.fable.as_mut().unwrap().result = Some(tier);
+    }
+    fn fable_dialog(&mut self, ui: &mut Ui) {
+        let Some(check) = &mut self.overlay.fable else {
+            ui.close();
+            return;
+        };
+        if check.chat != self.active
+            || check.model != self.chats[self.active].session.model
+            || !check.model.is_fable()
+        {
+            ui.close();
+            return;
+        }
+        if check.result.is_none() {
+            check.result = match check.reply.try_recv() {
+                Ok(t) => Some(t),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("Plan check interrupted. No request sent.".into()))
                 }
-                ui.small("Different sessions can work at the same time. Use separate project folders to avoid conflicting changes.");
+                Err(mpsc::TryRecvError::Empty) => None,
+            };
+        }
+        ui.label(RichText::new(check.model.label()).size(17.).strong());
+        ui.add_space(6.);
+        let action = match &check.result {
+            None => {
+                ui.weak("Checking your Claude subscription…");
+                None
             }
-            1 => {
-                ui.horizontal(|ui| {
-                    ui.label("Theme");
-                    ui.selectable_value(&mut self.prefs.light, false, "Dark");
-                    ui.selectable_value(&mut self.prefs.light, true, "Light");
-                });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label("Message size");
-                    ui.add(Slider::new(&mut self.prefs.font, 12..=18).suffix(" px"));
-                });
-                ui.label(RichText::new("What are we building?").size(self.prefs.font as f32));
-                ui.separator();
-                ui.checkbox(&mut self.prefs.reduced, "Reduce mascot motion");
+            Some(Err(reason)) => {
+                ui.label(reason);
+                None
+            }
+            Some(Ok(Tier::Pro)) => {
+                ui.strong("Claude Pro · Usage credits required");
+                ui.label("Fable is not included in your Pro subscription. Sending uses separately billed credits for this message and all follow-ups, up to 32 model calls. Molt cannot check your credit balance or cap the cost.");
+                Some((Tier::Pro, "Use credits for this turn"))
+            }
+            Some(Ok(Tier::Max)) => {
+                ui.strong("Claude Max · Subscription");
+                ui.label("This request and its follow-ups use Claude Code. Plan limits and any extra usage settings on your account still apply.");
+                Some((Tier::Max, "Send with Max"))
+            }
+        };
+        if check.model.effort == "ultracode" {
+            ui.weak("Ultracode can use more tokens. Native tools stay restricted.");
+        }
+        ui.add_space(12.);
+        let mut confirmed = None;
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some((tier, label)) = action
+                    && ui
+                        .add(
+                            Button::new(RichText::new(label).font(bold(13.)).color(COAL))
+                                .fill(CORAL)
+                                .corner_radius(8.)
+                                .min_size(vec2(126., 32.)),
+                        )
+                        .clicked()
+                {
+                    confirmed = Some(tier);
+                }
                 if ui
-                    .add_enabled(
-                        !self.reduced() && self.workers.is_empty(),
-                        Button::new("Replay intro"),
-                    )
+                    .add_sized([75., 32.], Button::new("Cancel").corner_radius(8.))
                     .clicked()
                 {
-                    self.splash = Some(Instant::now());
-                    self.dialog = None;
-                    self.sidebar = true;
-                    ui.ctx().request_repaint();
+                    ui.close();
                 }
-            }
-            2 => {
-                ui.label("Default for new sessions. Use the composer for this session.");
-                self.picker.controls(ui, &mut self.prefs.model, false);
-            }
-            3 => self.usage(ui),
-            4 => {
+            });
+        });
+        if let Some(tier) = confirmed {
+            self.overlay.fable = None;
+            self.send_draft(ui.ctx(), Some(tier));
+            ui.close();
+        }
+    }
+    fn menu_content(&mut self, ui: &mut Ui, dialog: Dialog) {
+        match dialog {
+            Dialog::Fable => self.fable_dialog(ui),
+            Dialog::Project => {
+                ui.add_enabled_ui(false, |ui| {
+                    item(ui, "Conversation", "Its own folder  ·  Preview", false);
+                });
                 for path in self.projects() {
-                    let count = self
-                        .chats
-                        .iter()
-                        .filter(|c| c.session.cwd() == path && !c.archived)
-                        .count();
-                    if entry(
+                    if item(
                         ui,
-                        &format!("{}  ·  {count} sessions", folder(&path)),
+                        &folder(&path),
                         &path.display().to_string(),
-                        false,
-                    ) {
+                        self.session().cwd() == path,
+                    )
+                    .on_hover_text(path.display().to_string())
+                    .clicked()
+                    {
                         self.new_chat(path);
                     }
                 }
+                ui.separator();
+                if item(ui, "+    Add a project…", "", false).clicked() {
+                    self.pick_folder();
+                }
             }
-            5 => {
-                for (label, key) in [
-                    ("New conversation", "Ctrl / Cmd + N"),
-                    ("Search sessions", "Ctrl / Cmd + K"),
-                    ("Show sidebar", "Ctrl / Cmd + B"),
-                    ("Settings", "Ctrl / Cmd + ,"),
-                    ("Send", "Enter"),
-                    ("New line", "Shift + Enter"),
-                    ("Close, stop or deny", "Esc"),
+            Dialog::Policy => {
+                ui.weak("Command approvals");
+                for mode in [Policy::Ask, Policy::Plan, Policy::Inspect] {
+                    if item(ui, mode.label(), "", self.session().policy == mode).clicked() {
+                        self.chats[self.active].session.policy = mode;
+                        self.dirty();
+                        ui.close();
+                    }
+                    ui.add(Label::new(RichText::new(mode.description()).weak()).wrap());
+                }
+                ui.separator();
+                ui.weak("Approval covers the entire script, including child processes. Molt is not a sandbox.");
+            }
+            Dialog::Plan => {
+                self.plan_limits(ui);
+                ui.separator();
+                if item(ui, "View usage", "", false).clicked() {
+                    self.page = Page::Usage;
+                    self.open(Dialog::Settings);
+                }
+            }
+            Dialog::Actions => {
+                for (kind, label, view) in [
+                    (Icon::Folder, "Files", View::Files(Default::default())),
+                    (Icon::File, "Changes", View::Changes),
+                    (Icon::Code, "Terminal    ·    Preview", View::Terminal),
+                    (Icon::Globe, "Web preview", View::Web),
+                    (Icon::Branch, "Git actions…", View::History),
                 ] {
-                    ui.horizontal(|ui| {
-                        ui.label(label);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.code(key);
-                        });
-                    });
+                    if action(ui, kind, label).clicked() {
+                        self.work(ui.ctx(), view);
+                        ui.close();
+                    }
                 }
-            }
-            _ => {
-                ui.strong(format!("Molt {}", env!("CARGO_PKG_VERSION")));
-                ui.label("A native one-shell coding harness inspired by Microsoft Freehand. MIT license. Independent of Microsoft and Anthropic.");
-                ui.hyperlink_to(
-                    "Project and documentation",
-                    "https://github.com/bluepe4u/Molt",
-                );
-            }
-        }
-    }
-    fn usage(&mut self, ui: &mut Ui) {
-        let mut totals: BTreeMap<&str, (u64, usize, Option<f64>)> = BTreeMap::new();
-        let mut tokens = 0u64;
-        for chat in &self.chats {
-            for (key, m) in &chat.session.usage {
-                let row = totals.entry(key).or_default();
-                row.0 = row.0.saturating_add(m.tokens);
-                row.1 = row.1.saturating_add(m.calls);
-                if let Some(price) = m.list_usd {
-                    *row.2.get_or_insert(0.) += price;
-                }
-                tokens = tokens.saturating_add(m.tokens);
-            }
-        }
-        ui.strong(format!("{tokens} tokens · all saved sessions"));
-        for (label, (tokens, calls, price)) in totals {
-            ui.label(label);
-            let cost = price
-                .map(|p| format!("${p:.4} list estimate"))
-                .unwrap_or_else(|| "No cost reported".into());
-            ui.small(format!("{calls} calls   ·   {tokens} tokens   ·   {cost}"));
-        }
-        ui.horizontal(|ui| {
-            ui.label("Local token goal");
-            ui.add(
-                DragValue::new(&mut self.prefs.budget)
-                    .range(0..=1_000_000_000)
-                    .speed(1000),
-            );
-        });
-        if self.prefs.budget > 0 {
-            ui.add(ProgressBar::new(tokens as f32 / self.prefs.budget as f32).show_percentage());
-        }
-        ui.small(
-            "Local goal only, not a billing limit. Token totals include reported cache tokens.",
-        );
-        ui.separator();
-        ui.strong("Claude plan · last reported");
-        let mut limits = BTreeMap::new();
-        for chat in &self.chats {
-            for info in &chat.session.limits {
-                let key = info.rate_limit_type.as_deref().unwrap_or("Plan");
-                if limits
-                    .get(key)
-                    .is_none_or(|(at, _)| *at <= info.observed_at)
-                {
-                    limits.insert(key, (info.observed_at, info));
-                }
-            }
-        }
-        if limits.is_empty() {
-            ui.label("No plan data reported. Check /usage in Claude Code for current limits.");
-        }
-        for (name, (at, info)) in limits {
-            let age = if at == 0 {
-                "time unknown".to_owned()
-            } else {
-                format!("{}m ago", now().saturating_sub(at) / 60)
-            };
-            ui.label(format!(
-                "{} · {} · {age}",
-                name.replace('_', " "),
-                info.status
-            ));
-            if let Some(ratio) = info.utilization {
-                ui.add(ProgressBar::new(ratio as f32).show_percentage());
-            }
-            if let Some(reset) = info.resets_at {
-                let left = reset.saturating_sub(now());
-                ui.small(if left == 0 {
-                    "Reset window elapsed".into()
-                } else {
-                    format!("Resets in {}h {}m", left / 3600, left / 60 % 60)
+                ui.separator();
+                ui.add_enabled_ui(false, |ui| {
+                    item(ui, "Open in editor    ·    Preview", "", false);
+                    item(ui, "Project scripts…    ·    Preview", "", false);
                 });
             }
+            Dialog::Rename => {
+                ui.weak("Rename conversation");
+                let input = ui.add(
+                    TextEdit::singleline(&mut self.search)
+                        .desired_width(f32::INFINITY)
+                        .char_limit(90),
+                );
+                input.request_focus();
+                if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                    let idx = self.overlay.session.unwrap_or(self.active);
+                    self.chats[idx].title = self.search.trim().into();
+                    self.dirty();
+                    ui.close();
+                }
+            }
+            Dialog::Session => self.session_menu(ui),
+            Dialog::Model | Dialog::Search | Dialog::Settings => unreachable!(),
         }
-        ui.small("Provider events are snapshots, not a live account balance.");
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn editing_id_does_not_invalidate_saved_model() {
-        let ctx = Context::default();
-        let mut selected = Model::default();
-        let mut picker = ModelPicker {
-            draft: Some(Model {
-                id: String::new(),
-                ..Model::default()
-            }),
-            ..Default::default()
-        };
-        let _ = ctx.run(RawInput::default(), |ctx| {
-            CentralPanel::default().show(ctx, |ui| {
-                assert!(!picker.controls(ui, &mut selected, false));
-            });
-        });
-        assert_eq!(selected, Model::default());
+    fn session_menu(&mut self, ui: &mut Ui) {
+        let idx = self.overlay.session.unwrap_or(self.active);
+        let busy = self.running(idx);
+        if action(ui, Icon::Pencil, "Rename").clicked() {
+            self.open(Dialog::Rename);
+            self.overlay.session = Some(idx);
+            self.search = shorten(self.chats[idx].title(), 90);
+            return;
+        }
+        let chat = &mut self.chats[idx];
+        if action(
+            ui,
+            Icon::Pin,
+            if chat.pinned {
+                "Unpin"
+            } else {
+                "Pin to the top"
+            },
+        )
+        .clicked()
+        {
+            chat.pinned = !chat.pinned;
+            self.dirty();
+            ui.close();
+            return;
+        }
+        let archive = ui
+            .add_enabled_ui(!busy, |ui| action(ui, Icon::Archive, "Archive").clicked())
+            .inner;
+        if action(ui, Icon::Copy, "Copy transcript").clicked() {
+            let transcript = chat
+                .session
+                .history
+                .iter()
+                .map(|e| format!("{}: {}", serde_json::to_value(e.role).unwrap(), e.text))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            ui.ctx().copy_text(transcript);
+            ui.close();
+        }
+        ui.separator();
+        let trash = ui
+            .add_enabled_ui(!busy, |ui| {
+                action(ui, Icon::Trash, "Move to Trash").clicked()
+            })
+            .inner;
+        if !busy && (archive || trash) {
+            chat.trashed = trash;
+            chat.archived = true;
+            chat.pinned = false;
+            let cwd = chat.session.cwd().to_owned();
+            if idx == self.active {
+                self.new_chat(cwd);
+            } else {
+                self.dirty();
+                ui.close();
+            }
+        }
     }
 }

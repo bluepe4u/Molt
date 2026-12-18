@@ -29,19 +29,19 @@ pub fn colors(light: bool) -> Palette {
             edge: rgb(0xe4e2dc),
             hover: rgb(0xeae8e3),
             accent: rgb(0xbf482d),
-            faint: rgb(0x7d7c79),
+            faint: rgb(0x72716e),
         }
     } else {
         Palette {
-            bg: rgb(0x101114),
-            side: rgb(0x16171b),
-            raised: rgb(0x1c1d22),
+            bg: rgb(0x0f0f11),
+            side: rgb(0x141417),
+            raised: rgb(0x18181c),
             ink: rgb(0xf0eff2),
-            muted: rgb(0xa5a6b1),
-            edge: rgb(0x2a2b32),
-            hover: rgb(0x282930),
+            muted: rgb(0xaaaab0),
+            edge: rgb(0x29292d),
+            hover: rgb(0x27272c),
             accent: rgb(0xff917a),
-            faint: rgb(0x858793),
+            faint: rgb(0x858590),
         }
     }
 }
@@ -53,13 +53,38 @@ pub fn style(ctx: &Context, light: bool) {
         Visuals::dark()
     };
     v.text_cursor.blink = false;
-    v.override_text_color = Some(c.ink);
+    v.weak_text_color = Some(c.muted);
+    v.text_edit_bg_color = Some(c.bg);
+    for widget in [
+        &mut v.widgets.noninteractive,
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        widget.fg_stroke.color = c.ink;
+        widget.expansion = 0.;
+        widget.corner_radius = CornerRadius::same(8);
+        widget.bg_stroke = Stroke::NONE;
+    }
+    v.widgets.inactive.bg_stroke = Stroke::new(1_f32, c.edge);
+    v.widgets.active.weak_bg_fill = c.hover;
+    v.widgets.active.bg_stroke = Stroke::new(1_f32, c.faint);
+    v.widgets.open.weak_bg_fill = c.hover;
+    v.popup_shadow = epaint::Shadow {
+        offset: [0, 8],
+        blur: 26,
+        spread: 1,
+        color: Color32::from_black_alpha(if light { 33 } else { 112 }),
+    };
+    v.hyperlink_color = if light { rgb(0x00668c) } else { rgb(0x55cbe3) };
+
     v.panel_fill = c.bg;
     v.window_fill = c.raised;
     v.extreme_bg_color = c.bg;
     v.window_stroke = Stroke::new(1_f32, c.edge);
-    v.selection.bg_fill = c.accent.gamma_multiply(0.24);
-    v.selection.stroke = Stroke::new(1.5_f32, c.accent);
+    v.selection.bg_fill = c.faint.gamma_multiply(0.29);
+    v.selection.stroke = Stroke::new(1_f32, c.muted);
     v.widgets.noninteractive.bg_stroke = Stroke::new(1_f32, c.edge);
     v.widgets.inactive.weak_bg_fill = c.hover;
     v.widgets.hovered.weak_bg_fill = c.edge;
@@ -71,7 +96,11 @@ pub fn style(ctx: &Context, light: bool) {
             .insert(TextStyle::Body, FontId::proportional(13.));
         s.text_styles
             .insert(TextStyle::Button, FontId::proportional(13.));
-        s.spacing.button_padding = vec2(8., 5.);
+        s.spacing.button_padding = vec2(10., 6.);
+        s.spacing.interact_size.y = 26.;
+        s.interaction.tooltip_delay = 0.5;
+        s.spacing.text_edit_width = 165.;
+        s.visuals.interact_cursor = Some(CursorIcon::PointingHand);
         s.spacing.item_spacing = vec2(6., 5.);
     });
 }
@@ -92,6 +121,21 @@ pub fn fonts(ctx: &Context) {
     bold.insert(0, "DM Bold".into());
     f.families.insert(FontFamily::Name("bold".into()), bold);
     f.families.get_mut(&family).unwrap().insert(0, "DM".into());
+    for (name, bytes) in [
+        (
+            "wordmark",
+            include_bytes!("../assets/wordmark.ttf").as_slice(),
+        ),
+        (
+            "tagline",
+            include_bytes!("../assets/tagline.ttf").as_slice(),
+        ),
+    ] {
+        f.font_data
+            .insert(name.into(), FontData::from_static(bytes).into());
+        f.families
+            .insert(FontFamily::Name(name.into()), vec![name.into()]);
+    }
     ctx.set_fonts(f);
 }
 pub fn bold(size: f32) -> FontId {
@@ -200,8 +244,33 @@ fn glint(p: &Painter, at: Pos2, k: f32, col: Color32) {
         ));
     }
 }
+pub fn wordmark(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("wordmark".into()))
+}
+pub fn tagline(p: &Painter, center: Pos2, size: f32) {
+    let phrase = "Give your ideas a new shell!";
+    let font = FontId::new(size, FontFamily::Name("tagline".into()));
+    let mut job = text::LayoutJob::default();
+    let stops = [
+        rgb(0xff9127),
+        rgb(0xff5153),
+        rgb(0xfb429c),
+        rgb(0xa55bf4),
+        rgb(0x4086ff),
+    ];
+    for (i, ch) in phrase.char_indices() {
+        let t = i as f32 * 4. / phrase.len() as f32;
+        let n = t as usize;
+        let color = Color32::from(
+            Rgba::from(stops[n]) * (1. - t.fract()) + Rgba::from(stops[n + 1]) * t.fract(),
+        );
+        job.append(&ch.to_string(), 0., TextFormat::simple(font.clone(), color));
+    }
+    let g = p.layout_job(job);
+    p.galley(center - g.size() * 0.5, g, WHITE);
+}
 pub fn welcome(ui: &mut Ui, center: Pos2, t: f32, c: Palette) -> Response {
-    let at = center - vec2(54., 0.);
+    let at = center - vec2(74., 0.);
     let pi = std::f32::consts::PI;
     let response = ui
         .interact(
@@ -244,15 +313,15 @@ pub fn welcome(ui: &mut Ui, center: Pos2, t: f32, c: Palette) -> Response {
         gaze,
     );
     p.text(
-        center + vec2(4., -2.),
+        center - vec2(22., 3.),
         Align2::LEFT_CENTER,
         "Molt",
-        bold(43.),
+        wordmark(66.),
         c.ink,
     );
     response
 }
-pub const LANDING: Pos2 = pos2(30., 29.);
+pub const LANDING: Pos2 = pos2(32., 51.);
 pub fn intro(ui: &mut Ui, t: f32, light: bool) {
     let p = ui.painter();
     let c = colors(light);
@@ -314,7 +383,7 @@ pub fn intro(ui: &mut Ui, t: f32, light: bool) {
             pos2(left, at.y),
             Align2::LEFT_CENTER,
             "Molt",
-            bold(52. * k),
+            wordmark(52. * k),
             c.ink,
         );
     }
@@ -336,10 +405,25 @@ pub enum Icon {
     More,
     Down,
     Panel,
+    Work,
+    Close,
+    Refresh,
+    Check,
+    Right,
+    SidebarRight,
+    Code,
+    File,
+    Globe,
+    Copy,
+    Archive,
+    Pin,
+    Trash,
+    Pencil,
+    Star(bool),
 }
 pub fn icon(p: &Painter, c: Pos2, glyph: Icon, color: Color32) {
-    let stroke = Stroke::new(1.55_f32, color);
-    let q = |x, y| c + vec2(x, y);
+    let stroke = Stroke::new(1.35_f32, color);
+    let q = |x, y| c + vec2(x, y) * 0.89;
     let path = |points: &[(f32, f32)]| {
         p.add(Shape::line(
             points.iter().map(|&(x, y)| q(x, y)).collect(),
@@ -350,6 +434,108 @@ pub fn icon(p: &Painter, c: Pos2, glyph: Icon, color: Color32) {
         p.circle_stroke(point, r, stroke);
     };
     match glyph {
+        Icon::Close => {
+            path(&[(-5., -5.), (5., 5.)]);
+            path(&[(-5., 5.), (5., -5.)]);
+        }
+        Icon::File | Icon::Work => {
+            p.rect_stroke(
+                Rect::from_center_size(c, vec2(11., 13.)),
+                1.6,
+                stroke,
+                StrokeKind::Inside,
+            );
+            if matches!(glyph, Icon::Work) {
+                for (y, x) in [(-3., 3.), (0., 3.), (3., 0.5)] {
+                    path(&[(-3., y), (x, y)]);
+                }
+            }
+        }
+        Icon::Copy => {
+            p.rect_stroke(
+                Rect::from_center_size(q(2., 2.), vec2(9., 10.)),
+                2.,
+                stroke,
+                StrokeKind::Middle,
+            );
+            path(&[(-5., 3.), (-7., 3.), (-7., -7.), (2., -7.), (2., -5.)]);
+        }
+        Icon::Refresh => {
+            p.add(Shape::line(
+                (0..=24)
+                    .map(|n| c + Vec2::angled(0.28 + n as f32 * 0.219) * 5.5)
+                    .collect(),
+                stroke,
+            ));
+            path(&[(5., -7.), (5., -3.), (1., -3.)]);
+        }
+        Icon::Check => path(&[(-5., 0.), (-2., 3.), (6., -5.)]),
+        Icon::Right => path(&[(-2., -4.), (2., 0.), (-2., 4.)]),
+        Icon::Archive => {
+            p.rect_stroke(
+                Rect::from_center_size(c, vec2(13., 11.)),
+                2.,
+                stroke,
+                StrokeKind::Inside,
+            );
+            path(&[(-6., -2.), (6., -2.)]);
+            path(&[(-2., 1.), (2., 1.)]);
+        }
+        Icon::Pin => {
+            path(&[(-6., 6.), (-2., 2.)]);
+            path(&[
+                (-5., -1.),
+                (0., -3.),
+                (2., -7.),
+                (7., -2.),
+                (3., 0.),
+                (1., 5.),
+                (-5., -1.),
+            ]);
+        }
+        Icon::Trash => {
+            path(&[(-7., -4.), (7., -4.)]);
+            path(&[(-2., -6.), (2., -6.)]);
+            path(&[(-5., -4.), (-4., 6.), (4., 6.), (5., -4.)]);
+        }
+        Icon::Globe => {
+            ring(c, 6.);
+            path(&[(-6., 0.), (6., 0.)]);
+            p.add(Shape::ellipse_stroke(c, vec2(2.7, 6.), stroke));
+        }
+        Icon::Code => {
+            path(&[(-3., -4.), (-7., 0.), (-3., 4.)]);
+            path(&[(3., -4.), (7., 0.), (3., 4.)]);
+        }
+        Icon::Pencil => {
+            path(&[(0., -5.), (-6., -5.), (-6., 6.), (5., 6.), (5., 0.)]);
+            path(&[
+                (-2., 2.),
+                (-1., -1.),
+                (5., -7.),
+                (7., -5.),
+                (1., 1.),
+                (-2., 2.),
+            ]);
+        }
+        Icon::Star(filled) => {
+            let points: Vec<_> = (0..=10)
+                .map(|i| {
+                    c + Vec2::angled((i as f32 * 0.2 - 0.5) * std::f32::consts::PI)
+                        * if i % 2 == 0 { 5.1 } else { 2.6 }
+                })
+                .collect();
+            if filled {
+                for pair in points.windows(2) {
+                    p.add(Shape::convex_polygon(
+                        vec![c, pair[0], pair[1]],
+                        color,
+                        Stroke::NONE,
+                    ));
+                }
+            }
+            p.add(Shape::line(points, Stroke::new(1.1_f32, color)));
+        }
         Icon::Plus => {
             path(&[(-6., 0.), (6., 0.)]);
             path(&[(0., -6.), (0., 6.)]);
@@ -400,10 +586,10 @@ pub fn icon(p: &Painter, c: Pos2, glyph: Icon, color: Color32) {
             p.rect_filled(Rect::from_center_size(c, Vec2::splat(11.)), 2., color);
         }
         Icon::Branch => {
-            ring(q(-4., -5.), 2.);
-            ring(q(-4., 5.), 2.);
-            ring(q(4., -5.), 2.);
-            path(&[(-4., -3.), (-4., 3.), (-2., 1.), (3., 0.), (4., -3.)]);
+            ring(q(-3.5, 5.), 1.65);
+            ring(q(4., -5.), 1.65);
+            path(&[(-3.5, -6.), (-3.5, 3.)]);
+            path(&[(-3.5, 3.), (-1., 1.), (2., 0.), (3.5, -3.)]);
         }
         Icon::Search => {
             ring(q(-1., -1.), 5.);
@@ -427,18 +613,23 @@ pub fn icon(p: &Painter, c: Pos2, glyph: Icon, color: Color32) {
         }
         Icon::More => {
             for n in [-5., 0., 5.] {
-                p.circle_filled(q(n, 0.), 1.35, color);
+                p.circle_filled(q(0., n), 1.1, color);
             }
         }
         Icon::Down => path(&[(-4., -2.), (0., 2.), (4., -2.)]),
-        Icon::Panel => {
+        Icon::Panel | Icon::SidebarRight => {
             p.rect_stroke(
-                Rect::from_center_size(c, vec2(16., 13.)),
+                Rect::from_center_size(c, vec2(14., 12.)),
                 2.,
                 stroke,
                 StrokeKind::Middle,
             );
-            path(&[(-2., -6.), (-2., 6.)]);
+            let x = if matches!(glyph, Icon::Panel) {
+                -2.5
+            } else {
+                2.5
+            };
+            path(&[(x, -6.), (x, 6.)]);
         }
     }
 }

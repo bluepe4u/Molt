@@ -6,14 +6,19 @@ macOS 26.3.1, arm64, Rust 1.99.0, `cargo build --release --locked`, Freehand Des
 
 | Component | Bytes |
 | --- | ---: |
-| Molt 0.2.0 native executable (UI, fonts, workbench and harness) | 5,389,008 |
+| Molt 0.2.0 grouped picker, Fable review and Codex | 5,653,808 |
+| Molt 0.2.0 model picker and composer | 5,552,848 |
+| Molt 0.2.0 UI polish pass | 5,536,336 |
+| Molt 0.2.0 reference UI pass (UI, fonts, workbench and harness) | 5,503,024 |
+| Molt 0.2.0 before the reference UI pass | 5,389,008 |
 | Molt 0.1.0 native executable (previous milestone) | 4,977,552 |
 | Freehand launcher stub | 52,560 |
 | Freehand bundled agent executable | 14,261,520 |
 | Freehand Electron framework executable | 207,568,272 |
 | Claude Code 2.1.332, separate user installation | 383,795,280 |
+| Codex CLI 0.178.0, separate executable | 294,045,600 |
 
-The 5.14 MiB 0.2 client is smaller than Freehand’s agent alone. It is **not** smaller than the launcher stub. The installed Freehand `.app` occupied 332,992 KiB (`du -sk`). Molt needs no app bundle here, but a new installation of Claude Code adds significant disk use. These measurements do not show a smaller combined install for someone without the CLI. The optional local servers and their model weights are separate installations, not included here. Include the selected server and its workers during active trials.
+The 5.39 MiB 0.2 client is smaller than Freehand’s agent alone. It is **not** smaller than the launcher stub. The installed Freehand `.app` occupied 332,992 KiB (`du -sk`). Molt needs no app bundle here, but a new installation of Claude Code adds significant disk use. These measurements do not show a smaller combined install for someone without the CLI. The optional local servers and their model weights are separate installations, not included here. Include the selected server and its workers during active trials.
 
 ## CPU and memory — acceptance pending
 
@@ -21,7 +26,7 @@ The local Freehand instance was actively hosting development. The 0.1 Molt measu
 
 ### Reproduce an idle run on macOS
 
-1. Build the release. Start only the installed Freehand app from `/Applications`, not a dev copy. Use an empty project, no active sessions, visible windows at the same scale and dimensions (Molt defaults to 1120 × 750 logical pixels). Allow Freehand to settle. Run from a separate terminal, not a Freehand task.
+1. Build the release. Start only the installed Freehand app from `/Applications`, not a dev copy. Use an empty project, no active sessions, visible windows at the same scale and dimensions (Molt defaults to 1280 × 840 logical pixels). Allow Freehand to settle. Run from a separate terminal, not a Freehand task.
 2. Run `python3 scripts/measure-macos.py`. Leave both windows open and untouched. The helper launches Molt with a temporary home and empty project folder, waits eight seconds for startup, then takes 31 snapshots at one-second intervals and closes only that Molt instance. It does not start Claude Code.
 3. The script groups app processes by PID including descendants and Freehand’s detached service. It prints per-PID tuples (RSS in KiB, cumulative CPU seconds, `ps` CPU %) and reports mean and peak summed RSS plus CPU time divided by elapsed time (100% = one core). Summed RSS can double-count shared pages. `ps` percentages are a secondary, smoothed indicator. Reject changing PID sets, counter resets and interrupted runs. Repeat on a quiet host, alternating foreground order.
 

@@ -6,7 +6,16 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ### 0.2.0 workbench milestone
 
-- Run independent conversations with Claude Code, Ollama and LM Studio. Choose a model and reasoning effort where supported, or list local models on demand.
+- Keep approval buttons clear, fit Git tabs in narrow drawers and shorten long labels by measured width. Align settings controls, toolbars and menus across dark and light themes.
+- Manage a background conversation without switching to it. Escape cancels a pending Git confirmation before affecting the conversation.
+- Pick a versioned Claude model (including Fable and older releases) or reasoning effort directly in the composer. Search by keyboard, star favorites and return to recent choices. Preserve previously saved aliases and IDs. New installations default to Claude Sonnet 5.5 at High.
+- Show the current branch for ordinary Git checkouts. Fade model highlights on pointer exit unless reduced motion is enabled.
+- Group current models by provider. Keep older versions under **More models** or look them up directly in search.
+- Check Fable subscription tiers before dispatch, confirm Pro usage credits for a single turn and block unknown tiers. Request Ultracode on compatible Claude models without enabling autonomous tools.
+- Run independent conversations with Claude Code, Codex (ChatGPT sign-in) and Ollama. Choose a model and reasoning effort where supported, or list local models on demand.
+- Match the reference desktop with a centered composer, anchored pickers, favorites, turn navigation, Go anywhere, a filtered Activity drawer and eleven Settings pages. Format assistant prose separately from literal command review.
+- Show the four-family connection catalog. Gemini / Antigravity and explicit cloud API routes are previews. Retire LM Studio without redirecting old chats.
+- Restore conversations from Trash, filter files and switch between Changes, Files, Git and Preview. Terminal, web preview, Skills and MCP screens do not start services.
 - Resume drafts and sessions, group by project, search archives, pin chats and track background activity. Local history is plaintext in `~/.molt/sessions.json`; approvals and running tasks do not resume.
 - Choose Ask, Plan or session-only Auto inspect. Native inspection can share limited source text and listings; shell scripts still require a fresh decision.
 - Browse files, attach text and inspect Git status, diffs and history. Confirm staging, commits and branch changes in the workbench.

@@ -1,14 +1,24 @@
 mod dialogs;
+pub(crate) mod panels;
+mod picker;
+mod reply;
+mod settings;
 use crate::{
     Dialog, Molt,
     agent::{Role, SHELL},
     art::*,
     workbench::View,
 };
-pub(crate) use dialogs::ModelPicker;
+pub(crate) use dialogs::Overlay;
 use eframe::egui::*;
+pub(crate) use picker::ModelPicker;
+pub(crate) use settings::Page;
 use std::{path::Path, sync::atomic::Ordering, time::Instant};
-const BAR: f32 = 218.;
+const BAR: f32 = 264.;
+const DRAWER_FRACTION: f32 = 0.42;
+fn sidebar_fits(width: f32) -> bool {
+    width * (1. - DRAWER_FRACTION) - BAR >= 510.
+}
 fn folder(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
@@ -23,7 +33,7 @@ fn shorten(s: &str, n: usize) -> String {
         s.into()
     }
 }
-fn row(ui: &mut Ui, id: impl std::hash::Hash, r: Rect, enabled: bool) -> Response {
+fn row(ui: &Ui, id: impl std::hash::Hash, r: Rect, enabled: bool) -> Response {
     ui.interact(
         r,
         ui.id().with(id),
@@ -45,7 +55,7 @@ fn space(ui: &mut Ui, r: Rect) -> Ui {
             .max_rect(r)
             .layout(Layout::top_down(Align::Min)),
     );
-    inner.set_clip_rect(r);
+    inner.set_clip_rect(r.intersect(ui.clip_rect()));
     inner
 }
 fn text(p: &Painter, at: Pos2, label: &str, size: f32, col: Color32) {
@@ -56,6 +66,67 @@ fn text(p: &Painter, at: Pos2, label: &str, size: f32, col: Color32) {
         FontId::proportional(size),
         col,
     );
+}
+// Use the actual font metrics, including proportional and fallback glyphs.
+pub(crate) fn line(p: &Painter, at: Pos2, width: f32, label: &str, font: FontId, color: Color32) {
+    let mut job = text::LayoutJob::simple_singleline(
+        label.lines().next().unwrap_or_default().into(),
+        font,
+        color,
+    );
+    job.wrap = text::TextWrapping::truncate_at_width(width.max(0.));
+    let g = p.layout_job(job);
+    p.galley(at - vec2(0., g.size().y * 0.5), g, color);
+}
+fn composer_colors(light: bool) -> Palette {
+    let mut c = colors(light);
+    if !light {
+        c.faint = Color32::from_rgb(107, 107, 117);
+        c.ink = Color32::from_rgb(237, 237, 239);
+        c.muted = Color32::from_rgb(155, 155, 164);
+        c.edge = Color32::from_rgb(39, 39, 45);
+        c.hover = Color32::from_rgb(41, 41, 46);
+    }
+    c
+}
+fn chip_hover(ui: &Ui, hit: &Response, reduced: bool) -> f32 {
+    if reduced {
+        return f32::from(hit.hovered());
+    }
+    ui.ctx().animate_bool_with_time_and_easing(
+        hit.id.with("hover"),
+        hit.hovered(),
+        0.12,
+        emath::easing::quadratic_out,
+    )
+}
+fn chip_tint(ui: &Ui, hit: &Response, reduced: bool, c: Palette) -> Color32 {
+    c.muted.lerp_to_gamma(c.ink, chip_hover(ui, hit, reduced))
+}
+fn chip(ui: &Ui, hit: &Response, reduced: bool, c: Palette) -> Color32 {
+    let hover = chip_hover(ui, hit, reduced);
+    if hover > 0. {
+        ui.painter()
+            .rect_filled(hit.rect, 7., c.hover.gamma_multiply(hover));
+    }
+    c.muted.lerp_to_gamma(c.ink, hover)
+}
+fn provider_icon(p: &Painter, dot: Pos2, provider: crate::provider::Provider, c: Palette) {
+    match provider {
+        crate::provider::Provider::Claude => {
+            for n in 0..7 {
+                let v = Vec2::angled(n as f32 * std::f32::consts::PI / 7.) * 6.;
+                p.line_segment([dot - v, dot + v], Stroke::new(1.3_f32, c.accent));
+            }
+        }
+        crate::provider::Provider::OpenAI => {
+            for n in 0..6 {
+                let v = Vec2::angled(n as f32 * std::f32::consts::TAU / 6.) * 3.5;
+                p.circle_stroke(dot + v, 3.1, Stroke::new(1_f32, c.ink));
+            }
+        }
+        _ => icon(p, dot, Icon::Chat, c.muted),
+    }
 }
 fn glyph(ui: &mut Ui, center: Pos2, id: &str, kind: Icon, c: Palette) -> bool {
     let r = Rect::from_center_size(center, Vec2::splat(28.));
@@ -71,12 +142,26 @@ impl Molt {
         colors(self.prefs.light)
     }
     fn open(&mut self, dialog: Dialog) {
+        self.overlay = Default::default();
         self.picker = ModelPicker::default();
         self.dialog = Some(dialog);
         self.search.clear();
         self.focus = false;
     }
+    fn popup(&mut self, dialog: Dialog, r: Rect) {
+        self.open(dialog);
+        self.overlay.anchor = Some(r);
+    }
+    fn activity(&mut self) {
+        self.bench.hide();
+        self.activity = if self.activity.is_some() {
+            None
+        } else {
+            Some(0)
+        };
+    }
     fn work(&mut self, ctx: &Context, view: View) {
+        self.activity = None;
         let path = self.session().cwd().to_owned();
         self.bench.show_view(ctx, &path, view);
     }
@@ -91,8 +176,28 @@ impl Molt {
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
                 self.open(Dialog::Settings)
             }
+            for (key, view) in [
+                (Key::Num1, View::Files(Default::default())),
+                (Key::Num2, View::History),
+                (Key::Num3, View::Terminal),
+            ] {
+                if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) {
+                    self.work(ctx, view)
+                }
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Num4)) {
+                self.activity()
+            }
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
-                self.sidebar = !self.sidebar;
+                if (self.bench.open || self.activity.is_some())
+                    && !sidebar_fits(ctx.content_rect().width())
+                {
+                    self.activity = None;
+                    self.bench.hide();
+                    self.sidebar = true;
+                } else {
+                    self.sidebar = !self.sidebar;
+                }
             }
         }
         let c = self.palette();
@@ -100,19 +205,22 @@ impl Molt {
             .frame(Frame::NONE.fill(c.bg))
             .show(ctx, |ui| {
                 let mut main = ui.max_rect();
-                let nav = self.sidebar && (!self.bench.open || main.width() > 1030.);
+                let drawer = self.bench.open || self.activity.is_some();
+                let width = main.width() * DRAWER_FRACTION;
+                let nav = self.sidebar && (!drawer || sidebar_fits(main.width()));
                 if nav {
                     self.navigation(ui);
                     main.min.x += BAR;
                 }
-                if self.bench.open {
-                    let width = (main.width() * 0.39).clamp(290., 480.);
+                if drawer {
                     let r = Rect::from_min_max(pos2(main.right() - width, 0.), main.max);
                     main.max.x -= width;
-                    ui.painter().rect_filled(r, 0., c.side);
+                    ui.painter().rect_filled(r, 0., c.bg);
                     ui.painter()
                         .vline(r.left(), r.y_range(), Stroke::new(1_f32, c.edge));
-                    if let Some(attach) = self.bench.panel(&mut space(ui, r.shrink(12.))) {
+                    if let Some(filter) = self.activity {
+                        self.activity_panel(ui, r, filter)
+                    } else if let Some(attach) = self.bench.panel(&mut space(ui, r.shrink(14.))) {
                         self.chats[self.active].draft.push_str(&attach);
                         self.focus = true;
                         self.dirty();
@@ -121,23 +229,25 @@ impl Molt {
                 self.header(ui, main, nav);
                 let empty = self.session().history.is_empty();
                 let review = self.session().review().is_some();
-                let w = (main.width() - 48.).min(704.);
+                let gutter = if main.width() < 515. { 24. } else { 32. };
+                let w = (main.width() - gutter * 2.).min(760.);
                 let x = main.center().x;
                 let editor_height = if review {
                     230.
                 } else {
-                    let font = FontId::proportional(self.prefs.font as f32);
+                    let font = FontId::proportional(self.prefs.font as f32 + 0.5);
                     let measured = ui
                         .painter()
-                        .layout(self.chats[self.active].draft.clone(), font, c.ink, w - 42.)
+                        .layout(self.chats[self.active].draft.clone(), font, c.ink, w - 31.)
                         .size()
                         .y;
-                    65. + measured.clamp(23., 118.)
+                    70. + measured.clamp(24., 118.)
                 };
                 let top = if empty {
-                    (main.center().y + 36.).min(main.bottom() - editor_height - 54.)
+                    (main.center().y + (main.height() * 0.082).min(116.))
+                        .min(main.bottom() - editor_height - 44.)
                 } else {
-                    main.bottom() - editor_height - 40.
+                    main.bottom() - editor_height - 46.
                 };
                 let dock = Rect::from_min_size(pos2(x - w * 0.5, top), vec2(w, editor_height));
                 if empty {
@@ -150,23 +260,24 @@ impl Molt {
                     } else {
                         self.wave = None;
                     }
-                    let mark = welcome(ui, pos2(x, top - 138.), progress, c);
+                    let offset = (top - 112.).clamp(160., 215.);
+                    let mark = welcome(ui, pos2(x, top - offset), progress, c);
                     if mark.clicked() && !self.reduced() {
                         self.wave = Some(Instant::now());
                         ctx.request_repaint();
                     }
-                    ui.painter().text(
-                        pos2(x, top - 88.),
-                        Align2::CENTER_CENTER,
-                        "What are we building?",
-                        FontId::proportional(15.),
-                        c.muted,
+                    tagline(
+                        ui.painter(),
+                        pos2(x, top - offset * 0.59),
+                        if offset < 185. || w < 460. { 29. } else { 36. },
                     );
                     let cwd = self.session().cwd();
-                    let name = shorten(&folder(cwd), 28);
-                    let name = ui.painter().layout_no_wrap(name, bold(13.), c.ink);
+                    let mut name =
+                        text::LayoutJob::simple_singleline(folder(cwd), bold(14.), c.ink);
+                    name.wrap = text::TextWrapping::truncate_at_width(w - 122.);
+                    let name = ui.painter().layout_job(name);
                     let r =
-                        Rect::from_center_size(pos2(x, top - 34.), vec2(113. + name.size().x, 30.));
+                        Rect::from_center_size(pos2(x, top - 39.), vec2(119. + name.size().x, 30.));
                     let picker =
                         row(ui, "project", r, true).on_hover_text(cwd.display().to_string());
                     let p = ui.painter();
@@ -174,21 +285,22 @@ impl Molt {
                         p.rect_filled(r, 8., c.hover);
                     }
                     icon(p, r.left_center() + vec2(16., 0.), Icon::Folder, c.muted);
-                    text(p, r.left_center() + vec2(32., 0.), "Work in", 13., c.muted);
+                    text(p, r.left_center() + vec2(32., 0.), "Work in", 14., c.muted);
                     p.galley(
-                        r.left_center() + vec2(82., -name.size().y * 0.5),
+                        r.left_center() + vec2(87., -name.size().y * 0.5),
                         name,
                         c.ink,
                     );
                     icon(p, r.right_center() - vec2(14., 0.), Icon::Down, c.faint);
                     if picker.clicked() {
-                        self.open(Dialog::Project)
+                        self.popup(Dialog::Project, r)
                     }
                 } else {
                     self.transcript(
                         ui,
+                        main.left(),
                         Rect::from_min_max(
-                            pos2(dock.left(), 59.),
+                            pos2(dock.left(), 69.),
                             dock.right_top() - vec2(0., 16.),
                         ),
                     );
@@ -224,7 +336,7 @@ impl Molt {
         p.rect_filled(Rect::from_min_size(Pos2::ZERO, vec2(BAR, h)), 0., c.side);
         p.vline(BAR, 0.0..=h, Stroke::new(1_f32, c.edge));
         let active_count = (0..self.chats.len())
-            .filter(|&i| self.running(i) || self.chats[i].unread)
+            .filter(|&i| !self.chats[i].archived && (self.running(i) || self.chats[i].unread))
             .count();
         pip(
             &p,
@@ -239,13 +351,13 @@ impl Molt {
             Vec2::ZERO,
         );
         p.text(
-            pos2(49., 29.),
+            pos2(53., 50.),
             Align2::LEFT_CENTER,
             "Molt",
-            bold(18.),
+            wordmark(23.),
             c.ink,
         );
-        if glyph(ui, pos2(BAR - 24., 29.), "Hide sidebar", Icon::Panel, c) {
+        if glyph(ui, pos2(BAR - 26., 51.), "Hide sidebar", Icon::Panel, c) {
             self.sidebar = false;
         }
         for (n, (label, kind, key)) in [
@@ -256,12 +368,21 @@ impl Molt {
         .into_iter()
         .enumerate()
         {
-            let r = Rect::from_min_size(pos2(10., 59. + n as f32 * 32.), vec2(BAR - 20., 30.));
+            let r = Rect::from_min_size(pos2(10., 84. + n as f32 * 41.), vec2(BAR - 20., 37.));
             let res = row(ui, label, r, true);
-            if res.hovered() || (n == 0 && self.session().history.is_empty()) {
+            if res.hovered() || (n == 2 && self.activity.is_some()) {
                 p.rect_filled(r, 7., c.hover);
             }
-            icon(&p, r.left_center() + vec2(17., 0.), kind, c.muted);
+            icon(
+                &p,
+                r.left_center() + vec2(17., 0.),
+                kind,
+                if n == 2 && active_count > 0 {
+                    Color32::from_rgb(174, 119, 235)
+                } else {
+                    c.muted
+                },
+            );
             text(&p, r.left_center() + vec2(35., 0.), label, 13., c.ink);
             if n != 2 {
                 let modifier = if cfg!(target_os = "macos") {
@@ -282,20 +403,20 @@ impl Molt {
                     Align2::RIGHT_CENTER,
                     active_count,
                     bold(12.),
-                    c.accent,
+                    Color32::from_rgb(195, 115, 235),
                 );
             }
             if res.clicked() {
                 match n {
                     0 => self.new_chat(self.session().cwd().to_owned()),
                     1 => self.open(Dialog::Search),
-                    _ => self.open(Dialog::Activity),
+                    _ => self.activity(),
                 }
             }
         }
         let mut list = space(
             ui,
-            Rect::from_min_max(pos2(10., 173.), pos2(BAR - 7., h - 55.)),
+            Rect::from_min_max(pos2(10., 226.), pos2(BAR - 7., h - 55.)),
         );
         ScrollArea::vertical()
             .id_salt("projects")
@@ -333,7 +454,10 @@ impl Molt {
                 ) {
                     self.pick_folder()
                 }
-                for path in self.projects() {
+                for (i, path) in self.projects().into_iter().enumerate() {
+                    if i > 0 {
+                        ui.add_space(6.);
+                    }
                     let (r, _) = ui.allocate_exact_size(vec2(BAR - 20., 30.), Sense::hover());
                     let mut hit = r;
                     hit.max.x -= 30.;
@@ -350,14 +474,19 @@ impl Molt {
                     icon(
                         ui.painter(),
                         r.left_center() + vec2(16., 0.),
-                        Icon::Folder,
+                        if res.hovered() || folded {
+                            if folded { Icon::Right } else { Icon::Down }
+                        } else {
+                            Icon::Folder
+                        },
                         color,
                     );
-                    text(
-                        &ui.painter().with_clip_rect(hit.intersect(ui.clip_rect())),
+                    line(
+                        ui.painter(),
                         r.left_center() + vec2(32., 0.),
-                        &shorten(&folder(&path), 20),
-                        13.,
+                        hit.width() - 36.,
+                        &folder(&path),
+                        FontId::proportional(13.),
                         color,
                     );
                     if res.clicked() {
@@ -367,13 +496,15 @@ impl Molt {
                             self.collapsed.insert(path.clone());
                         }
                     }
-                    if glyph(
-                        ui,
-                        r.right_center() - vec2(14., 0.),
-                        &format!("New in {}", path.display()),
-                        Icon::Plus,
-                        c,
-                    ) {
+                    if ui.rect_contains_pointer(r)
+                        && glyph(
+                            ui,
+                            r.right_center() - vec2(14., 0.),
+                            &format!("New in {}", path.display()),
+                            Icon::Plus,
+                            c,
+                        )
+                    {
                         self.collapsed.remove(&path);
                         self.new_chat(path.clone());
                     }
@@ -410,7 +541,27 @@ impl Molt {
                     }
                 }
             });
-        let r = Rect::from_min_size(pos2(10., h - 44.), vec2(BAR - 20., 33.));
+        let r = Rect::from_min_size(pos2(10., h - 47.), vec2(107., 33.));
+        let plan = r.translate(vec2(113., 0.));
+        let hit = row(ui, "plan", plan, true);
+        if hit.hovered() {
+            p.rect_filled(plan, 8., c.hover);
+        }
+        p.circle_stroke(
+            plan.left_center() + vec2(15., 0.),
+            5.,
+            Stroke::new(2_f32, c.muted),
+        );
+        text(
+            &p,
+            plan.left_center() + vec2(28., 0.),
+            "Claude plan",
+            12.,
+            c.muted,
+        );
+        if hit.clicked() {
+            self.popup(Dialog::Plan, plan)
+        }
         let res = row(ui, "settings", r, true);
         if res.hovered() {
             p.rect_filled(r, 7., c.hover);
@@ -425,14 +576,20 @@ impl Molt {
         let c = self.palette();
         let chat = &self.chats[idx];
         let (r, _) = ui.allocate_exact_size(vec2(BAR - 20., 28.), Sense::hover());
-        let response = row(ui, ("chat", idx), r, true).on_hover_text(format!(
+        let show_more = ui.rect_contains_pointer(r)
+            || (self.dialog == Some(Dialog::Session) && self.overlay.session == Some(idx));
+        let mut target = r;
+        if show_more {
+            target.max.x -= 29.;
+        }
+        let response = row(ui, ("chat", idx), target, true).on_hover_text(format!(
             "{}\n{} · {}",
             chat.title(),
             chat.session.model.provider.name(),
             chat.session.cwd().display()
         ));
         let p = ui.painter();
-        if response.hovered() || idx == self.active {
+        if show_more || idx == self.active {
             p.rect_filled(r, 7., c.hover);
         }
         let dot = r.left_center() + vec2(16., 0.);
@@ -446,85 +603,129 @@ impl Molt {
                     c.accent
                 },
             );
-        } else {
-            icon(p, dot, Icon::Chat, c.faint);
+        } else if chat.pinned {
+            icon(p, dot, Icon::Pin, c.faint);
         }
-        let clipped = p.with_clip_rect(r.shrink2(vec2(5., 0.)).intersect(ui.clip_rect()));
-        text(
-            &clipped,
+        let mins = crate::now().saturating_sub(chat.updated) / 60;
+        let age = match mins {
+            0 => "now".into(),
+            1..60 => format!("{mins}m"),
+            60..1440 => format!("{}h", mins / 60),
+            _ => format!("{}d", mins / 1440),
+        };
+        let right = r.right_center() - vec2(15., 0.);
+        let menu = if show_more {
+            let hit = row(
+                ui,
+                ("menu", idx),
+                Rect::from_center_size(right, Vec2::splat(27.)),
+                true,
+            );
+            icon(
+                p,
+                right,
+                Icon::More,
+                if hit.hovered() { c.ink } else { c.muted },
+            );
+            hit.on_hover_text("Conversation actions").clicked()
+        } else {
+            p.text(
+                r.right_center() - vec2(7., 0.),
+                Align2::RIGHT_CENTER,
+                age,
+                FontId::proportional(11.),
+                c.faint,
+            );
+            false
+        };
+        line(
+            p,
             r.left_center() + vec2(31., 0.),
-            &shorten(chat.title(), 24),
-            12.5,
+            r.width() - 74.,
+            chat.title(),
+            FontId::proportional(12.5),
             if idx == self.active { c.ink } else { c.muted },
         );
-        if response.clicked() || response.secondary_clicked() {
+        if menu || response.secondary_clicked() {
+            self.popup(Dialog::Session, r);
+            self.overlay.session = Some(idx);
+        } else if response.clicked() && idx != self.active {
             self.select(idx);
-            if response.secondary_clicked() {
-                self.open(Dialog::Session)
-            }
         }
     }
     fn header(&mut self, ui: &mut Ui, main: Rect, nav: bool) {
         let c = self.palette();
         let mut x = main.left() + 20.;
         if !nav {
-            if glyph(ui, pos2(x + 5., 26.), "Show sidebar", Icon::Panel, c) {
+            if cfg!(target_os = "macos") {
+                x += 70.;
+            }
+            if glyph(ui, pos2(x + 5., 31.), "Show sidebar", Icon::Panel, c) {
                 self.sidebar = true;
-                self.bench.open = false;
+                self.activity = None;
+                self.bench.hide();
             }
             x += 28.;
         }
-        let r = Rect::from_min_max(pos2(x, 7.), pos2(main.right() - 120., 46.));
-        let res = row(ui, "session", r, true);
-        let p = ui.painter().with_clip_rect(r);
         let chat = &self.chats[self.active];
         let empty = chat.session.history.is_empty();
+        let width = (main.right() - 120. - x).max(0.);
+        let r = Rect::from_min_size(pos2(x, 6.), vec2(width, 50.));
+        let p = ui.painter();
         if !empty {
-            text(&p, pos2(x, 15.), &folder(chat.session.cwd()), 11., c.faint);
+            line(
+                p,
+                pos2(x, 20.),
+                width,
+                &folder(chat.session.cwd()),
+                FontId::proportional(11.5),
+                c.faint,
+            );
         }
-        p.text(
-            pos2(x, if empty { 26. } else { 33. }),
-            Align2::LEFT_CENTER,
-            shorten(chat.title(), 72),
+        line(
+            p,
+            pos2(x, if empty { 31. } else { 40. }),
+            width,
+            chat.title(),
             bold(13.),
             c.ink,
         );
-        if res.on_hover_text("Conversation details").clicked()
-            || glyph(
-                ui,
-                pos2(main.right() - 96., 26.),
-                "Session menu",
-                Icon::More,
-                c,
+        let res = ui.interact(r, ui.id().with("session"), Sense::click_and_drag());
+        if res.drag_started() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        let tooltip = format!("{}\n{}", chat.title(), chat.session.cwd().display());
+        let menu = pos2(main.right() - 102., 31.);
+        if glyph(ui, menu, "Session menu", Icon::More, c) || res.on_hover_text(tooltip).clicked() {
+            self.popup(
+                Dialog::Session,
+                Rect::from_center_size(menu, Vec2::splat(28.)),
             )
-        {
-            self.open(Dialog::Session)
+        }
+        let actions = menu + vec2(39., 0.);
+        if glyph(ui, actions, "Project actions", Icon::Work, c) {
+            self.popup(
+                Dialog::Actions,
+                Rect::from_center_size(actions, Vec2::splat(28.)),
+            )
         }
         if glyph(
             ui,
-            pos2(main.right() - 62., 26.),
-            "Changes & Git",
-            Icon::Branch,
+            pos2(main.right() - 28., 31.),
+            "Side panel",
+            Icon::SidebarRight,
             c,
         ) {
-            self.work(ui.ctx(), View::Changes)
-        }
-        if glyph(
-            ui,
-            pos2(main.right() - 28., 26.),
-            "Workspace files",
-            Icon::Panel,
-            c,
-        ) {
-            if self.bench.open {
-                self.bench.open = false;
-                self.bench.confirm = None;
+            if self.bench.open || self.activity.is_some() {
+                self.activity = None;
+                self.bench.hide();
             } else {
                 self.work(ui.ctx(), View::Files(Default::default()))
             }
         }
     }
-    fn transcript(&self, ui: &mut Ui, r: Rect) {
+    fn transcript(&self, ui: &mut Ui, left: f32, r: Rect) {
+        let jump = self.turn_rail(ui, left, r);
         let c = self.palette();
         let size = self.prefs.font as f32;
         ScrollArea::vertical()
@@ -532,15 +733,18 @@ impl Molt {
             .stick_to_bottom(true)
             .auto_shrink([false, false])
             .show(&mut space(ui, r), |ui| {
-                ui.set_max_width(r.width() - 12.);
+                ui.set_max_width(r.width());
                 for (idx, entry) in self.session().history.iter().enumerate() {
                     ui.push_id((self.active, idx), |ui| {
+                        if jump == Some(idx) {
+                            ui.scroll_to_cursor(Some(Align::TOP));
+                        }
                         match entry.role {
                             Role::User => {
                                 Frame::new()
                                     .fill(c.raised)
                                     .corner_radius(10.)
-                                    .inner_margin(11.)
+                                    .inner_margin(Margin::symmetric(14, 11))
                                     .show(ui, |ui| {
                                         ui.set_min_width(ui.available_width());
                                         ui.add(
@@ -584,47 +788,74 @@ impl Molt {
                                 );
                             }
                             Role::Assistant => {
-                                ui.add(
-                                    Label::new(RichText::new(&entry.text).size(size))
-                                        .wrap()
-                                        .selectable(true),
-                                );
-                                if ui.small_button("Copy").clicked() {
+                                reply::show(ui, &entry.text, size, c);
+                                if ui
+                                    .add(
+                                        Button::new(
+                                            RichText::new("Copy reply").color(c.faint).size(12.),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .clicked()
+                                {
                                     ui.ctx().copy_text(entry.text.clone());
                                 }
                             }
                         }
-                        ui.add_space(9.);
+                        ui.add_space(if self.prefs.compact { 3. } else { 10. });
                     });
                 }
             });
     }
     fn composer(&mut self, ui: &mut Ui, r: Rect) {
-        let c = self.palette();
+        let c = composer_colors(self.prefs.light);
+        let reduced = self.reduced();
         let running = self.workers.contains_key(&self.active);
         let id = Id::new(("draft", self.active));
+        if self.dialog.is_some() {
+            ui.memory_mut(|m| m.surrender_focus(id));
+        }
         let p = ui.painter().clone();
-        if self.focus && self.dialog.is_none() {
+        let restore_focus = self.focus && self.dialog.is_none() && self.bench.confirm.is_none();
+        if restore_focus {
             ui.memory_mut(|m| m.request_focus(id));
-            self.focus = false;
         }
         let focused = ui.memory(|m| m.has_focus(id));
-        let send_key=self.dialog.is_none() && focused && ui.input(|i|i.events.iter().any(|e|matches!(e,Event::Key{key:Key::Enter,pressed:true,repeat:false,modifiers,..} if modifiers.is_none())));
+        let send_key = self.dialog.is_none() && focused && ui.input(|i| {
+            i.events.iter().any(|e|matches!(e,Event::Key{key:Key::Enter,pressed:true,repeat:false,modifiers,..} if modifiers.is_none()))
+        });
+        let active = focused && !self.chats[self.active].draft.is_empty();
+        let focus = if reduced {
+            f32::from(active)
+        } else {
+            ui.ctx().animate_bool_with_time_and_easing(
+                id.with("ring"),
+                active,
+                0.18,
+                emath::easing::quadratic_out,
+            )
+        };
         p.rect_filled(
             r.translate(vec2(0., 3.)),
             15.,
-            Color32::from_black_alpha(20),
+            Color32::from_black_alpha(10),
         );
         p.rect(
             r,
-            15.,
+            16.,
             c.raised,
-            Stroke::new(1_f32, if focused { c.faint } else { c.edge }),
+            Stroke::new(1_f32, c.edge.lerp_to_gamma(c.faint, focus)),
             StrokeKind::Inside,
         );
-        let inner = Rect::from_min_max(r.min + vec2(14., 11.), r.max - vec2(14., 43.));
+        let inner = Rect::from_min_max(r.min + vec2(13., 17.), r.max - vec2(10., 43.));
+        if row(ui, ("editor-background", self.active), inner, true)
+            .on_hover_cursor(CursorIcon::Text)
+            .clicked()
+        {
+            self.focus = true;
+        }
         let chat = &mut self.chats[self.active];
-        let changed = ScrollArea::vertical()
+        let editor = ScrollArea::vertical()
             .id_salt(("editor", self.active))
             .show(&mut space(ui, inner), |ui| {
                 ui.add(
@@ -633,21 +864,29 @@ impl Molt {
                         .desired_width(f32::INFINITY)
                         .desired_rows(1)
                         .frame(false)
-                        .font(FontId::proportional(self.prefs.font as f32))
+                        .font(FontId::proportional(self.prefs.font as f32 + 0.5))
                         .hint_text(RichText::new("Ask anything, or describe a task").color(c.faint))
                         .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
                 )
-                .changed()
             })
             .inner;
-        if changed {
+        // On the first frame after a modal closes egui still guards its layer.
+        // Request after registration as well, so the next keystroke goes to the draft.
+        if restore_focus {
+            editor.request_focus();
+            self.focus = false;
+        }
+        if editor.changed() {
             self.dirty();
         }
-        let center = r.right_bottom() - vec2(24., 23.);
+        let center = r.right_bottom() - vec2(26., 24.);
         let y = center.y;
         let left = r.left();
-        let valid = self.session().model.valid();
-        let ready = valid && !self.chats[self.active].draft.trim().is_empty();
+        let valid = self.session().model.valid()
+            && crate::provider::Provider::ACTIVE.contains(&self.session().model.provider);
+        let ready = valid
+            && self.bench.confirm.is_none()
+            && !self.chats[self.active].draft.trim().is_empty();
         let send = row(
             ui,
             ("send", self.active, running),
@@ -657,13 +896,17 @@ impl Molt {
         p.rect_filled(
             send.rect,
             9.,
-            if ready || running { CORAL } else { c.hover },
+            if ready || running {
+                c.ink
+            } else {
+                c.ink.gamma_multiply(0.28)
+            },
         );
         icon(
             &p,
             center,
             if running { Icon::Stop } else { Icon::Arrow },
-            if ready || running { COAL } else { c.muted },
+            c.bg,
         );
         let clicked = send
             .on_hover_text(if running {
@@ -672,36 +915,50 @@ impl Molt {
                 "Send (Enter)"
             })
             .clicked();
-        if glyph(
+        let attach = row(
             ui,
-            pos2(left + 22., y),
-            "Attach project text",
-            Icon::Plus,
-            c,
-        ) {
+            "attach",
+            Rect::from_center_size(pos2(left + 23., y), Vec2::splat(28.)),
+            true,
+        );
+        let tint = chip(ui, &attach, reduced, c);
+        icon(&p, attach.rect.center(), Icon::Plus, tint);
+        if attach.on_hover_text("Attach project text").clicked() {
             self.work(ui.ctx(), View::Files(Default::default()));
+        }
+        if !cfg!(test) {
+            self.bench
+                .branch_hint(ui.ctx(), self.chats[self.active].session.cwd());
         }
         let branch = if self.bench.branch.is_empty() {
             "Git".into()
         } else {
-            shorten(&self.bench.branch, 10)
+            self.bench.branch.clone()
         };
-        let branch_w = if r.width() < 530. { 55. } else { 100. };
-        let git = Rect::from_min_size(pos2(left + 41., y - 13.), vec2(branch_w, 26.));
+        let branch_w = if self.bench.branch.is_empty() {
+            68.
+        } else {
+            (p.layout_no_wrap(branch.clone(), FontId::proportional(12.5), c.muted)
+                .size()
+                .x
+                + 52.)
+                .min(if r.width() < 530. { 82. } else { 145. })
+        };
+        let git = Rect::from_min_size(pos2(left + 43., y - 13.), vec2(branch_w, 26.));
         let branch_select = row(ui, "branch", git, true);
-        if branch_select.hovered() {
-            p.rect_filled(git, 6., c.hover);
-        }
-        icon(&p, git.left_center() + vec2(11., 0.), Icon::Branch, c.muted);
-        text(
-            &p.with_clip_rect(git),
-            git.left_center() + vec2(25., 0.),
+        let tint = chip(ui, &branch_select, reduced, c);
+        icon(&p, git.left_center() + vec2(15., 0.), Icon::Branch, tint);
+        line(
+            &p,
+            git.left_center() + vec2(28., 0.),
+            branch_w - 47.,
             &branch,
-            12.,
-            c.muted,
+            FontId::proportional(12.5),
+            tint,
         );
+        icon(&p, git.right_center() - vec2(12., 0.), Icon::Down, c.faint);
         if branch_select
-            .on_hover_text("Git status and branches")
+            .on_hover_text(format!("{branch} · Git status and branches"))
             .clicked()
         {
             self.work(ui.ctx(), View::Changes);
@@ -719,11 +976,9 @@ impl Molt {
             ),
         );
         let access = row(ui, "access", rect, !running);
-        if access.hovered() {
-            p.rect_filled(rect, 6., c.hover);
-        }
+        let control = chip(ui, &access, reduced, c);
         let tint = if policy == crate::Policy::Ask {
-            c.muted
+            control
         } else {
             c.accent
         };
@@ -736,14 +991,9 @@ impl Molt {
             tint,
         );
         if access.on_hover_text(policy.description()).clicked() {
-            self.open(Dialog::Policy);
+            self.popup(Dialog::Policy, rect);
         }
         let model = &self.session().model;
-        let effort = if model.effort == "auto" {
-            String::new()
-        } else {
-            format!(" · {}", model.effort)
-        };
         let caption = if running {
             let w = &self.workers[&self.active];
             if w.stop.load(Ordering::Relaxed) {
@@ -754,30 +1004,42 @@ impl Molt {
                 format!("{} working…", model.provider.name())
             }
         } else {
-            format!("{}{effort}", model.label())
+            model.label().into()
         };
-        let name = p.layout_no_wrap(caption, FontId::proportional(12.5), c.ink);
-        let right = center.x - 22.;
-        let width = (name.size().x + 47.).min(right - rect.right() - 4.);
+        let right = center.x - 21.;
+        let available = right - rect.right() - 6.;
+        let font = FontId::proportional(12.5);
+        let effort = (!running && model.effort != "auto" && !model.efforts().is_empty())
+            .then(|| {
+                p.layout_no_wrap(
+                    crate::provider::effort_name(&model.effort).into(),
+                    font.clone(),
+                    c.muted,
+                )
+            })
+            .filter(|g| available > g.size().x + 150.);
+        let effort_w = effort.as_ref().map_or(0., |g| g.size().x + 5.);
+        let mut job = text::LayoutJob::simple_singleline(caption, font, c.ink);
+        job.wrap = text::TextWrapping::truncate_at_width((available - 53. - effort_w).max(1.));
+        let name = p.layout_job(job);
+        let width = (name.size().x + 53. + effort_w).min(available);
         let picker = Rect::from_min_size(pos2(right - width, y - 13.), vec2(width, 26.));
         let pick = row(ui, "model", picker, !running);
-        if pick.hovered() {
-            p.rect_filled(picker, 6., c.hover);
+        chip(ui, &pick, reduced, c);
+        provider_icon(&p, picker.left_center() + vec2(17., 0.), model.provider, c);
+        let at = picker.left_center() + vec2(30., 0.);
+        if let Some(effort) = effort {
+            p.galley(
+                at + vec2(name.size().x + 5., -effort.size().y / 2.),
+                effort,
+                c.muted,
+            );
         }
-        let dot = picker.left_center() + vec2(12., 0.);
-        for n in 0..6 {
-            let v = Vec2::angled(n as f32 * std::f32::consts::PI / 6.) * 5.5;
-            p.line_segment([dot - v, dot + v], Stroke::new(1.4_f32, c.accent));
-        }
-        p.with_clip_rect(picker.shrink2(vec2(20., 0.))).galley(
-            picker.left_center() + vec2(23., -name.size().y * 0.5),
-            name,
-            c.ink,
-        );
+        p.galley(at - vec2(0., name.size().y / 2.), name, c.ink);
         if !running {
             icon(
                 &p,
-                picker.right_center() - vec2(11., 0.),
+                picker.right_center() - vec2(12., 0.),
                 Icon::Down,
                 c.faint,
             );
@@ -786,21 +1048,27 @@ impl Molt {
             .on_hover_text(format!("{} · {}", model.provider.name(), model.id))
             .clicked()
         {
-            self.open(Dialog::Model);
+            self.popup(Dialog::Model, picker);
         }
         let m = &self.session().meter;
         let hint = if !valid {
-            "Choose a valid model ID"
+            "Select a supported provider in a new chat"
+        } else if self.bench.confirm.is_some() {
+            "Review the Git action first"
         } else if running {
             "Esc stops"
+        } else if self.session().model.is_fable() {
+            "Fable · Max or Pro usage credits"
+        } else if self.session().model.effort == "ultracode" {
+            "Ultracode requested · Tools restricted"
         } else {
-            "Enter sends   ·   Shift + Enter new line"
+            "Enter sends · Shift+Enter new line"
         };
-        text(&p, r.left_bottom() + vec2(5., 16.), hint, 11., c.faint);
+        text(&p, r.left_bottom() + vec2(6., 15.), hint, 11.5, c.faint);
         let usage = if m.calls > 0 {
             format!("{} tokens   ·   {}s", m.tokens, m.elapsed_s)
         } else {
-            self.session().model.provider.name().into()
+            String::new()
         };
         p.text(
             r.right_bottom() + vec2(-5., 16.),
@@ -810,14 +1078,15 @@ impl Molt {
             c.faint,
         );
         let stats = Rect::from_min_size(r.right_bottom() + vec2(-153., 4.), vec2(153., 24.));
-        if row(ui, "usage", stats, true)
-            .on_hover_text(format!(
-                "{} calls · {} last input tokens · View usage",
-                m.calls, m.context
-            ))
-            .clicked()
+        if m.calls > 0
+            && row(ui, "usage", stats, true)
+                .on_hover_text(format!(
+                    "{} calls · {} last input tokens · View usage",
+                    m.calls, m.context
+                ))
+                .clicked()
         {
-            self.page = 3;
+            self.page = Page::Usage;
             self.open(Dialog::Settings);
         }
         if running {
@@ -829,11 +1098,29 @@ impl Molt {
             && self.bench.confirm.is_none()
             && (clicked || send_key)
         {
-            let chat = &mut self.chats[self.active];
-            let job = chat.session.submit(std::mem::take(&mut chat.draft));
-            self.launch(ui.ctx(), self.active, job);
-            self.focus = true;
+            if self.session().model.is_fable() {
+                self.open(Dialog::Fable);
+                self.start_fable_check(ui.ctx());
+            } else {
+                self.send_draft(ui.ctx(), None);
+            }
         }
+    }
+    fn send_draft(&mut self, ctx: &Context, tier: Option<crate::provider::Tier>) {
+        if self.running(self.active)
+            || self.bench.confirm.is_some()
+            || self.session().model.is_fable() != tier.is_some()
+        {
+            return;
+        }
+        let chat = &mut self.chats[self.active];
+        if chat.draft.trim().is_empty() {
+            return;
+        }
+        self.prefs.remember(&chat.session.model);
+        let job = chat.session.submit(std::mem::take(&mut chat.draft), tier);
+        self.launch(ctx, self.active, job);
+        self.focus = true;
     }
     fn approval(&mut self, ui: &mut Ui, r: Rect) {
         let c = self.palette();
@@ -899,7 +1186,7 @@ impl Molt {
                     .add_enabled(
                         readable && self.dialog.is_none() && self.bench.confirm.is_none(),
                         Button::new(RichText::new("Run once").font(bold(14.)).color(COAL))
-                            .fill(c.accent)
+                            .fill(if self.prefs.light { CORAL } else { c.accent })
                             .corner_radius(9.)
                             .min_size(vec2(104., 34.)),
                     )
@@ -914,11 +1201,11 @@ impl Molt {
                     .clicked();
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let note = if readable {
-                        "Output goes to the selected provider."
+                        "Output is sent to the provider."
                     } else {
-                        "Cannot display every character. Deny to continue."
+                        "Unsupported characters. Deny to continue."
                     };
-                    ui.label(RichText::new(note).size(13.).color(c.muted));
+                    ui.add(Label::new(RichText::new(note).size(12.).color(c.muted)).wrap());
                 });
             })
         });
@@ -1003,7 +1290,7 @@ mod tests {
     fn navigation_does_not_move_a_review() {
         let (ctx, mut app) = fixture();
         let session = &mut app.chats[0].session;
-        session.submit("fixture".into());
+        session.submit("fixture".into(), None);
         let text = json!({"molt":"shell","command":"echo fixture","timeout_s":4});
         let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
         session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
@@ -1021,7 +1308,7 @@ mod tests {
         for allow in [false, true] {
             let (ctx, mut app) = fixture();
             let session = &mut app.chats[0].session;
-            session.submit("fixture".into());
+            session.submit("fixture".into(), None);
             let text = json!({"molt":"shell","command":"echo molt-test","timeout_s":4});
             let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
             session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
@@ -1070,5 +1357,403 @@ mod tests {
                 assert_eq!(app.session().history.last().unwrap().text, "Stopped");
             }
         }
+    }
+    fn center(output: &FullOutput, label: &str) -> Pos2 {
+        output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == label => {
+                    let p = t.pos + t.galley.size() * 0.5;
+                    s.clip_rect.contains(p).then_some(p)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Not visible at minimum size: {label}"))
+    }
+    fn click(app: &mut Molt, ctx: &Context, label: &str) {
+        for _ in 0..4 {
+            frame(app, ctx, vec![]);
+        }
+        let pos = center(&frame(app, ctx, vec![]), label);
+        for pressed in [true, false] {
+            frame(
+                app,
+                ctx,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    }
+    #[test]
+    fn anchored_picker_changes_provider_only_before_first_message() {
+        let (ctx, mut app) = fixture();
+        app.chats[0].session.policy = crate::Policy::Inspect;
+        click(&mut app, &ctx, "Claude Sonnet 5.5");
+        assert!(app.dialog == Some(Dialog::Model));
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        frame(&mut app, &ctx, vec![Event::Text("Ollama".into())]);
+        assert_eq!(
+            app.session().model.provider,
+            crate::provider::Provider::Claude
+        );
+        click(&mut app, &ctx, "qwen3-coder:30b");
+        assert_eq!(
+            app.session().model.provider,
+            crate::provider::Provider::Ollama
+        );
+        assert_eq!(app.session().policy, crate::Policy::Ask);
+        assert!(app.dialog.is_none());
+        app.chats[0].session.submit("test".into(), None);
+        app.chats[0].session.end("Stopped".into());
+        click(&mut app, &ctx, "qwen3-coder:30b");
+        for _ in 0..5 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let output = frame(&mut app, &ctx, vec![]);
+        center(&output, "List models");
+        frame(&mut app, &ctx, vec![Event::Text("Claude".into())]);
+        let output = frame(&mut app, &ctx, vec![]);
+        center(&output, "No matching models");
+        frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+        assert!(app.dialog == Some(Dialog::Model));
+        assert_eq!(
+            app.session().model.provider,
+            crate::provider::Provider::Ollama
+        );
+        frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+        assert!(app.dialog.is_none());
+        assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn pro_credit_consent_is_cancelable_and_required_for_every_draft() {
+        use crate::provider::Tier;
+        let (ctx, mut app) = fixture();
+        app.chats[0].session.model = crate::Model::default().with_id("claude-fable-5-2");
+        app.chats[0].draft = "keep until confirmed".into();
+        let press_enter = |app: &mut Molt, ctx: &Context| {
+            let event = key(Key::Enter, Modifiers::NONE);
+            let mut release = event.clone();
+            if let Event::Key { pressed, .. } = &mut release {
+                *pressed = false;
+            }
+            frame(app, ctx, vec![event, release])
+        };
+        for outcome in [
+            Ok(Tier::Pro),
+            Ok(Tier::Max),
+            Err("No subscription".into()),
+            Ok(Tier::Pro),
+        ] {
+            frame(&mut app, &ctx, vec![]);
+            press_enter(&mut app, &ctx);
+            assert!(app.dialog == Some(Dialog::Fable));
+            app.simulate_tier(outcome.clone());
+            for _ in 0..4 {
+                frame(&mut app, &ctx, vec![]);
+            }
+            let output = press_enter(&mut app, &ctx);
+            center(
+                &output,
+                match outcome {
+                    Ok(Tier::Pro) => "Use credits for this turn",
+                    Ok(Tier::Max) => "Send with Max",
+                    Err(_) => "No subscription",
+                },
+            );
+            assert!(app.session().history.is_empty() && app.workers.is_empty());
+            click(&mut app, &ctx, "Cancel");
+            assert!(app.dialog.is_none());
+            assert_eq!(app.chats[0].draft, "keep until confirmed");
+        }
+        frame(&mut app, &ctx, vec![]);
+        press_enter(&mut app, &ctx);
+        app.simulate_tier(Ok(Tier::Pro));
+        click(&mut app, &ctx, "Use credits for this turn");
+        assert!(app.dialog.is_none());
+        assert_eq!(app.session().history[0].text, "keep until confirmed");
+        assert!(app.chats[0].draft.is_empty());
+    }
+    #[test]
+    fn more_models_and_ultracode_do_not_send_or_leak_to_openai() {
+        use crate::provider::Provider;
+        let (ctx, mut app) = fixture();
+        app.chats[0].draft = "unsent".into();
+        click(&mut app, &ctx, "Claude Sonnet 5.5");
+        click(&mut app, &ctx, "More models");
+        click(&mut app, &ctx, "Claude Fable 5.1");
+        assert_eq!(app.session().model.id, "claude-fable-5-1");
+        click(&mut app, &ctx, "Claude Fable 5.1");
+        click(&mut app, &ctx, "Ultracode");
+        assert_eq!(app.session().model.effort, "ultracode");
+        assert_eq!(
+            app.session().model.with_id("claude-opus-4-6").effort,
+            "high"
+        );
+        click(&mut app, &ctx, "Claude Fable 5.1");
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        frame(&mut app, &ctx, vec![Event::Text("Codex".into())]);
+        click(&mut app, &ctx, "GPT-6.3 Astra");
+        assert_eq!(app.session().model.provider, Provider::OpenAI);
+        assert_eq!(app.session().model.effort, "high");
+        assert!(!app.session().model.supports_ultracode());
+        assert_eq!(app.chats[0].draft, "unsent");
+        assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn connection_cards_cannot_change_model_or_start_jobs() {
+        let (ctx, mut app) = fixture();
+        let original = app.prefs.model.clone();
+        click(&mut app, &ctx, "Settings");
+        click(&mut app, &ctx, "Models");
+        click(&mut app, &ctx, "+   Add connection");
+        for name in ["Codex / ChatGPT", "Gemini / Antigravity"] {
+            click(&mut app, &ctx, name);
+            assert_eq!(app.prefs.model, original);
+            assert_eq!(app.session().model, original);
+            assert!(app.workers.is_empty());
+        }
+        for page in [
+            Page::General,
+            Page::Appearance,
+            Page::Shortcuts,
+            Page::Context,
+            Page::Mcp,
+            Page::Skills,
+            Page::Usage,
+            Page::Workspaces,
+            Page::Trash,
+            Page::About,
+        ] {
+            app.page = page;
+            frame(&mut app, &ctx, vec![]);
+        }
+        assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn go_anywhere_keyboard_action_and_drawer_do_not_send_draft() {
+        let (ctx, mut app) = fixture();
+        app.chats[0].draft = "do not send".into();
+        frame(&mut app, &ctx, vec![key(Key::K, Modifiers::COMMAND)]);
+        for _ in 0..5 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        frame(&mut app, &ctx, vec![Event::Text("activity".into())]);
+        frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+        assert!(app.dialog.is_none());
+        assert_eq!(app.activity, Some(0));
+        click(&mut app, &ctx, "Needs review");
+        assert_eq!(app.activity, Some(2));
+        assert!(app.workers.is_empty());
+        assert_eq!(app.chats[0].draft, "do not send");
+    }
+    #[test]
+    fn model_search_keyboard_commits_once_without_sending() {
+        let (ctx, mut app) = fixture();
+        app.chats[0].draft = "keep this".into();
+        click(&mut app, &ctx, "Claude Sonnet 5.5");
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        frame(&mut app, &ctx, vec![Event::Text("Fable".into())]);
+        frame(&mut app, &ctx, vec![key(Key::ArrowDown, Modifiers::NONE)]);
+        assert_eq!(app.session().model.id, "claude-sonnet-5-5");
+        frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+        assert!(app.dialog.is_none());
+        assert_eq!(app.session().model.id, "claude-fable-5-1");
+        assert_eq!(app.prefs.recent[0], app.session().model);
+        frame(&mut app, &ctx, vec![]);
+        assert!(ctx.memory(|m| m.has_focus(Id::new(("draft", 0usize)))));
+        assert_eq!(app.chats[0].draft, "keep this");
+        assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn picker_stars_effort_and_click_selection_are_independent() {
+        let (ctx, mut app) = fixture();
+        app.chats[0].draft = "unsent".into();
+        click(&mut app, &ctx, "Claude Sonnet 5.5");
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let output = frame(&mut app, &ctx, vec![]);
+        for label in [
+            "Model ID",
+            "Cancel",
+            "Done",
+            "Current",
+            "Start a new chat to change providers.",
+        ] {
+            assert!(
+                !output
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.text()==label))
+            );
+        }
+        let first = center(&output, "Claude Opus 5.5");
+        let second = center(&output, "Claude Fable 5.2");
+        assert_eq!(second.y - first.y, 32.);
+        frame(&mut app, &ctx, vec![Event::PointerMoved(second)]);
+        frame(&mut app, &ctx, vec![key(Key::D, Modifiers::COMMAND)]);
+        assert_eq!(app.prefs.favorites[0].id, "claude-fable-5-2");
+        assert_eq!(app.session().model, crate::Model::default());
+        assert!(app.dialog == Some(Dialog::Model));
+        click(&mut app, &ctx, "Claude Fable 5.2");
+        assert!(app.dialog.is_none());
+        assert_eq!(app.session().model.id, "claude-fable-5-2");
+        click(&mut app, &ctx, "Claude Fable 5.2");
+        click(&mut app, &ctx, "Extra high");
+        assert!(app.dialog.is_none());
+        assert_eq!(app.session().model.effort, "xhigh");
+        assert_eq!(app.prefs.recent.len(), 1);
+        assert_eq!(app.prefs.model, crate::Model::default());
+        assert_eq!(app.chats[0].draft, "unsent");
+        assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn picker_search_matches_older_version_by_exact_id() {
+        let (ctx, mut app) = fixture();
+        click(&mut app, &ctx, "Claude Sonnet 5.5");
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        frame(&mut app, &ctx, vec![Event::Text("claude-opus-4-6".into())]);
+        frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(app.session().model.label(), "Claude Opus 4.6");
+        assert!(!app.session().model.efforts().contains(&"xhigh"));
+        assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn dismissing_picker_keeps_provider_policy_and_draft() {
+        for resize in [false, true] {
+            let (ctx, mut app) = fixture();
+            app.chats[0].draft = "unsent".into();
+            app.chats[0].session.policy = crate::Policy::Inspect;
+            let original = app.session().model.clone();
+            click(&mut app, &ctx, "Claude Sonnet 5.5");
+            frame(&mut app, &ctx, vec![Event::Text("Ollama".into())]);
+            if resize {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1360., 900.))),
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| app.show(ctx));
+            } else {
+                frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+            }
+            assert!(app.dialog.is_none());
+            assert_eq!(app.session().model, original);
+            assert_eq!(app.session().policy, crate::Policy::Inspect);
+            assert_eq!(app.chats[0].draft, "unsent");
+            assert!(!app.busy());
+        }
+    }
+    #[test]
+    fn background_menu_does_not_switch_chats() {
+        let (ctx, mut app) = fixture();
+        app.chats[0].title = "Background".into();
+        app.new_chat(app.session().cwd().to_owned());
+        app.chats[1].draft = "keep typing".into();
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let pos = center(&frame(&mut app, &ctx, vec![]), "Background");
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                &ctx,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Secondary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.active, 1);
+        assert!(app.dialog == Some(Dialog::Session));
+        click(&mut app, &ctx, "Rename");
+        app.search = "Other project notes".into();
+        click(&mut app, &ctx, "Save");
+        assert_eq!(app.chats[0].title, "Other project notes");
+        assert_eq!(app.active, 1);
+        assert_eq!(app.chats[1].draft, "keep typing");
+        assert!(app.chats[1].title.is_empty());
+    }
+    fn bounds(output: &FullOutput, label: &str) -> Rect {
+        output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == label => {
+                    let r = Rect::from_min_size(t.pos, t.galley.size());
+                    assert!(
+                        s.clip_rect.expand(1.).contains_rect(r),
+                        "{label}: {r:?} clipped by {:?}",
+                        s.clip_rect
+                    );
+                    Some(r)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing: {label}"))
+    }
+    #[test]
+    fn review_footer_and_git_tabs_fit_with_the_drawer() {
+        let (ctx, mut app) = fixture();
+        let session = &mut app.chats[0].session;
+        session.submit("review".into(), None);
+        let text = json!({"molt":"shell","command":"echo fixture","timeout_s":4});
+        let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
+        session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+        app.bench.open = true;
+        let output = frame(&mut app, &ctx, vec![]);
+        let note = bounds(&output, "Output is sent to the provider.");
+        let deny = bounds(&output, "Deny");
+        let run = bounds(&output, "Run once");
+        assert!(note.right() + 22. < deny.left() && deny.right() + 22. < run.left());
+        for tab in ["Changes", "Files", "Git", "Preview"] {
+            bounds(&output, tab);
+        }
+        app.bench.confirm = Some(vec!["add".into(), "example".into()]);
+        frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+        assert!(app.bench.confirm.is_none());
+        assert!(app.session().review().is_some());
+        assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn appearance_segments_work_in_both_directions() {
+        let (ctx, mut app) = fixture();
+        click(&mut app, &ctx, "Settings");
+        click(&mut app, &ctx, "Appearance");
+        click(&mut app, &ctx, "Light");
+        assert!(app.prefs.light);
+        click(&mut app, &ctx, "Compact");
+        assert!(app.prefs.compact);
+        click(&mut app, &ctx, "Dark");
+        assert!(!app.prefs.light);
+    }
+    #[test]
+    fn legacy_session_keeps_draft_and_does_not_fall_back() {
+        let (ctx, mut app) = fixture();
+        app.chats[0].session.model = crate::provider::Model::new(crate::provider::Provider::Studio);
+        app.chats[0].draft = "private draft".into();
+        frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(app.chats[0].draft, "private draft");
+        assert!(app.workers.is_empty());
     }
 }

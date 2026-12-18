@@ -1,5 +1,9 @@
 # Invoked by the Unix unit test as bash -c <fixture> <mode> <CLI arguments...>.
 set -eu
+effort=xhigh
+if [[ $0 == ultra ]]; then effort=ultracode; fi
+[[ $1 == --model && $2 == claude-fable-5-2 && $3 == --effort && $4 == "$effort" ]] || exit 10
+shift 4
 [[ $# == 15 && ${15} == --verbose && $1 == -p && $2 == --output-format && $3 == stream-json ]] || exit 11
 [[ $4 == --tools && -z $5 && $6 == --strict-mcp-config ]] || exit 12
 [[ $7 == --safe-mode && $8 == --restricted && $9 == --permission-prompts && ${10} == none ]] || exit 13

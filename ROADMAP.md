@@ -2,7 +2,7 @@
 
 **Current: 0.2.0 in development · Next: qualify the workbench, then stream replies in 0.3.0.**
 
-Molt should let someone open a repository, understand a proposed change, authorize it once, inspect the result and recover if it goes wrong. It should cost little to leave the window open. That workflow matters more than reproducing every Freehand panel.
+Molt should let someone open a repository, understand a proposed change, authorize it once, inspect the result and recover if it goes wrong. It should cost little to leave the window open. The current UI pass uses Freehand as the reference for layout and navigation before adding the remaining behavior.
 
 [Versioning and releases](docs/versioning.md) · [Change history](CHANGELOG.md) · [Implementation contract](docs/implementation.md) · [Performance evidence](docs/performance.md)
 
@@ -11,16 +11,25 @@ Molt should let someone open a repository, understand a proposed change, authori
 | Milestone | Status | What exists |
 | --- | --- | --- |
 | 0.1.0 · One shell | Historical prototype, not tagged | Native desktop, Claude Code, model-managed context, command review and cancellation. |
-| 0.2.0 · Workbench | Current source, not released | Concurrent chats across Claude Code, Ollama and LM Studio; local history, model and usage controls, Ask/Plan/Auto inspect, files and Git, dark UI and animated Pip. |
+| 0.2.0 · Workbench | Current source, not released | Concurrent chats across Claude Code, Codex and Ollama; local history, model and usage controls, Ask/Plan/Auto inspect, files and Git, dark UI and animated Pip. |
 | 0.3.0 · Live conversations | Next feature target | Incremental replies and a readable transcript without weakening command review. |
 | 0.4–0.9 · Daily use | Proposed sequence | Ownership of local data, recovery, parallel work, tools, distribution and compatibility. |
 | 1.0.0 · Stable desktop | Conditional on evidence | A supported workflow across Windows, Linux and macOS, with documented upgrade guarantees. |
 
 These are outcomes, not dates. A milestone is a scope boundary, not a promise to ship. A version in Cargo identifies the build; only a published release is available as a release. If 0.2 remains an internal milestone, do not manufacture a historical release when 0.3 starts.
 
+## Connection scope through 1.0
+
+Keep the catalog to four families: **Claude Code**, **Codex / ChatGPT**, **Gemini / Antigravity** and **Ollama**. The first three target separate subscription and API routes; Ollama stays local. A visible card is not support for a live connection.
+
+- **0.2 · Layout and controls:** separate the connection catalog from working model choices. Keep the official Claude and Codex CLIs and Ollama usable. Preserve old LM Studio history without a transport or silent migration.
+- **0.3–0.4 · Protocol and storage:** bind the chosen family and billing route to a new conversation. Require an explicit decision to change route, never retry on a paid API after a subscription limit, and keep credentials out of Molt’s snapshots. Test streams, failure states and cost reporting offline.
+- **0.5–0.7 · Integrations:** qualify the Anthropic, OpenAI and Google API paths and official subscription integrations independently. Verify supported provider access, billing source, tool restrictions, cancellation, and no implicit project sharing before enabling a route. No scraping subscription tokens or assuming API credits.
+- **0.8–1.0 · Qualification:** publish the tested account, CLI and platform matrix. Keep unsupported routes disabled, including when an official subscription path cannot enforce the one-shell contract. No fifth family before 1.0.
+
 ## Now — qualify 0.2.0
 
-The macOS arm64 client measured **5.14 MiB** and passed 20 offline tests. The figure excludes provider installs. Lower CPU and RAM, live provider compatibility and cross-platform behavior are **not** yet established.
+The macOS arm64 client measured **5.39 MiB** and passed 42 offline tests. The figure excludes provider installs. Lower CPU and RAM, live provider compatibility and cross-platform behavior are **not** yet established.
 
 | Priority | Remaining work | Evidence needed to close it |
 | --- | --- | --- |
@@ -37,7 +46,7 @@ All five rows are release checks. P0 failures interrupt feature development; P1 
 **User outcome:** see an answer as it arrives, stop it immediately, and copy code without confusing a preview with a command.
 
 1. **Event contract.** Define start, text delta, usage, completion, cancellation and error events keyed to session and request. Bound both the event queue and accumulated output. Retain a complete-response path for providers without streaming; never retry a paid request just to change transport.
-2. **Adapters.** Replay recorded synthetic Claude, Ollama and LM Studio frames offline. Test split UTF-8, missing terminators, duplicate results, stalled streams and errors after partial text. Count usage once. Show a partial answer as interrupted, never as a successful turn.
+2. **Adapters.** Replay recorded synthetic Claude, Codex and Ollama frames offline. Test split UTF-8, missing terminators, duplicate results, stalled streams and errors after partial text. Count usage once. Show a partial answer as interrupted, never as a successful turn.
 3. **Transcript.** Render assistant Markdown, fenced code, copy controls and a jump-to-latest action. Keep scroll position when reading earlier messages. Do not load remote images. Keep approvals in a distinct, selectable **plain-text** surface.
 4. **Interaction.** Add a short Pip acknowledgement for completion or review, with reduced-motion and keyboard equivalents. Coalesce redraws during output and return to zero scheduled idle redraws.
 
