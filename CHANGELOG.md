@@ -4,15 +4,49 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+- Send a new chat in the background with ⌘Enter / Ctrl+Enter and keep typing in a fresh composer. Pending commands appear in **Needs you**.
+- **Queue** holds the next turn until the final answer. **Steer** redirects the current turn after command output or marks a pending command **Not run**. Neither action approves a script. Queued turns still require any applicable billing confirmation.
+
+- The sidebar is now an inbox. **Needs you** surfaces approvals, errors and unread replies above collapsible **Working**. Pins stay visible. Shift-click to settle, snooze or rename a range of chats.
+- **Settle** replaces Archive. Undo from the toast with ⌘Z / Ctrl+Z. Snoozed chats return to **Needs you**. Search still opens settled and snoozed chats.
+- Quiet chats settle after three idle days (adjust or disable in **Settings → General**), or after a clean task branch merges into its original parent. Removing a worktree keeps pinned history visible.
+
+- Empty Trash after confirmation while other chats are working or awaiting approval. Their replies, interrupted previews and command timings stay with the original conversations.
+
+- The sidebar collapses automatically below 884 pt and steps aside for drawers without losing your preference. Long project, branch and file names keep their distinguishing endings; hover for the full value or focus a project or branch by keyboard.
+- Multiline drafts grow with wrapped text, scroll at a bounded height and keep the caret in view when the window changes size. Conversation spacing, keyboard focus and pressed states are clearer in both themes.
+- Search stays in place as results narrow. Activity keeps timings and call counts separate from long names, workbench tabs stay put between views, and contextual menus identify the project or conversation they affect.
+
+- First-run setup, **Manage models** and Settings now open one Models page. See saved models, setup options and unverified access separately, compare plan and API billing, and choose a default without switching an open draft.
+- The model picker groups choices by billing route, prioritizes configured models over examples and keeps search and management controls in place as results narrow.
+
+- Settings now puts new-chat defaults and command review rules in General. Removed placeholder controls for notifications, suggestions, editors, MCP servers, Skills and Git remotes.
+- Updated Appearance, grouped keyboard shortcuts by task and moved **Copy draft** to Context. Usage separates reported prices from estimates and shows each model’s share of tokens. About now distinguishes temporary windows from saved profiles.
+- Settings uses consistent controls, spacing and feedback in both themes. Direct API key actions fit the minimum window width.
+
 - Settings Close now works even when the page is scrolled. Tab reaches named controls in order, and dismissing a menu or dialog returns focus to the message, terminal input or Deny during command review.
 
 ### 0.8.0 install and access
 
+- Screen readers can now reach the question, shell and time limit as text in command reviews, alongside the literal directory and script.
+- Added a [build provenance verifier](docs/install.md#verify-github-build-provenance) for eligible main-branch packages. Development branch packages are not attested releases.
+
+- ChatGPT uses the official Codex CLI. **Settings → Models → Codex / ChatGPT** offers an explicit sign-in check and, when signed out, CLI browser sign-in. Unreleased direct-preview chats are history-only. Check plan usage through the link to ChatGPT settings.
+- Missing tools no longer finish setup or enable Send. Save a default offline, install and rescan, or choose another route without losing the draft.
+- Direct API and gateway fields keep their labels. Paid checks and key deletion are separate from local setup.
+
+- Browse files offline or open a non-blocking first-run setup guide. Rescan local tools, choose a model or configure a direct API without sending a message. Open the native folder chooser with ⌘O / Ctrl+O.
+- Pip springs from a cracking pixel-art shell, opens the laptop, waves once and rests both claws at the keyboard. Click Pip in an empty chat for another wave. The resting pose also appears in the launcher and website icons. The sidebar, setup guide and About panel show Pip at dusk in dark mode and at sunrise in light mode.
 - Press F6 to focus the message or, during a model command review, Deny. Navigate with visible focus rings and native accessibility labels on conversation, model and settings controls.
 - Verify checksums and build metadata for native development packages. Install a Mac app, a per-user Windows build or a Debian package without building Rust. GUI shortcuts ask for a project before opening a chat. Cancel to exit without choosing a default project.
 
 ### Project website
 
+- Browser tabs and new home-screen shortcuts now request the current Pip icon even when an older version is cached.
+- Updated coastal artwork and Captain Pip now load on a normal revisit, even if earlier scenes are cached. Pip and the laptop sit on a wider, sunlit rock beside an uneven ridge of coastal boulders.
+- Pip waves once from the seaside when you open the homepage. With reduced motion enabled, Pip stays at the keyboard. The seaside illustrations have new pine-covered headlands, and Pip wears a skipper’s cap at the helm in the footer.
+
+- The laptop Pip from the coastal illustration now appears in the header, footer, browser tabs and home-screen shortcuts.
 - Explore [Molt’s website](https://moltharness.dev/) to compare the agent loop with Microsoft Freehand, inspect full-resolution views of the 0.7 development workbench and follow Harbor’s retry fix from the staged diff to two test runs. Compare the model’s working context before and after a simulated edit without losing the original chat.
 - Watch a captioned 40-second Harbor walkthrough with offline sample replies, check the size of the pictured macOS build and follow platform-specific setup instructions to inspect a diff without a model.
 - Read walkthrough captions below the player, compare four model connection options and follow Pip from review notes to the harbor. On phones, diagram icons and inline captions load with the page even if the browser disables subtitles.

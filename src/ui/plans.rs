@@ -1,8 +1,9 @@
-//! Ephemeral snapshots: dismissing the panel drops both results and reply channels.
+//! Ephemeral snapshots: dismissing the panel drops the result and reply channel.
+use super::controls::Feedback;
 use super::*;
 use crate::provider::{
     Limit, Provider,
-    plans::{self, Service, Status},
+    plans::{self, Status},
 };
 use std::{
     collections::BTreeMap,
@@ -12,12 +13,6 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct Panel {
-    claude: Probe,
-    codex: Probe,
-}
-
-#[derive(Default)]
-struct Probe {
     job: Option<Job>,
     result: Option<(u64, Status)>,
 }
@@ -26,7 +21,7 @@ struct Job {
     rx: mpsc::Receiver<(u64, Status)>,
     handle: std::thread::JoinHandle<()>,
 }
-impl Drop for Probe {
+impl Drop for Panel {
     fn drop(&mut self) {
         self.cancel();
     }
@@ -34,32 +29,21 @@ impl Drop for Probe {
 impl Panel {
     #[cfg(test)]
     pub(super) fn simulate(&mut self) {
-        assert!(self.codex.job.is_some() || self.codex.result.is_some());
-        self.codex.cancel();
-        self.codex.result = Some((
-            crate::now(),
-            Ok(plans::Report {
-                plan: "Plus",
-                credits: Some("98.76".into()),
-                ..Default::default()
-            }),
-        ));
+        assert!(self.job.is_some() || self.result.is_some());
+        self.cancel();
+        self.result = Some((crate::now(), Ok("Max")));
     }
     pub(super) fn shutdown(&mut self) {
-        for probe in [&mut self.claude, &mut self.codex] {
-            if let Some(job) = probe.cancel() {
-                let _ = job.handle.join();
-            }
+        if let Some(job) = self.cancel() {
+            let _ = job.handle.join();
         }
     }
-}
-impl Probe {
     fn cancel(&mut self) -> Option<Job> {
         let job = self.job.take()?;
         job.stop.store(true, Ordering::Relaxed);
         Some(job)
     }
-    fn start(&mut self, ctx: &Context, service: Service) {
+    fn start(&mut self, ctx: &Context) {
         if self.job.is_some() {
             return;
         }
@@ -72,7 +56,7 @@ impl Probe {
             let status = if cfg!(test) {
                 Err("Offline fixture")
             } else {
-                plans::refresh(service, &signal)
+                plans::refresh(&signal)
             };
             if tx.send((crate::now(), status)).is_ok() {
                 ctx.request_repaint();
@@ -80,7 +64,7 @@ impl Probe {
         });
         self.job = Some(Job { stop, rx, handle });
     }
-    fn show(&mut self, ui: &mut Ui, service: Service, now: u64) {
+    fn show(&mut self, ui: &mut Ui, now: u64) {
         if let Some(job) = &self.job {
             match job.rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => (),
@@ -90,58 +74,46 @@ impl Probe {
                 }
             }
         }
-        let (provider, title, action, hint) = match service {
-            Service::Claude => (
-                Provider::Claude,
-                "Claude Code",
-                "Check account",
-                "Check the Claude Code login and tier, not live quota.",
-            ),
-            Service::Codex => (
-                Provider::OpenAI,
-                "ChatGPT · Codex",
-                "Refresh limits",
-                "Ask Codex for the current account and online limits. No model call.",
-            ),
-        };
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(20.), Sense::hover());
             provider_icon(
                 ui.painter(),
                 r.center(),
-                provider,
+                Provider::Claude,
                 colors(!ui.visuals().dark_mode),
             );
-            ui.strong(title);
+            ui.strong("Claude Code");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.job.is_some() {
                     if ui.button("Cancel").clicked() {
                         self.cancel();
                     }
-                } else if ui.button(action).on_hover_text(hint).clicked() {
-                    self.start(ui.ctx(), service);
+                } else if ui
+                    .button("Check account")
+                    .on_hover_text("Check the Claude Code login and tier, not live quota.")
+                    .clicked()
+                {
+                    self.start(ui.ctx());
                 }
             });
         });
         let Some((at, result)) = &self.result else {
-            ui.weak(if self.job.is_some() {
-                "Checking…"
-            } else if service == Service::Codex {
-                "Refresh via Codex · No model request"
+            if self.job.is_some() {
+                Feedback::Loading.show(ui, "Checking sign-in and plan tier…");
             } else {
-                "Check sign-in and plan tier"
-            });
+                ui.weak("Check sign-in and plan tier");
+            }
             return;
         };
         let report = match result {
             Ok(report) => report,
             Err(note) => {
-                ui.weak(*note);
+                Feedback::Error.show(ui, note);
                 return;
             }
         };
         let Some(age) = now.checked_sub(*at).filter(|a| *a < 900) else {
-            ui.weak("Check expired. Refresh to verify this account.");
+            Feedback::Unavailable.show(ui, "Check expired. Select Check account to refresh.");
             return;
         };
         ui.ctx()
@@ -151,44 +123,18 @@ impl Probe {
         } else {
             format!("{}m ago", age / 60)
         };
-        ui.label(format!("Signed in · {} · {when}", report.plan));
-        if service == Service::Claude {
-            return;
-        }
-        if let Some(allowed) = report.included_allowed {
-            if allowed {
-                ui.small("Included usage reported available");
-            } else {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    "Included usage reported blocked",
-                );
-            }
-        }
-        if report.windows.is_empty() {
-            ui.weak("No usage windows reported. Check /status in Codex.");
-        }
-        for info in &report.windows {
-            window(ui, info, now);
-        }
-        if let Some(balance) = &report.credits {
-            ui.label(format!("Credits · {balance}"));
-        }
-        if let Some(n) = report.reset_credits {
-            ui.label(format!("Reset credits · {n}"));
-        }
+        ui.label(format!("Signed in · {} · {when}", report));
     }
 }
 
 impl Molt {
     pub(super) fn plan_limits(&mut self, ui: &mut Ui) {
         let now = crate::now();
-        let panel = &mut self.overlay.plans;
-        panel.claude.show(ui, Service::Claude, now);
+        self.overlay.plans.show(ui, now);
         let mut limits: BTreeMap<&str, &Limit> = BTreeMap::new();
         for info in self
             .chats
-            .iter()
+            .values()
             .filter(|c| c.session.model.provider == Provider::Claude)
             .flat_map(|c| &c.session.limits)
         {
@@ -210,10 +156,12 @@ impl Molt {
                 window(ui, info, now);
             }
         }
-        ui.separator();
-        panel.codex.show(ui, Service::Codex, now);
-        ui.add_space(5.);
         ui.small("Snapshots only. Percentages expire at reset or after 15 minutes.");
+        ui.separator();
+        ui.hyperlink_to(
+            "ChatGPT plan · Manage usage",
+            "https://chatgpt.com/settings/usage",
+        );
     }
 }
 

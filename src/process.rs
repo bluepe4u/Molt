@@ -57,39 +57,6 @@ fn supervised(cmd: Command) -> CommandWrap {
     wrapped
 }
 
-/// Run a bounded request/reply protocol. Unlike capture, stdin must stay open
-/// until the last response. The server is disposable, never a resident daemon.
-pub(crate) fn exchange<T: Send + 'static>(
-    mut cmd: Command,
-    timeout: Duration,
-    stop: &AtomicBool,
-    protocol: impl FnOnce(std::process::ChildStdin, std::process::ChildStdout) -> Option<T>
-    + Send
-    + 'static,
-) -> Option<T> {
-    if stop.load(Ordering::Relaxed) {
-        return None;
-    }
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = supervised(cmd).spawn().ok()?;
-    let input = child.stdin().take().unwrap();
-    let output = child.stdout().take().unwrap();
-    let started = Instant::now();
-    let worker = thread::spawn(move || protocol(input, output));
-    while !worker.is_finished() && !stop.load(Ordering::Relaxed) && started.elapsed() < timeout {
-        thread::sleep(Duration::from_millis(25));
-    }
-    let complete = worker.is_finished() && started.elapsed() < timeout;
-    let _ = child.kill();
-    let _ = child.wait();
-    if !complete || stop.load(Ordering::Relaxed) {
-        return None;
-    }
-    worker.join().ok()?
-}
-
 pub fn capture(
     cmd: Command,
     input: Option<Vec<u8>>,

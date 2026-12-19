@@ -1,6 +1,10 @@
+use super::controls::*;
 use super::panels::{item, segments};
+use super::setup::ModelPage;
 use super::*;
 use crate::agent::{Details, Meter};
+use crate::provider::{Gateway, Protocol, Provider};
+use std::collections::BTreeMap;
 
 fn usage_details(ui: &mut Ui, d: &Details, calls: usize) {
     ui.horizontal_wrapped(|ui| {
@@ -12,7 +16,7 @@ fn usage_details(ui: &mut Ui, d: &Details, calls: usize) {
         ] {
             ui.weak(label);
             ui.strong(n.to_string());
-            ui.add_space(8.);
+            ui.add_space(gap::SM);
         }
     });
     ui.weak(if d.reasoning_calls == 0 {
@@ -34,7 +38,8 @@ fn usage_details(ui: &mut Ui, d: &Details, calls: usize) {
         .saturating_sub(d.reported_calls.saturating_add(d.estimated_calls));
     if missing > 0 {
         ui.weak(format!(
-            "{missing} calls without a reported price or API bill estimate."
+            "{} without a reported price or API bill estimate.",
+            count(missing, "call", "calls")
         ));
     }
 }
@@ -46,9 +51,6 @@ fn equivalent_label(d: &Details) -> String {
     }
 }
 fn comparison(ui: &mut Ui, d: &Details) {
-    if d.cli_calls == 0 {
-        return;
-    }
     ui.horizontal_wrapped(|ui| {
         ui.strong("API equivalent");
         ui.label(RichText::new(equivalent_label(d)).strong());
@@ -57,7 +59,7 @@ fn comparison(ui: &mut Ui, d: &Details) {
             d.equivalent_calls, d.cli_calls
         ));
     });
-    ui.weak("Claude Code and Codex at API rates · Not a charge or plan limit");
+    ui.weak("CLI activity at API rates · Not a charge or plan limit");
 }
 fn estimate_label(d: &Details) -> String {
     if d.estimated_calls > 0 {
@@ -67,152 +69,12 @@ fn estimate_label(d: &Details) -> String {
     }
 }
 
-use crate::provider::{CodexStatus, Gateway, Model, Protocol, Provider};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, atomic::AtomicBool, mpsc},
-};
 #[derive(Default)]
 pub(super) struct ApiForm {
     pub(super) protocol: usize,
     pub(super) port: String,
     pub(super) id: String,
 }
-#[derive(Default)]
-pub(super) struct CodexPanel {
-    status: Option<CodexStatus>,
-    worker: Option<ConnectionJob>,
-}
-struct ConnectionJob {
-    sign_in: bool,
-    stop: Arc<AtomicBool>,
-    result: mpsc::Receiver<CodexStatus>,
-    handle: std::thread::JoinHandle<()>,
-}
-impl Drop for CodexPanel {
-    fn drop(&mut self) {
-        self.cancel();
-    }
-}
-impl CodexPanel {
-    fn cancel(&mut self) {
-        if let Some(job) = self.worker.take() {
-            job.stop.store(true, Ordering::Relaxed);
-        }
-    }
-    fn start(&mut self, ctx: &eframe::egui::Context, sign_in: bool) {
-        if self.worker.is_some() || (sign_in && self.status != Some(CodexStatus::SignedOut)) {
-            return;
-        }
-        let ctx = ctx.clone();
-        let (tx, result) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let signal = stop.clone();
-        let handle = std::thread::spawn(move || {
-            let status = if cfg!(test) {
-                CodexStatus::SignedOut
-            } else {
-                crate::provider::codex_connection(sign_in, &signal)
-            };
-            let _ = tx.send(status);
-            ctx.request_repaint();
-        });
-        self.worker = Some(ConnectionJob {
-            sign_in,
-            stop,
-            result,
-            handle,
-        });
-        self.status = None;
-    }
-    // Shutdown only. Normal dismissal signals the worker without blocking a UI frame.
-    pub(super) fn shutdown(&mut self) {
-        if let Some(job) = self.worker.take() {
-            job.stop.store(true, Ordering::Relaxed);
-            let _ = job.handle.join();
-        }
-    }
-    #[cfg(test)]
-    pub(super) fn simulate(&mut self, status: CodexStatus) {
-        self.cancel();
-        self.status = Some(status);
-    }
-    fn poll(&mut self, ctx: &eframe::egui::Context) {
-        if let Some(job) = &self.worker {
-            match job.result.try_recv() {
-                Err(mpsc::TryRecvError::Empty) => (),
-                result => {
-                    self.status = Some(result.unwrap_or(CodexStatus::CheckFailed));
-                    self.worker = None;
-                }
-            }
-        } else if self.status.is_none() {
-            self.start(ctx, false);
-        }
-    }
-    fn show(&mut self, ui: &mut Ui, choose: bool) -> bool {
-        use CodexStatus::*;
-        let signing_in = self.worker.as_ref().is_some_and(|job| job.sign_in);
-        let note = match self.status {
-            None if signing_in => "Finish signing in in your browser. Keep this page open.",
-            None => "Checking Codex…",
-            Some(Missing) => "Install the official Codex CLI, then check again.",
-            Some(SignedOut) => "Codex opens your browser to sign in with ChatGPT.",
-            Some(Connected) => "Connected via Codex",
-            Some(OtherLogin) => "Different login detected. Switch to ChatGPT in Codex first.",
-            Some(CheckFailed) => "Couldn’t verify Codex. Run codex login status and retry.",
-            Some(LoginFailed) => {
-                "Sign-in didn’t finish. Try codex login in a terminal, then refresh."
-            }
-        };
-        let mut open = false;
-        let color = palette(ui);
-        let mut row = |ui: &mut Ui| {
-            setting(ui, "OpenAI · ChatGPT", note, |ui| match self.status {
-                None if signing_in => {
-                    if ui.button("Cancel").clicked() {
-                        self.cancel();
-                        self.status = Some(SignedOut);
-                    }
-                }
-                None => (),
-                Some(status) => {
-                    if status == SignedOut
-                        && ui
-                            .button("Sign in")
-                            .on_hover_text("Open the official Codex browser sign-in")
-                            .clicked()
-                    {
-                        self.start(ui.ctx(), true);
-                    }
-                    if status == Missing {
-                        ui.hyperlink_to(
-                            "Install Codex",
-                            "https://developers.openai.com/codex/cli/",
-                        );
-                    }
-                    if status == Connected && choose {
-                        open = ui.button("Choose model").clicked();
-                    }
-                    if ui.button("Refresh").clicked() {
-                        self.start(ui.ctx(), false);
-                    }
-                }
-            })
-        };
-        if choose {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(22., 71.), Sense::hover());
-                provider_icon(ui.painter(), r.center(), Provider::OpenAI, color);
-                ui.vertical(row);
-            });
-        } else {
-            row(ui);
-        }
-        open
-    }
-}
-
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Page {
     #[default]
@@ -221,57 +83,43 @@ pub(crate) enum Page {
     Shortcuts,
     Models,
     Context,
-    Mcp,
-    Skills,
     Usage,
     Workspaces,
     Trash,
     About,
 }
 use Page::*;
-const PAGES: [(Page, &str, &str, &str); 11] = [
+pub(super) const PAGES: [(Page, &str, &str, &str); 9] = [
     (
         General,
         "Settings",
         "General",
-        "How conversations behave, and when Molt asks for your attention.",
+        "Choose how new chats start. Open conversations keep their settings.",
     ),
     (
         Appearance,
         "",
         "Appearance",
-        "Theme, type and spacing. Changes apply to every window.",
+        "Adjust the interface and conversation text. Changes apply immediately.",
     ),
-    (Shortcuts, "", "Shortcuts", "Keys for what you do most."),
     (
-        Models,
+        Shortcuts,
         "",
-        "Models",
-        "The model new conversations use, and how Molt reaches it. Open conversations keep theirs.",
+        "Shortcuts",
+        "Keyboard controls for this platform.",
     ),
+    (Models, "", "Models", ""),
     (
         Context,
         "",
         "Context",
-        "Inspect what the next request will include and compare it with the full history.",
-    ),
-    (
-        Mcp,
-        "Tools",
-        "MCP servers",
-        "Preview only. No MCP servers can be started or connected in this build.",
-    ),
-    (
-        Skills,
-        "",
-        "Skills",
-        "Reusable instructions for particular kinds of tasks. Preview only.",
+        "Compare the model’s working context with the history you see.",
     ),
     (
         Usage,
         "Data",
         "Usage",
-        "Reported model usage and list-price estimates, separate from subscription limits.",
+        "Local totals and price estimates are separate from your plan limits.",
     ),
     (
         Workspaces,
@@ -287,199 +135,8 @@ const PAGES: [(Page, &str, &str, &str); 11] = [
     ),
     (About, "Molt", "About", ""),
 ];
-// Catalog entries are presentation, not dispatchable provider or credential types.
-const CONNECTIONS: [(&str, &str, Option<Provider>); 4] = [
-    ("Claude Code", "Anthropic", Some(Provider::Claude)),
-    ("Codex / ChatGPT", "OpenAI", Some(Provider::OpenAI)),
-    ("Gemini / Antigravity", "Google", None),
-    ("Ollama", "Local server", Some(Provider::Ollama)),
-];
-fn palette(ui: &Ui) -> Palette {
-    colors(!ui.visuals().dark_mode)
-}
-fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(23.);
-    ui.label(RichText::new(title).font(bold(14.)));
-    ui.add_space(4.);
-}
-fn group(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
-    let c = palette(ui);
-    Frame::new()
-        .fill(c.side)
-        .corner_radius(14.)
-        .stroke(Stroke::new(1_f32, c.edge))
-        .inner_margin(Margin::symmetric(18, 4))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.;
-            body(ui);
-        });
-}
-fn setting(ui: &mut Ui, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
-    let c = palette(ui);
-    let w = ui.available_width();
-    let (r, hit) = ui.allocate_exact_size(
-        vec2(w, if desc.is_empty() { 60. } else { 71. }),
-        Sense::hover(),
-    );
-    let mut options = ui.new_child(
-        UiBuilder::new()
-            .max_rect(r)
-            .layout(Layout::right_to_left(Align::Center)),
-    );
-    control(&mut options);
-    let width = (options.min_rect().left() - r.left() - 14.).max(12.);
-    let p = ui.painter();
-    let mut heading =
-        text::LayoutJob::simple_singleline(title.into(), FontId::proportional(14.), c.ink);
-    heading.wrap = text::TextWrapping::truncate_at_width(width);
-    let heading = p.layout_job(heading);
-    let mut note = text::LayoutJob::simple(desc.into(), FontId::proportional(12.5), c.muted, width);
-    note.wrap.max_rows = 2;
-    let note = p.layout_job(note);
-    let height = heading.size().y
-        + if desc.is_empty() {
-            0.
-        } else {
-            note.size().y + 4.
-        };
-    let at = r.left_center() - vec2(0., height * 0.5);
-    if heading.elided || note.elided {
-        hit.on_hover_text(format!("{title}\n{desc}"));
-    }
-    if !desc.is_empty() {
-        p.galley(at + vec2(0., heading.size().y + 4.), note, c.muted);
-    }
-    p.galley(at, heading, c.ink);
-    if r.top() > ui.max_rect().top() + 1. {
-        p.hline(r.x_range(), r.top(), Stroke::new(1_f32, c.edge));
-    }
-}
-fn switch(ui: &mut Ui, title: &str, on: &mut bool) {
-    let (r, hit) = ui.allocate_exact_size(vec2(40., 23.), Sense::click());
-    if hit.clicked() {
-        *on = !*on;
-    }
-    hit.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, hit.enabled(), *on, title));
-    focus_ring(ui, &hit);
-    hit.on_hover_cursor(CursorIcon::PointingHand);
-    ui.painter().rect_filled(
-        r,
-        12.,
-        if *on {
-            Color32::from_rgb(43, 112, 241)
-        } else {
-            palette(ui).hover
-        },
-    );
-    ui.painter().circle_filled(
-        pos2(
-            if *on {
-                r.right() - 11.5
-            } else {
-                r.left() + 11.5
-            },
-            r.center().y,
-        ),
-        9.,
-        Color32::WHITE,
-    );
-}
-fn preview_toggle(ui: &mut Ui, title: &str, note: &str) {
-    setting(ui, title, note, |ui| {
-        ui.add_enabled_ui(false, |ui| switch(ui, title, &mut false));
-        ui.weak("Preview");
-    });
-}
-fn preview(ui: &mut Ui, title: &str, note: &str, value: &str) {
-    setting(ui, title, note, |ui| {
-        ui.add_enabled(false, Button::new(value).min_size(vec2(106., 30.)))
-            .on_disabled_hover_text("Preview only");
-    });
-}
-fn empty(ui: &mut Ui, label: &str) {
-    group(ui, |ui| {
-        ui.add_space(30.);
-        ui.vertical_centered(|ui| {
-            ui.weak(label);
-        });
-        ui.add_space(30.);
-    });
-}
-fn card(ui: &mut Ui, idx: usize, title: &str, sub: &str, selected: bool) -> Response {
-    let c = palette(ui);
-    let (r, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 78.), Sense::click());
-    hit.widget_info(|| {
-        WidgetInfo::selected(WidgetType::SelectableLabel, hit.enabled(), selected, title)
-    });
-    focus_ring(ui, &hit);
-    let col = [
-        CORAL,
-        Color32::from_rgb(80, 201, 165),
-        Color32::from_rgb(104, 151, 255),
-        c.ink,
-    ][idx];
-    let p = ui.painter();
-    p.rect(
-        r,
-        13.,
-        if hit.hovered() { c.hover } else { c.side },
-        Stroke::new(1_f32, if selected { col } else { c.edge }),
-        StrokeKind::Inside,
-    );
-    let at = r.left_center() + vec2(28., 0.);
-    match idx {
-        0 => {
-            for i in 0..7 {
-                let v = Vec2::angled(i as f32 * std::f32::consts::PI / 7.) * 10.;
-                p.line_segment([at - v, at + v], Stroke::new(2_f32, col));
-            }
-        }
-        1 => {
-            for i in 0..6 {
-                p.circle_stroke(
-                    at + Vec2::angled(i as f32 * std::f32::consts::PI / 3.) * 5.,
-                    5.,
-                    Stroke::new(1.3_f32, col),
-                );
-            }
-        }
-        2 => {
-            for s in [-1., 1.] {
-                p.add(Shape::convex_polygon(
-                    vec![
-                        at + vec2(0., -11.),
-                        at + vec2(s * 11., 0.),
-                        at + vec2(0., 11.),
-                    ],
-                    col,
-                    Stroke::NONE,
-                ));
-            }
-        }
-        _ => {
-            icon(p, at, Icon::Chat, col);
-        }
-    }
-    let w = r.width() - 61.;
-    line(
-        p,
-        r.left_center() + vec2(50., -10.),
-        w,
-        title,
-        bold(14.),
-        c.ink,
-    );
-    line(
-        p,
-        r.left_center() + vec2(50., 11.),
-        w,
-        sub,
-        FontId::proportional(12.),
-        c.muted,
-    );
-    hit.on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(format!("{title}\n{sub}"))
+fn count(n: usize, singular: &str, plural: &str) -> String {
+    format!("{n} {}", if n == 1 { singular } else { plural })
 }
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum DataAction {
@@ -507,23 +164,28 @@ impl Molt {
         use DataAction::*;
         section(ui, "Local data");
         ui.weak("Plaintext in ~/.molt · One manual backup, kept until you replace or delete it. Migration backups are separate.");
-        let idle = self.write.is_none()
-            && self.workers.is_empty()
-            && self
-                .chats
-                .iter()
-                .all(|chat| chat.session.review().is_none());
-        let count = self.chats.iter().filter(|chat| chat.trashed).count();
+        let idle = if trash {
+            self.trash_idle()
+        } else {
+            self.write.is_none() && self.chats.values().all(|chat| !self.running(chat.id))
+        };
+        let count = self.chats.values().filter(|chat| chat.trashed).count();
         let enabled = idle && self.store.is_some() && !self.data_busy;
         if self.store.is_none() {
-            ui.weak("Unavailable in a temporary window.");
-        } else if !idle {
-            ui.weak("Finish all active turns and reviews first.");
+            Feedback::Unavailable.show(
+                ui,
+                "Local data actions require a saved profile, not a temporary window.",
+            );
         } else if self.data_busy {
-            ui.weak("Working…");
+            Feedback::Loading.show(ui, "Updating local data…");
+        } else if !idle {
+            Feedback::Unavailable.show(
+                ui,
+                "Finish active turns, reviews and workspace writes first.",
+            );
         }
         if let Some(note) = &self.data_note {
-            ui.add(Label::new(note).selectable(true).wrap());
+            Feedback::result(ui, note);
         }
         ui.add_enabled_ui(enabled, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -559,7 +221,7 @@ impl Molt {
                     if ui.button(yes).clicked() && enabled {
                         self.overlay.data = None;
                         let task = match action {
-                            Export => Task::Export(Box::new(self.chats[self.active].clone())),
+                            Export => Task::Export(Box::new(self.chats[&self.active].clone())),
                             Backup => Task::Backup(self.snapshot()),
                             Recover => Task::Recover,
                             Forget => Task::Forget,
@@ -569,31 +231,31 @@ impl Molt {
                             }
                         };
                         self.data_busy = self.store.as_ref().is_some_and(|store| store.queue(task));
-                        self.data_note =
-                            (!self.data_busy).then(|| "Storage busy. Please try again.".into());
+                        self.data_note = (!self.data_busy)
+                            .then(|| Err("Storage busy. Please try again.".into()));
                     }
                 });
             }
         });
     }
+    fn trash_idle(&self) -> bool {
+        self.write.is_none()
+            && self
+                .chats
+                .values()
+                .all(|chat| !chat.trashed || (chat.id != self.active && !self.running(chat.id)))
+    }
     pub(crate) fn empty_trash(&mut self) {
-        if self.data_busy
-            || self.write.is_some()
-            || !self.workers.is_empty()
-            || self.chats[self.active].trashed
-            || self.chats.iter().any(|c| c.session.review().is_some())
-        {
+        if self.data_busy || !self.trash_idle() {
             return;
         }
-        self.active -= self.chats[..self.active]
-            .iter()
-            .filter(|c| c.trashed)
-            .count();
-        self.chats.retain(|c| !c.trashed);
-        self.acknowledged = None;
-        self.interrupted.clear();
-        self.summaries.clear();
-        self.shell_times.clear();
+        self.chats.retain(|_, c| !c.trashed);
+        self.acknowledged = self
+            .acknowledged
+            .filter(|(id, _)| self.chats.contains_key(id));
+        self.interrupted.retain(|id, _| self.chats.contains_key(id));
+        self.shell_times
+            .retain(|(id, _), _| self.chats.contains_key(id));
         self.data_note = None;
         self.dirty();
     }
@@ -641,7 +303,7 @@ impl Molt {
                             ui.painter(),
                             r.left_center() + vec2(11., 0.),
                             group,
-                            12.,
+                            type_scale::CAPTION,
                             c.faint,
                         );
                     }
@@ -671,13 +333,11 @@ impl Molt {
                         ui.painter(),
                         r.left_center() + vec2(12., 0.),
                         title,
-                        14.,
+                        type_scale::LABEL,
                         if self.page == page { c.ink } else { c.muted },
                     );
                     if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                        self.page = page;
-                        self.picker = Default::default();
-                        self.overlay = Default::default();
+                        self.settings_to(page);
                     }
                 }
             },
@@ -692,321 +352,364 @@ impl Molt {
             .id_salt((
                 "preferences",
                 self.page as u8,
-                self.overlay.connections,
-                self.overlay.api.is_some(),
-                self.overlay.direct.is_some(),
-                self.overlay.connection,
+                std::mem::discriminant(&self.overlay.models),
             ))
             .auto_shrink([false, false])
             .show_named(&mut area, "settings content", |ui| {
                 ui.set_width(ui.available_width() - (inset - gutter).max(8.));
-                ui.add_space(if height > 600. { 56. } else { 32. });
-                ui.spacing_mut().item_spacing.y = 6.;
+                form_style(ui);
+                ui.add_space(if height > 600. { 44. } else { gap::XL });
                 let (_, _, title, note) = PAGES[self.page as usize];
-                ui.label(RichText::new(title).font(bold(26.)));
-                if !note.is_empty() {
-                    ui.add(Label::new(RichText::new(note).color(c.muted).size(13.)).wrap());
+                if self.page != Models || !matches!(self.overlay.models, ModelPage::Overview) {
+                    ui.label(RichText::new(title).font(bold(type_scale::TITLE)));
                 }
-                ui.add_space(8.);
+                if !note.is_empty() {
+                    ui.add(
+                        Label::new(RichText::new(note).color(c.muted).size(type_scale::BODY))
+                            .wrap(),
+                    );
+                }
                 self.settings_page(ui);
                 ui.add_space(52.);
             });
     }
-    fn settings_page(&mut self, ui: &mut Ui) {
-        match self.page {
-            General => {
-                section(ui, "Conversation");
-                group(ui, |ui| {
-                    setting(
-                        ui,
-                        "Start in Plan mode",
-                        "New conversations answer without running commands.",
-                        |ui| switch(ui, "Start in Plan mode", &mut self.prefs.plan),
+    fn general(&mut self, ui: &mut Ui) {
+        section(ui, "New conversations");
+        group(ui, |ui| {
+            let model = &self.prefs.model;
+            setting(
+                ui,
+                "Default model",
+                &format!("{} · {}", picker::route_name(model.provider), model.label()),
+                |ui| {
+                    if ui.button("Manage models").clicked() {
+                        self.settings_to(Models);
+                    }
+                },
+            );
+            setting(
+                ui,
+                "Start in Plan mode",
+                "Answer without tools. When off, new chats start in Ask mode.",
+                |ui| {
+                    switch(ui, "Start in Plan mode", &mut self.prefs.plan);
+                },
+            );
+        });
+        if !self.prefs.enabled(&self.prefs.model) {
+            Feedback::Unavailable.show(ui, "Choose a supported default in Models before sending.");
+        }
+        section(ui, "Inbox");
+        group(ui, |ui| {
+            setting(
+                ui,
+                "Auto-settle after idle days",
+                "0 turns this off. Keeps pins, drafts and chats that need you.",
+                |ui| {
+                    named_input(
+                        ui.add(
+                            DragValue::new(&mut self.prefs.settle_days)
+                                .range(0..=365)
+                                .speed(0.1),
+                        ),
+                        "Auto-settle after idle days",
                     );
-                    preview_toggle(
-                        ui,
-                        "Progress updates",
-                        "Brief updates before tools, at key findings and when work goes quiet.",
+                },
+            );
+        });
+        section(ui, "Command review");
+        group(ui, |ui| {
+            setting(
+                ui,
+                "Shell scripts",
+                "Review the script and folder every time, even for repeats.",
+                |ui| {
+                    ui.strong("Always ask");
+                },
+            );
+            setting(
+                ui,
+                "Auto inspect",
+                "Allow limited file reads without a shell. Resets on restart.",
+                |ui| {
+                    ui.weak("Per chat");
+                },
+            );
+        });
+        section(ui, "Execution and limits");
+        group(ui, |ui| {
+            setting(
+                ui,
+                "Shell",
+                "Scripts inherit the local environment.",
+                |ui| {
+                    ui.label(SHELL);
+                },
+            );
+            setting(
+                ui,
+                "Command timeout",
+                "Shown with each proposed script before you decide.",
+                |ui| {
+                    ui.label("1–600 s");
+                },
+            );
+            setting(
+                ui,
+                "Model request",
+                "No automatic retries or provider fallback.",
+                |ui| {
+                    ui.label("300 s");
+                },
+            );
+        });
+    }
+
+    fn appearance(&mut self, ui: &mut Ui) {
+        section(ui, "Window and messages");
+        group(ui, |ui| {
+            setting(ui, "Theme", "", |ui| {
+                if let Some(i) = segments(ui, &["Dark", "Light"], usize::from(self.prefs.light)) {
+                    self.prefs.light = i == 1;
+                }
+            });
+            setting(ui, "Message spacing", "", |ui| {
+                if let Some(i) = segments(
+                    ui,
+                    &["Comfortable", "Compact"],
+                    usize::from(self.prefs.compact),
+                ) {
+                    self.prefs.compact = i == 1;
+                }
+            });
+            setting(
+                ui,
+                "Font size",
+                "DM Sans in conversations and the message box.",
+                |ui| {
+                    named_input(
+                        ui.add(
+                            DragValue::new(&mut self.prefs.font)
+                                .range(12..=18)
+                                .suffix(" pt"),
+                        ),
+                        "Font size",
                     );
-                    preview(
-                        ui,
-                        "Apply progress updates to",
-                        "",
-                        "New conversations  ·  Preview",
-                    );
-                    preview_toggle(
-                        ui,
-                        "Next question",
-                        "A suggested next message after a reply. Nothing is sent automatically.",
-                    );
-                    preview(
-                        ui,
-                        "Apply next-question suggestions to",
-                        "",
-                        "New conversations  ·  Preview",
-                    );
-                    preview(
-                        ui,
-                        "Open files in",
-                        "The editor used by Open in editor.",
-                        "System  ·  Preview",
-                    );
-                });
-                section(ui, "Notifications");
-                group(ui, |ui| {
-                    preview_toggle(
-                        ui,
-                        "When a reply is ready",
-                        "Background conversations show an unread indicator.",
-                    )
-                });
-                section(ui, "Commands and network");
-                group(ui, |ui| {
-                    if item(
-                        ui,
-                        if self.overlay.network {
-                            "Hide details   ↑"
-                        } else {
-                            "Show limits and policies   ↓"
-                        },
-                        "",
-                        false,
+                },
+            );
+        });
+        section(ui, "Motion");
+        let forced = Self::motion_disabled();
+        group(ui, |ui| {
+            setting(
+                ui,
+                "Reduce motion",
+                "Skip Pip’s intro and reduce movement in the interface.",
+                |ui| {
+                    if forced {
+                        ui.weak("On");
+                    } else {
+                        switch(ui, "Reduce motion", &mut self.prefs.reduced);
+                    }
+                },
+            );
+            setting(ui, "Opening animation", "", |ui| {
+                if ui
+                    .add_enabled(
+                        !self.reduced() && self.workers.is_empty(),
+                        Button::new("Replay intro"),
                     )
                     .clicked()
-                    {
-                        self.overlay.network = !self.overlay.network;
-                    }
-                    if self.overlay.network {
-                        for (title, desc, value) in [
-                            (
-                                "Command timeout",
-                                "Chosen per proposal, shown before you approve.",
-                                "1–600 s",
-                            ),
-                            ("Model timeout", "Per inference.", "300 s"),
-                            ("Request retries", "No automatic retries or fallback.", "0"),
-                            (
-                                "Shell environment",
-                                "Commands inherit the local environment.",
-                                "System",
-                            ),
-                        ] {
-                            setting(ui, title, desc, |ui| {
-                                ui.weak(value);
-                            });
-                        }
-                    }
-                });
-                ui.weak("Every shell script requires a new decision. Auto inspect is opt-in for one conversation and resets on restart.");
-            }
-            Appearance => {
-                section(ui, "Appearance");
-                group(ui, |ui| {
-                    setting(ui, "Theme", "Choose the window colors.", |ui| {
-                        if let Some(i) =
-                            segments(ui, &["Dark", "Light"], usize::from(self.prefs.light))
-                        {
-                            self.prefs.light = i == 1;
-                        }
-                    });
-                    setting(ui, "Density", "Room between messages.", |ui| {
-                        if let Some(i) = segments(
-                            ui,
-                            &["Comfortable", "Compact"],
-                            usize::from(self.prefs.compact),
-                        ) {
-                            self.prefs.compact = i == 1;
-                        }
-                    });
-                });
-                section(ui, "Text");
-                group(ui, |ui| {
-                    setting(ui, "Font", "Conversations and the message box.", |ui| {
-                        ui.weak("DM Sans");
-                    });
-                    setting(ui, "Font size", "", |ui| {
-                        named_input(
-                            ui.add(
-                                DragValue::new(&mut self.prefs.font)
-                                    .range(12..=18)
-                                    .suffix(" px"),
-                            ),
-                            "Font size",
-                        );
-                    });
-                });
-                section(ui, "Language");
-                group(ui, |ui| {
-                    setting(ui, "Language", "Molt’s interface language.", |ui| {
-                        ui.weak("English");
-                    })
-                });
-                section(ui, "Pip");
-                group(ui, |ui| {
-                    setting(ui, "Reduce motion", "Skip the welcome animation.", |ui| {
-                        switch(ui, "Reduce motion", &mut self.prefs.reduced)
-                    });
-                    setting(ui, "Opening animation", "", |ui| {
-                        if ui
-                            .add_enabled(
-                                !self.reduced() && self.workers.is_empty(),
-                                Button::new("Replay intro"),
-                            )
-                            .clicked()
-                        {
-                            self.splash = Some(Instant::now());
-                            ui.close();
-                            self.sidebar = true;
-                            ui.ctx().request_repaint();
-                        }
-                    });
-                });
-            }
-            Shortcuts => {
-                let modifier = if cfg!(target_os = "macos") {
-                    "⌘"
-                } else {
-                    "Ctrl + "
-                };
-                group(ui, |ui| {
-                    for (label, key) in [
-                        ("New conversation", "N"),
-                        ("Go anywhere", "K"),
-                        ("Settings", ","),
-                        ("Show or hide the sidebar", "B"),
-                        ("Files", "1"),
-                        ("Git", "2"),
-                        ("Terminal", "3"),
-                        ("Activity", "4"),
-                        ("Send", "Enter"),
-                        ("New line", "Shift + Enter"),
-                        ("Jump to latest", "Ctrl / ⌘ + End"),
-                        ("Close, stop or deny", "Esc"),
-                    ] {
-                        let k = if key.len() == 1 {
-                            format!("{modifier}{key}")
+                {
+                    self.splash = Some(Instant::now());
+                    ui.close();
+                    self.sidebar = Some(true);
+                    ui.ctx().request_repaint();
+                }
+            });
+        });
+        if forced {
+            Feedback::Unavailable.show(
+                ui,
+                "MOLT_REDUCED_MOTION=1 overrides the motion setting and disables replay.",
+            );
+        } else if self.prefs.reduced {
+            Feedback::Unavailable.show(ui, "Turn off Reduce motion to replay the intro.");
+        } else if !self.workers.is_empty() {
+            Feedback::Unavailable.show(
+                ui,
+                "Wait for active tasks to finish before replaying the intro.",
+            );
+        }
+    }
+
+    fn shortcuts(ui: &mut Ui) {
+        let modifier = if cfg!(target_os = "macos") {
+            "⌘"
+        } else {
+            "Ctrl + "
+        };
+        for (heading, rows) in [
+            (
+                "Navigation",
+                &[
+                    ("New conversation", "N"),
+                    ("Open project folder", "O"),
+                    ("Go anywhere", "K"),
+                    ("Settings", ","),
+                    ("Toggle sidebar", "B"),
+                ][..],
+            ),
+            (
+                "Conversation",
+                &[
+                    ("Send or queue message", "Enter"),
+                    (
+                        "Background send in new chat",
+                        if cfg!(target_os = "macos") {
+                            "⌘Enter"
                         } else {
-                            key.to_owned()
-                        };
-                        setting(ui, label, "", |ui| {
-                            ui.add(
-                                Button::new(k)
-                                    .corner_radius(14.)
-                                    .min_size(vec2(76., 29.))
-                                    .sense(Sense::hover()),
-                            );
-                        });
-                    }
-                });
-            }
-            Models => self.models(ui),
-            Context => {
-                section(ui, "Context management");
-                group(ui, |ui| {
-                    setting(
-                        ui,
-                        "Working context",
-                        "The model can edit earlier messages through a reviewed shell command.",
-                        |ui| {
-                            ui.label(format!("{} entries", self.session().context_len()));
+                            "Ctrl + Enter"
                         },
-                    );
-                    setting(
-                        ui,
-                        "Conversation history",
-                        "Context edits do not change your original messages or command history.",
-                        |ui| {
-                            ui.label(format!("{} entries", self.session().history.len()));
-                        },
-                    );
-                    setting(
-                        ui,
-                        "Last model input",
-                        "Reported for this conversation.",
-                        |ui| {
-                            ui.label(format!("{} tokens", self.session().meter.context));
-                        },
-                    );
-                });
-                ui.weak(
-                    "No automatic summarization. Molt keeps the last accepted context if an edit fails.",
-                );
-                section(ui, "Next model input");
-                if self.running(self.active) {
-                    ui.weak("Available when the current turn ends.");
-                } else {
-                    ui.weak("Working transcript, runtime metadata and draft including attached text. Provider wrappers and system instructions are separate. Nothing is sent.");
-                    ui.collapsing("Inspect input", |ui| {
-                        match self.session().preview(&self.chats[self.active].draft) {
-                            Ok(body) => {
-                                if ui.small_button("Copy input").clicked() {
-                                    ui.ctx().copy_text(body.clone());
-                                }
-                                ui.add(
-                                    Label::new(RichText::new(body).monospace().size(12.))
-                                        .selectable(true)
-                                        .wrap(),
-                                );
-                            }
-                            Err(e) => {
-                                ui.weak(e);
-                            }
-                        }
+                    ),
+                    ("Insert a line", "Shift + Enter"),
+                    ("Jump to latest", "End"),
+                    ("Focus message or Deny", "F6"),
+                    ("Close, stop or deny", "Esc"),
+                ][..],
+            ),
+            (
+                "Panels",
+                &[
+                    ("Files", "1"),
+                    ("Git", "2"),
+                    ("Terminal", "3"),
+                    ("Activity", "4"),
+                ][..],
+            ),
+            (
+                "Model picker",
+                &[
+                    ("Move selection", "↑ / ↓"),
+                    ("Toggle favorite", "D"),
+                    ("Choose model", "Enter"),
+                ][..],
+            ),
+        ] {
+            section(ui, heading);
+            group(ui, |ui| {
+                for &(label, key) in rows {
+                    let keys = if key.len() == 1 || key == "End" {
+                        format!("{modifier}{key}")
+                    } else {
+                        key.to_owned()
+                    };
+                    setting(ui, label, "", |ui| {
+                        let c = palette(ui);
+                        Frame::new()
+                            .fill(c.raised)
+                            .stroke(Stroke::new(1_f32, c.edge))
+                            .corner_radius(6.)
+                            .inner_margin(Margin::symmetric(8, 3))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(keys).font(bold(type_scale::CAPTION)));
+                            });
                     });
                 }
-            }
-            Mcp => {
-                section(ui, "Servers");
-                empty(ui, "No MCP servers yet.");
-                section(ui, "Add a server");
-                group(ui, |ui| {
-                    preview(ui, "Name", "How the model refers to it.", "Server name");
-                    preview(
-                        ui,
-                        "Command or address",
-                        "What starts it, or its HTTPS address.",
-                        "Not available",
+            });
+        }
+    }
+
+    fn context_settings(&self, ui: &mut Ui) {
+        let session = self.session();
+        let draft = &self.chats[&self.active].draft;
+        section(ui, "Current conversation");
+        group(ui, |ui| {
+            setting(
+                ui,
+                "Working context",
+                "An approved script can edit what the model sees next.",
+                |ui| {
+                    ui.label(count(session.context_len(), "entry", "entries"));
+                },
+            );
+            setting(
+                ui,
+                "Visible history",
+                "Context edits never change the original messages or command history.",
+                |ui| {
+                    ui.label(count(session.history.len(), "entry", "entries"));
+                },
+            );
+            setting(ui, "Last model input", "", |ui| {
+                if session.meter.calls == 0 {
+                    ui.weak("No requests yet");
+                } else {
+                    ui.label(format!("{} tokens", session.meter.context));
+                }
+            });
+        });
+        ui.weak("Molt never summarizes automatically. Failed edits leave the last accepted context intact.");
+        section(ui, "Next model input");
+        ui.weak("Includes the working transcript, runtime details, draft and attached text. Provider formatting and system instructions are separate. Nothing is sent.");
+        if !draft.is_empty() && ui.button("Copy draft").clicked() {
+            ui.ctx().copy_text(draft.clone());
+        }
+        if self.running(self.active) {
+            Feedback::Unavailable.show(
+                ui,
+                "Finish the current turn or review to inspect the next input.",
+            );
+            return;
+        }
+        CollapsingHeader::new("Inspect input")
+            .id_salt(("inspect-input", self.active))
+            .show(ui, |ui| match session.preview(draft) {
+                Ok(body) => {
+                    if ui.button("Copy input").clicked() {
+                        ui.ctx().copy_text(body.clone());
+                    }
+                    ui.add(
+                        Label::new(RichText::new(body).monospace().size(type_scale::CAPTION))
+                            .selectable(true)
+                            .wrap(),
                     );
-                    preview(
-                        ui,
-                        "Environment",
-                        "No credentials are collected.",
-                        "Not available",
-                    );
-                });
-                ui.add_enabled(false, Button::new("Add server"));
-            }
-            Skills => {
-                section(ui, "Your skills");
-                ui.horizontal(|ui| {
-                    ui.add_enabled(false, Button::new("Import…"));
-                    ui.add_enabled(false, Button::new("New skill"));
-                });
-                empty(ui, "No skills yet. Importing SKILL.md is not available.");
-                section(ui, "Instructions for every conversation");
-                group(ui, |ui| {
-                    preview(
-                        ui,
-                        "AGENTS.md",
-                        "Project instructions are not automatically loaded.",
-                        "Preview",
-                    )
-                });
-            }
+                }
+                Err(e) => Feedback::Error.show(ui, &e),
+            });
+    }
+
+    fn settings_to(&mut self, page: Page) {
+        self.page = page;
+        self.picker = Default::default();
+        self.overlay = Default::default();
+    }
+
+    fn settings_page(&mut self, ui: &mut Ui) {
+        match self.page {
+            General => self.general(ui),
+            Appearance => self.appearance(ui),
+            Shortcuts => Self::shortcuts(ui),
+            Models => self.models(ui),
+            Context => self.context_settings(ui),
             Usage => self.usage(ui),
             Workspaces => {
                 self.local_data(ui, false);
                 section(ui, "Folders");
                 group(ui, |ui| {
                     for path in self.projects() {
-                        let count = self
+                        let sessions = self
                             .chats
-                            .iter()
-                            .filter(|c| c.session.cwd() == path && !c.archived)
+                            .values()
+                            .filter(|c| c.session.cwd() == path && !c.settled)
                             .count();
                         if item(
                             ui,
-                            &format!("{}  ·  {count} sessions", folder(&path)),
+                            &format!(
+                                "{}  ·  {}",
+                                folder(&path),
+                                count(sessions, "session", "sessions")
+                            ),
                             &path.display().to_string(),
                             false,
                         )
@@ -1024,38 +727,47 @@ impl Molt {
             Trash => {
                 self.local_data(ui, true);
                 let mut any = false;
-                for i in 0..self.chats.len() {
-                    let chat = &self.chats[i];
-                    if chat.trashed {
-                        any = true;
-                        if item(ui, &shorten(chat.title(), 60), "Open to restore", false).clicked()
-                        {
-                            self.select(i);
-                        }
+                let mut restore = None;
+                for chat in self.chats.values().filter(|c| c.trashed) {
+                    any = true;
+                    if ui
+                        .push_id(chat.id, |ui| {
+                            item(ui, &shorten(chat.title(), 60), "Open to restore", false)
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        restore = Some(chat.id);
                     }
                 }
-                if !any {
-                    empty(ui, "Trash is empty.");
+                if let Some(id) = restore {
+                    self.select(id);
                 }
-                ui.weak("Archived conversations are separate. Find them in Go anywhere.");
+                if !any {
+                    empty(
+                        ui,
+                        Icon::Trash,
+                        "Trash is empty",
+                        "Conversations you move to Trash will appear here.",
+                    );
+                }
+                ui.weak("Settled conversations are separate. Find them in Go anywhere.");
             }
             About => self.about(ui),
         }
     }
-    fn api_settings(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("API gateways").font(bold(15.)));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Back").clicked() {
-                    self.overlay.api = None;
-                }
-            });
-        });
-        let Some(form) = &mut self.overlay.api else {
+    pub(super) fn api_settings(&mut self, ui: &mut Ui) {
+        if back_header(ui, "API gateways") {
+            self.overlay.models = ModelPage::Overview;
+        }
+        let ModelPage::Gateway(form) = &mut self.overlay.models else {
             return;
         };
-        ui.weak("Use your own trusted local gateway. It handles authentication and API charges. Never enter keys here. Saving sends no request.");
-        ui.add_space(6.);
+        ui.weak(
+            "Your trusted local gateway handles sign-in and API charges. Never enter keys here.",
+        );
+        ui.strong("API protocol");
+        ui.add_space(gap::SM);
         if let Some(i) = segments(ui, &["Anthropic", "OpenAI", "Gemini"], form.protocol)
             && i != form.protocol
         {
@@ -1063,27 +775,35 @@ impl Molt {
             form.id.clear();
         }
         let protocol = Protocol::ALL[form.protocol];
-        ui.add_space(6.);
-        ui.horizontal(|ui| {
-            ui.monospace("127.0.0.1:");
-            named_input(
-                ui.add(
-                    TextEdit::singleline(&mut form.port)
-                        .hint_text("Port")
-                        .desired_width(68.)
-                        .char_limit(5),
-                ),
-                "Gateway port",
-            );
-            named_input(
-                ui.add(
-                    TextEdit::singleline(&mut form.id)
-                        .hint_text("Model ID")
-                        .desired_width(f32::INFINITY)
-                        .char_limit(128),
-                ),
-                "Gateway model ID",
-            );
+        ui.add_space(gap::SM);
+        group(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = gap::XS;
+            ui.horizontal(|ui| {
+                ui.strong("Gateway port");
+                ui.monospace("127.0.0.1:");
+                named_input(
+                    ui.add(
+                        TextEdit::singleline(&mut form.port)
+                            .hint_text("Port")
+                            .desired_width(68.)
+                            .char_limit(5),
+                    ),
+                    "Gateway port",
+                );
+                ui.weak("Loopback only · 1–65535");
+            });
+            ui.horizontal(|ui| {
+                ui.strong("Model ID");
+                named_input(
+                    ui.add(
+                        TextEdit::singleline(&mut form.id)
+                            .hint_text("Model ID")
+                            .desired_width(f32::INFINITY)
+                            .char_limit(128),
+                    ),
+                    "Gateway model ID",
+                );
+            });
         });
         let gateway = Gateway {
             protocol,
@@ -1094,300 +814,98 @@ impl Molt {
             .as_ref()
             .is_some_and(|m| self.prefs.gateways.contains(m));
         if duplicate {
-            ui.weak("This gateway and model are already listed.");
+            Feedback::Unavailable.show(ui, "This gateway and model are already listed.");
         } else if !form.port.is_empty() && gateway.port == 0 {
-            ui.weak("Enter a port between 1 and 65535.");
+            Feedback::Error.show(ui, "Enter a port between 1 and 65535.");
         } else if !form.id.is_empty() && gateway.port != 0 && model.is_none() {
-            ui.weak(
+            Feedback::Error.show(
+                ui,
                 "Use a model ID (letters, numbers, dots, dashes or underscores), not a URL or key.",
             );
         } else {
             ui.weak(format!("POST {}", protocol.stream_path("{model}")));
         }
-        let can_add = model.is_some() && !duplicate;
-        if ui
-            .add_enabled(can_add, Button::new("Add API model"))
-            .clicked()
-            && let Some(model) = model
-        {
-            self.prefs.gateways.push(model);
-            form.id.clear();
-        }
-        if !self
+        ui.horizontal(|ui| {
+            let can_add = model.is_some() && !duplicate;
+            if ui
+                .add_enabled(can_add, Button::new("Add API model"))
+                .clicked()
+                && let Some(model) = model
+            {
+                self.prefs.gateways.push(model);
+                form.id.clear();
+            }
+            ui.weak("Saves locally · No verification request");
+        });
+        self.api_profiles(ui, |p| matches!(p, Provider::Api(_)));
+    }
+
+    pub(super) fn api_profiles(&mut self, ui: &mut Ui, include: impl Fn(Provider) -> bool) {
+        let mut models = self
             .prefs
             .gateways
             .iter()
-            .any(|m| matches!(m.provider, Provider::Api(_)))
-        {
+            .filter(|m| include(m.provider))
+            .peekable();
+        if models.peek().is_none() {
             return;
         }
-        section(ui, "Available in new chats");
+        section(ui, "Configured models · Access unverified");
         let mut remove = None;
+        let mut choice = None;
         group(ui, |ui| {
-            for model in &self.prefs.gateways {
-                let Provider::Api(g) = model.provider else {
-                    continue;
+            for model in models {
+                let (route, hint) = match model.provider {
+                    Provider::Api(g) => (
+                        format!("{} · 127.0.0.1:{}", g.protocol.name(), g.port),
+                        "Keep chat history. Re-add the same endpoint and ID to resume.",
+                    ),
+                    Provider::Direct(protocol) => (
+                        format!("{} · {}", protocol.name(), protocol.host()),
+                        "Remove the profile only. Keys and history are unchanged.",
+                    ),
+                    _ => continue,
                 };
-                setting(
-                    ui,
-                    &model.id,
-                    &format!("{} · 127.0.0.1:{}", g.protocol.name(), g.port),
-                    |ui| {
-                        ui.push_id((g, &model.id), |ui| {
-                            let busy = self.chats.iter().enumerate().any(|(i, c)| {
-                                c.session.model.same_route_model(model) && self.running(i)
-                            });
-                            if ui
-                                .add_enabled(!busy, Button::new("Remove"))
-                                .on_hover_text(
-                                    "Keep chat history. Re-add the same endpoint and ID to resume.",
-                                )
-                                .clicked()
-                            {
-                                remove = Some(model.clone());
-                            }
-                        })
-                        .inner
-                    },
-                );
+                let busy = self
+                    .chats
+                    .values()
+                    .any(|c| c.session.model.same_route_model(model) && self.running(c.id));
+                setting(ui, &model.id, &route, |ui| {
+                    ui.push_id((model.provider, &model.id), |ui| {
+                        if ui
+                            .add_enabled(!busy, Button::new("Remove"))
+                            .on_disabled_hover_text("Finish the active turn or review first.")
+                            .on_hover_text(hint)
+                            .clicked()
+                        {
+                            remove = Some(model.clone());
+                        }
+                        if !self.blank_welcome_chat() && self.prefs.model.same_route_model(model) {
+                            ui.strong("Default");
+                        } else if ui
+                            .button(self.default_action())
+                            .on_hover_text(&model.id)
+                            .clicked()
+                        {
+                            choice = Some(model.clone());
+                        }
+                    });
+                });
             }
         });
         if let Some(model) = remove {
             self.prefs.forget_gateway(&model);
-        }
-    }
-    fn models(&mut self, ui: &mut Ui) {
-        if self.overlay.direct.is_some() {
-            self.direct_settings(ui);
-            return;
-        }
-        if self.overlay.api.is_some() {
-            self.api_settings(ui);
-            return;
-        }
-        self.overlay.codex.poll(ui.ctx());
-        let provider = self.prefs.model.provider;
-        let index = CONNECTIONS
-            .iter()
-            .position(|(_, _, p)| *p == Some(provider));
-        let openai_ready = self
-            .overlay
-            .connection
-            .is_some_and(|i| CONNECTIONS[i].2 == Some(Provider::OpenAI))
-            && self.overlay.codex.status == Some(CodexStatus::Connected);
-        if self.overlay.connection.is_none() {
-            ui.add_space(18.);
-            if let Some(index) = index {
-                if card(
-                    ui,
-                    index,
-                    self.prefs.model.label(),
-                    &format!("{}  ·  New conversations", provider.name()),
-                    false,
-                )
-                .clicked()
-                {
-                    self.overlay.connection = Some(index);
-                    self.overlay.connections = true;
-                    self.picker = Default::default();
-                }
-            } else {
-                ui.weak("Legacy default unavailable. Choose a supported default before sending.");
-            }
-            ui.add_space(24.);
-        }
-        ui.horizontal(|ui| {
-            let adding = self.overlay.connections;
-            ui.label(
-                RichText::new(if openai_ready {
-                    "OpenAI · ChatGPT"
-                } else if adding {
-                    "Add a connection"
-                } else {
-                    "Your connections"
-                })
-                .font(bold(14.)),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add(
-                        Button::new(if adding { "Back" } else { "+   Add connection" })
-                            .frame(false),
-                    )
-                    .clicked()
-                {
-                    self.overlay.connections = !adding;
-                    self.overlay.connection = None;
-                    self.picker = Default::default();
-                }
-                if ui.button("Direct API").clicked() {
-                    self.overlay.direct = Some(Default::default());
-                }
-                if ui.button("API gateways").clicked() {
-                    self.overlay.api = Some(ApiForm::default());
-                }
-            });
-        });
-        if !self.overlay.connections {
-            for (i, (name, _, route)) in CONNECTIONS.iter().enumerate() {
-                let Some(p) = route else {
-                    continue;
-                };
-                if *p == Provider::OpenAI {
-                    group(ui, |ui| {
-                        if self.overlay.codex.show(ui, true) {
-                            self.overlay.connections = true;
-                            self.overlay.connection = Some(i);
-                            self.picker = Default::default();
-                        }
-                    });
-                    continue;
-                }
-                let source = if *p != Provider::Ollama {
-                    "Official CLI"
-                } else {
-                    "127.0.0.1:11434"
-                };
-                let status = if provider == *p {
-                    "Default"
-                } else {
-                    "Choose model"
-                };
-                if card(ui, i, name, &format!("{source}  ·  {status}"), false).clicked() {
-                    self.overlay.connections = true;
-                    self.overlay.connection = Some(i);
-                }
-            }
-            if !self.prefs.gateways.is_empty() {
-                ui.weak(format!(
-                    "{} API models configured · Separate billing",
-                    self.prefs.gateways.len()
-                ));
-            }
-            ui.weak("Connections are rechecked before sending. Model availability depends on your plan.");
-            return;
-        }
-        if !openai_ready {
-            ui.weak("Choose a service. API gateways are separate from subscription access.");
-            for pair in [0, 2] {
-                ui.columns(2, |cols| {
-                    for (offset, col) in cols.iter_mut().enumerate() {
-                        let i = pair + offset;
-                        let (name, _, route) = CONNECTIONS[i];
-                        let desc = match route {
-                            Some(Provider::Ollama) => "Local server",
-                            Some(_) => "CLI  ·  API",
-                            None => "Direct API · Gateway",
-                        };
-                        if card(col, i, name, desc, self.overlay.connection == Some(i)).clicked() {
-                            self.overlay.connection = Some(i);
-                            self.picker = Default::default();
-                        }
-                    }
-                });
-            }
-        }
-        if let Some(i) = self.overlay.connection {
-            let (name, api, route) = CONNECTIONS[i];
-            if openai_ready {
-                ui.weak("Connected via Codex. Choose a default for new conversations.");
-            } else {
-                section(ui, name);
-            }
-            if !openai_ready && route != Some(Provider::Ollama) {
-                group(ui, |ui| {
-                    if route == Some(Provider::OpenAI) {
-                        self.overlay.codex.show(ui, false);
-                    } else if route.is_some() {
-                        setting(
-                            ui,
-                            "Subscription via Claude Code",
-                            "Fable: Max subscription or Pro usage credits. Checked before sending.",
-                            |ui| {
-                                ui.label("Official CLI");
-                            },
-                        );
-                    } else {
-                        preview(
-                            ui,
-                            "Subscription",
-                            "Provider sign-in is not implemented.",
-                            "Preview",
-                        );
-                    }
-                    setting(
-                        ui,
-                        &format!("{api} · Direct API"),
-                        "OS credential store · Separate billing",
-                        |ui| {
-                            if ui.button("Direct HTTPS").clicked() {
-                                self.overlay.direct = Some(super::direct::DirectForm::new(i));
-                            }
-                        },
-                    );
-                    setting(
-                        ui,
-                        &format!("{api} API"),
-                        "Local gateway · Separate billing",
-                        |ui| {
-                            if ui.button("Configure API").clicked() {
-                                self.overlay.api = Some(ApiForm {
-                                    protocol: i,
-                                    ..Default::default()
-                                });
-                            }
-                        },
-                    );
-                });
-            }
-            if let Some(provider) = route {
-                ui.add_space(10.);
-                if provider != Provider::OpenAI {
-                    ui.weak(provider.instructions());
-                } else if self.overlay.codex.status != Some(CodexStatus::Connected) {
-                    return;
-                }
-                let model = self.picker.default_choice.clone().unwrap_or_else(|| {
-                    if self.prefs.model.provider == provider {
-                        self.prefs.model.clone()
-                    } else {
-                        Model::new(provider)
-                    }
-                });
-                let reduced = self.reduced();
-                let choice = ui
-                    .scope(|ui| {
-                        self.picker.controls(
-                            ui,
-                            &model,
-                            true,
-                            &mut self.prefs,
-                            if openai_ready && ui.ctx().content_rect().height() < 700. {
-                                240.
-                            } else {
-                                320.
-                            },
-                            reduced,
-                        )
-                    })
-                    .inner;
-                let model = choice.unwrap_or(model);
-                self.picker.default_choice = Some(model.clone());
-                if ui.button("Use for new conversations").clicked() {
-                    self.prefs.remember(&model);
-                    self.prefs.model = model;
-                    self.overlay = Default::default();
-                    self.picker = Default::default();
-                }
-            }
+        } else if let Some(model) = choice {
+            self.setup_default(model);
         }
     }
     fn usage(&mut self, ui: &mut Ui) {
         section(ui, "Plan limits");
         group(ui, |ui| {
-            ui.add_space(13.);
+            ui.spacing_mut().item_spacing.y = gap::XS;
+            ui.add_space(gap::SM);
             self.plan_limits(ui);
-            ui.add_space(13.);
+            ui.add_space(gap::SM);
         });
         let mut totals: BTreeMap<&str, Meter> = BTreeMap::new();
         let mut details = Details::default();
@@ -1395,7 +913,7 @@ impl Molt {
         let mut calls = 0_usize;
         let mut cost = None;
         let mut conversations = 0;
-        for chat in &self.chats {
+        for chat in self.chats.values() {
             if !chat.session.usage.is_empty() {
                 conversations += 1;
             }
@@ -1413,45 +931,36 @@ impl Molt {
                 calls = calls.saturating_add(m.calls);
             }
         }
-        section(ui, "All saved conversations");
+        section(ui, "All conversations");
+        if totals.is_empty() {
+            empty(
+                ui,
+                Icon::Activity,
+                "No usage yet",
+                "Model calls and token counts will appear here after your first reply.",
+            );
+        } else {
+            group(ui, |ui| {
+                ui.add_space(gap::MD);
+                ui.columns(3, |cols| {
+                    metric(&mut cols[0], "Conversations", &conversations.to_string());
+                    metric(&mut cols[1], "Model calls", &calls.to_string());
+                    metric(&mut cols[2], "Tokens", &tokens.to_string());
+                });
+                ui.add_space(gap::MD);
+                ui.separator();
+                ui.add_space(gap::MD);
+                prices(ui, cost, &details);
+                ui.add_space(gap::MD);
+            });
+            ui.collapsing("Token breakdown", |ui| usage_details(ui, &details, calls));
+            ui.weak("Includes settled and trashed conversations. Prices are not invoices. Estimates use models.dev text rates (2026-12-18) and exclude credits, discounts, gateway fees and verification requests.");
+        }
         group(ui, |ui| {
-            ui.add_space(14.);
-            ui.columns(2, |cols| {
-                cols[0].weak("Reported list price");
-                cols[0].label(
-                    RichText::new(
-                        cost.map_or_else(|| "Not reported".into(), |v| format!("${v:.6}")),
-                    )
-                    .font(bold(19.)),
-                );
-                cols[1].weak("Estimated API cost");
-                cols[1].label(RichText::new(estimate_label(&details)).font(bold(19.)));
-            });
-            if details.cli_calls > 0 {
-                ui.add_space(12.);
-                comparison(ui, &details);
-            }
-            ui.add_space(16.);
-            ui.columns(3, |columns| {
-                for (col, (title, value)) in columns.iter_mut().zip([
-                    ("Conversations", conversations.to_string()),
-                    ("Model calls", calls.to_string()),
-                    ("Tokens", tokens.to_string()),
-                ]) {
-                    col.weak(title);
-                    col.label(RichText::new(value).font(bold(17.)));
-                }
-            });
-            ui.add_space(12.);
-            if calls > 0 {
-                usage_details(ui, &details, calls);
-                ui.add_space(10.);
-            }
-            ui.separator();
             setting(
                 ui,
                 "Local token goal",
-                "For tracking only. Not a billing limit.",
+                "Set to zero to hide progress. This does not limit spending.",
                 |ui| {
                     named_input(
                         ui.add(
@@ -1463,175 +972,93 @@ impl Molt {
                     );
                 },
             );
-            if self.prefs.budget > 0 {
+            let goal = self.prefs.budget;
+            if goal > 0 {
                 ui.add(
-                    ProgressBar::new(tokens as f32 / self.prefs.budget as f32).show_percentage(),
+                    ProgressBar::new(tokens as f32 / goal as f32)
+                        .text(format!("{tokens} of {goal} tokens")),
                 );
+                ui.add_space(gap::MD);
             }
         });
-        section(ui, "By model");
-        if totals.is_empty() {
-            empty(ui, "No usage reported yet.");
-        } else {
-            group(ui, |ui| {
-                let c = palette(ui);
-                let colors = [
-                    CORAL,
-                    Color32::from_rgb(104, 151, 255),
-                    Color32::from_rgb(59, 184, 144),
-                    Color32::from_rgb(170, 121, 226),
-                ];
-                ui.horizontal_top(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(168., 180.), Sense::hover());
-                    let p = ui.painter();
-                    let at = r.center();
-                    p.circle_stroke(at, 67., Stroke::new(17_f32, c.hover));
-                    let mut angle = -std::f32::consts::FRAC_PI_2;
-                    for (idx, m) in totals.values().enumerate() {
-                        let arc = std::f32::consts::TAU * (m.tokens as f32 / tokens.max(1) as f32);
-                        if arc > 0. {
-                            let steps = (arc * 23.).ceil() as usize;
-                            p.add(Shape::line(
-                                (0..=steps)
-                                    .map(|n| {
-                                        at + Vec2::angled(angle + arc * n as f32 / steps as f32)
-                                            * 67.
-                                    })
-                                    .collect(),
-                                Stroke::new(17_f32, colors[idx % colors.len()]),
-                            ));
-                        }
-                        angle += arc;
-                    }
-                    p.text(
-                        at - vec2(0., 8.),
-                        Align2::CENTER_CENTER,
-                        format!("{}", totals.len()),
-                        bold(22.),
-                        c.ink,
-                    );
-                    p.text(
-                        at + vec2(0., 13.),
-                        Align2::CENTER_CENTER,
-                        "Models",
-                        FontId::proportional(12.),
-                        c.muted,
-                    );
-                    ui.vertical(|ui| {
-                        ui.add_space(if totals.len() == 1 { 52. } else { 10. });
-                        for (idx, (label, m)) in totals.iter().enumerate() {
-                            let calls = m.calls;
-                            let count = m.tokens;
-                            let cost = m
-                                .list_usd
-                                .map_or_else(|| estimate_label(&m.details), |v| format!("${v:.6}"));
-                            let pos = ui.cursor().min;
-                            ui.painter().circle_filled(
-                                pos + vec2(5., 35.),
-                                4.,
-                                if tokens == 0 {
-                                    c.faint
-                                } else {
-                                    colors[idx % colors.len()]
-                                },
-                            );
-                            ui.indent(idx, |ui| {
-                                setting(
-                                    ui,
-                                    label,
-                                    &format!(
-                                        "{calls} call{}  ·  {count} tokens",
-                                        if calls == 1 { "" } else { "s" }
-                                    ),
-                                    |ui| {
-                                        ui.label(cost);
-                                    },
-                                )
-                            });
-                        }
-                    });
-                });
-            });
-        }
-        for (label, m) in totals {
-            ui.collapsing(label, |ui| {
-                usage_details(ui, &m.details, m.calls);
-                comparison(ui, &m.details);
-                if m.details.estimated_calls > 0 {
+        if !totals.is_empty() {
+            section(ui, "By model");
+            for (label, m) in totals {
+                group(ui, |ui| {
+                    ui.add_space(gap::SM);
+                    ui.spacing_mut().item_spacing.y = gap::XS;
+                    ui.label(RichText::new(label).font(bold(type_scale::LABEL)));
                     ui.weak(format!(
-                        "{} · {} calls at catalog rates",
-                        estimate_label(&m.details),
-                        m.details.estimated_calls
+                        "{} · {} tokens",
+                        count(m.calls, "call", "calls"),
+                        m.tokens
                     ));
-                }
-            });
+                    if tokens > 0 {
+                        ui.add(
+                            ProgressBar::new(m.tokens as f32 / tokens as f32)
+                                .desired_height(gap::XS)
+                                .fill(palette(ui).accent),
+                        );
+                    }
+                    CollapsingHeader::new("Tokens and pricing")
+                        .id_salt(("usage", label))
+                        .show(ui, |ui| {
+                            prices(ui, m.list_usd, &m.details);
+                            usage_details(ui, &m.details, m.calls);
+                        });
+                    ui.add_space(gap::SM);
+                });
+            }
         }
-        ui.weak("Reported prices and API estimates are separate. Text rates from models.dev (2026-12-18), not invoices. Credits, discounts, gateway fees and verification requests are excluded.");
     }
     fn about(&self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(64., 60.), Sense::hover());
-            pip(ui.painter(), r.center(), 0.64, 0.3, 0., Vec2::ZERO);
+            let (slot, _) = ui.allocate_exact_size(vec2(64., 60.), Sense::hover());
+            let size = Vec2::splat(56.);
+            Image::new((self.brand_id(), size))
+                .paint_at(ui, Rect::from_center_size(slot.center(), size));
             ui.vertical(|ui| {
                 ui.label(
-                    RichText::new(format!("Molt {}", env!("CARGO_PKG_VERSION"))).font(bold(15.)),
+                    RichText::new(format!("Molt {}", env!("CARGO_PKG_VERSION")))
+                        .font(bold(type_scale::METRIC)),
                 );
                 ui.weak("One loop, one shell. Inspired by Microsoft Freehand.");
             });
         });
-        section(ui, "Where things are");
+        section(ui, "Local files");
         group(ui, |ui| {
-            setting(
-                ui,
-                "Settings and conversations",
-                "~/.molt/sessions.json  ·  local plaintext",
-                |ui| {
-                    if ui.button("Copy path").clicked()
-                        && let Some(home) = std::env::home_dir()
-                    {
-                        ui.ctx()
-                            .copy_text(home.join(".molt/sessions.json").display().to_string());
-                    }
-                },
-            );
-            setting(
-                ui,
-                "Project",
-                &self.session().cwd().display().to_string(),
-                |ui| {
-                    if ui.button("Copy path").clicked() {
-                        ui.ctx()
-                            .copy_text(self.session().cwd().display().to_string());
-                    }
-                },
-            );
-        });
-        section(ui, "Local process");
-        group(ui, |ui| {
-            for (title, value) in [
-                ("Status", format!("{} workers", self.workers.len())),
-                ("Process", format!("PID {}", std::process::id())),
-                (
-                    "Platform",
-                    format!("{} · {}", std::env::consts::OS, std::env::consts::ARCH),
-                ),
-                (
-                    "Persistence",
-                    if self.store.is_some() {
-                        "Local"
-                    } else {
-                        "Temporary"
-                    }
-                    .into(),
-                ),
-            ] {
-                setting(ui, title, "", |ui| {
-                    ui.weak(value);
-                });
+            if let Some(store) = &self.store {
+                path_row(
+                    ui,
+                    "Settings and conversations · Plaintext",
+                    &store.root.join("sessions.json"),
+                );
+            } else {
+                setting(
+                    ui,
+                    "Settings and conversations",
+                    "Changes in this window aren’t saved to disk.",
+                    |ui| {
+                        ui.weak("Temporary");
+                    },
+                );
             }
+            path_row(ui, "Current project", self.session().cwd());
         });
-        section(ui, "Help");
+        section(ui, "System");
         group(ui, |ui| {
+            let platform = format!("{} · {}", std::env::consts::OS, std::env::consts::ARCH);
+            let workers = self.workers.len();
+            setting(ui, "Platform", "", |ui| {
+                ui.label(&platform);
+            });
+            setting(ui, "Process", "", |ui| {
+                ui.label(format!(
+                    "PID {} · {}",
+                    std::process::id(),
+                    count(workers, "worker", "workers")
+                ));
+            });
             setting(
                 ui,
                 "Diagnostics",
@@ -1639,26 +1066,15 @@ impl Molt {
                 |ui| {
                     if ui.button("Copy diagnostics").clicked() {
                         ui.ctx().copy_text(format!(
-                            "Molt {} / {} {} / {} workers",
+                            "Molt {} / {platform} / {}",
                             env!("CARGO_PKG_VERSION"),
-                            std::env::consts::OS,
-                            std::env::consts::ARCH,
-                            self.workers.len()
+                            count(workers, "worker", "workers")
                         ));
                     }
                 },
             );
-            setting(
-                ui,
-                "Message box",
-                "Copy this draft to the clipboard.",
-                |ui| {
-                    if ui.button("Copy draft").clicked() {
-                        ui.ctx().copy_text(self.chats[self.active].draft.clone());
-                    }
-                },
-            );
         });
+        ui.add_space(gap::SM);
         ui.hyperlink_to(
             "Project, licenses and documentation",
             "https://github.com/bluepe4u/Molt",
@@ -1666,20 +1082,37 @@ impl Molt {
     }
 }
 
-#[cfg(test)]
-mod connection_tests {
-    use super::*;
-    #[test]
-    fn leaving_settings_cancels_the_login_worker() {
-        let ctx = eframe::egui::Context::default();
-        let mut panel = CodexPanel::default();
-        panel.start(&ctx, true);
-        assert!(panel.worker.is_none());
-        panel.simulate(CodexStatus::SignedOut);
-        panel.start(&ctx, true);
-        let stop = panel.worker.as_ref().unwrap().stop.clone();
-        assert!(!stop.load(Ordering::Relaxed));
-        drop(panel);
-        assert!(stop.load(Ordering::Relaxed));
+fn path_row(ui: &mut Ui, title: &str, path: &Path) {
+    let text = path.display().to_string();
+    setting(ui, title, &text, |ui| {
+        if ui.button("Copy path").on_hover_text(&text).clicked() {
+            ui.ctx().copy_text(text.clone());
+        }
+    });
+}
+
+fn metric(ui: &mut Ui, name: &str, value: &str) {
+    ui.weak(name);
+    ui.add(Label::new(RichText::new(value).font(bold(type_scale::METRIC))).truncate());
+}
+
+fn prices(ui: &mut Ui, cost: Option<f64>, details: &Details) {
+    ui.columns(2, |cols| {
+        metric(
+            &mut cols[0],
+            "Reported list price",
+            &cost.map_or_else(|| "Not reported".into(), |v| format!("${v:.6}")),
+        );
+        metric(&mut cols[1], "Estimated API cost", &estimate_label(details));
+    });
+    if details.estimated_calls > 0 {
+        ui.weak(format!(
+            "{} at catalog rates",
+            count(details.estimated_calls, "call", "calls")
+        ));
+    }
+    if details.cli_calls > 0 {
+        ui.add_space(gap::SM);
+        comparison(ui, details);
     }
 }

@@ -5,6 +5,6 @@ export default defineConfig({
   use: { baseURL: 'http://127.0.0.1:4387', reducedMotion: 'reduce' },
   webServer: {
     command: 'npm run preview -- --ignore-lock --host 127.0.0.1 --port 4387',
-    url: 'http://127.0.0.1:4387',
+    url: `http://127.0.0.1:4387${process.env.BASE_PATH || '/'}`,
   },
 });

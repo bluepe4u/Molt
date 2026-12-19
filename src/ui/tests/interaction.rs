@@ -112,19 +112,7 @@ fn settings_close_across_pages_sizes_themes_and_scroll_positions() {
             w.app.prefs.light = light;
             w.app.prefs.reduced = reduced;
             crate::art::style(&w.ctx, light);
-            for page in [
-                Page::General,
-                Page::Appearance,
-                Page::Shortcuts,
-                Page::Models,
-                Page::Context,
-                Page::Mcp,
-                Page::Skills,
-                Page::Usage,
-                Page::Workspaces,
-                Page::Trash,
-                Page::About,
-            ] {
+            for (page, ..) in settings::PAGES {
                 w.app.page = page;
                 w.app.open(Dialog::Settings);
                 w.settle();
@@ -240,7 +228,7 @@ fn every_modal_and_anchored_menu_dismisses_without_activating_content() {
                     w.app.chats[0].session.model =
                         crate::Model::default().with_id("claude-fable-5-2");
                     w.app.open(dialog);
-                    w.app.start_turn_check(&w.ctx);
+                    w.app.start_turn_check(&w.ctx, Delivery::Here);
                     w.app.simulate_tier(Ok(crate::provider::Tier::Pro));
                 }
                 _ => w.app.open(dialog),
@@ -285,16 +273,16 @@ fn nested_preset_escape_leaves_settings_open_and_returns_focus() {
     let mut w = Window::new(DESKTOP);
     w.app.open(Dialog::Settings);
     w.app.page = Page::Models;
-    w.app.overlay.direct = Some(Default::default());
+    w.app.overlay.models = ModelPage::Direct(Default::default());
     w.click_button("Model presets");
     w.settle();
     assert!(Popup::is_any_open(&w.ctx));
     w.press(Key::Escape, Modifiers::NONE);
     assert!(!Popup::is_any_open(&w.ctx));
     assert_eq!(w.focused(), "Model presets");
-    assert!(w.app.overlay.direct.is_some());
+    assert!(matches!(w.app.overlay.models, ModelPage::Direct(_)));
     w.press(Key::Escape, Modifiers::NONE);
-    assert!(w.app.overlay.direct.is_none());
+    assert!(matches!(w.app.overlay.models, ModelPage::Overview));
     w.restored();
 }
 
@@ -380,4 +368,781 @@ fn resize_dismisses_anchored_menu_and_warning_click_returns_to_message() {
     w.click_button("Fixture warning");
     assert!(w.app.warning.is_none());
     w.restored();
+}
+
+#[test]
+fn general_changes_new_chats_only_and_links_to_models() {
+    let mut w = Window::new(COMPACT);
+    w.app.open(Dialog::Settings);
+    w.click_button("Start in Plan mode");
+    assert!(w.app.prefs.plan);
+    assert_eq!(w.app.session().policy, crate::Policy::Ask);
+    let original = w.app.session().model.clone();
+    w.click_button("Manage models");
+    assert_eq!(w.app.page, Page::Models);
+    assert_eq!(w.app.prefs.model, original);
+    w.press(Key::Escape, Modifiers::NONE);
+    w.restored();
+    w.press(Key::N, Modifiers::COMMAND);
+    assert_eq!(w.app.session().policy, crate::Policy::Plan);
+    assert_eq!(w.app.chats[0].draft, "unchanged");
+    assert_eq!(w.app.chats[0].session.policy, crate::Policy::Ask);
+}
+
+#[test]
+fn settings_controls_fit_and_static_shortcuts_are_not_buttons() {
+    for light in [false, true] {
+        let mut w = Window::new(COMPACT);
+        w.app.prefs.light = light;
+        crate::art::style(&w.ctx, light);
+        w.app.open(Dialog::Settings);
+        for (page, ..) in settings::PAGES {
+            w.app.page = page;
+            w.settle();
+            let out = w.render(vec![]);
+            for paint in &out.shapes {
+                if let Shape::Text(t) = &paint.shape {
+                    let text = t.galley.text();
+                    assert!(!matches!(
+                        text,
+                        "Preview only"
+                            | "Progress updates"
+                            | "Next question"
+                            | "MCP servers"
+                            | "Skills"
+                    ));
+                }
+            }
+            if page == Page::Shortcuts {
+                center(&out, "Shift + Enter");
+                assert!(
+                    !out.platform_output
+                        .accesskit_update
+                        .unwrap()
+                        .nodes
+                        .iter()
+                        .any(|(_, node)| {
+                            node.role() == accesskit::Role::Button
+                                && node.label() == Some("Shift + Enter")
+                        })
+                );
+            }
+        }
+        w.app.page = Page::Models;
+        w.app.overlay.models = ModelPage::Direct(Default::default());
+        w.settle();
+        let out = w.render(vec![]);
+        for label in ["Save", "Check", "Delete", "Verify live…"] {
+            assert!(
+                out.shapes.iter().any(|paint| {
+                    let Shape::Text(text) = &paint.shape else {
+                        return false;
+                    };
+                    text.galley.text() == label
+                        && !text.galley.elided
+                        && paint
+                            .clip_rect
+                            .contains_rect(text.galley.rect.translate(text.pos.to_vec2()))
+                }),
+                "clipped {label}"
+            );
+        }
+        assert!(w.app.workers.is_empty());
+    }
+}
+
+#[test]
+fn context_inspection_is_local_and_blocked_during_review() {
+    let mut w = Window::new(COMPACT);
+    w.app.page = Page::Context;
+    w.app.open(Dialog::Settings);
+    w.settle();
+    let out = w.render(vec![]);
+    center(&out, "No requests yet");
+    w.click(center(&out, "Inspect input"));
+    w.settle();
+    let out = w.render(vec![]);
+    assert!(
+        out.platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.value().is_some_and(|v| v.contains("\"unchanged\"")))
+    );
+    w.press(Key::Escape, Modifiers::NONE);
+    w.restored();
+    let session = &mut w.app.chats[0].session;
+    session.submit("fixture".into(), None);
+    let text = json!({"molt":"shell","command":"echo literal","timeout_s":4});
+    let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
+    session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+    w.app.open(Dialog::Settings);
+    w.settle();
+    let out = w.render(vec![]);
+    center(
+        &out,
+        "Unavailable: Finish the current turn or review to inspect the next input.",
+    );
+    assert!(w.app.session().review().is_some() && w.app.workers.is_empty());
+}
+
+#[test]
+fn usage_distinguishes_empty_totals_and_reported_and_estimated_prices() {
+    let mut w = Window::new(DESKTOP);
+    w.app.page = Page::Usage;
+    w.app.open(Dialog::Settings);
+    w.settle();
+    center(&w.render(vec![]), "No usage yet");
+    let session = &mut w.app.chats[0].session;
+    let cli = session.usage.entry("Fixture CLI".into()).or_default();
+    cli.calls = 1;
+    cli.tokens = 503;
+    cli.list_usd = Some(0.125);
+    let api = session.usage.entry("Fixture API".into()).or_default();
+    api.calls = 1;
+    api.tokens = 400;
+    api.details.estimated_calls = 1;
+    api.details.estimated_usd = 0.25;
+    w.settle();
+    let out = w.render(vec![]);
+    for label in ["903", "$0.125000", "~$0.250000", "Local token goal"] {
+        center(&out, label);
+    }
+    assert!(w.app.workers.is_empty());
+}
+
+#[test]
+fn invalid_gateway_disables_add_and_names_the_error() {
+    let mut w = Window::new(COMPACT);
+    w.app.page = Page::Models;
+    w.app.open(Dialog::Settings);
+    w.app.overlay.models = ModelPage::Gateway(settings::ApiForm {
+        port: "65536".into(),
+        id: "fixture".into(),
+        ..Default::default()
+    });
+    w.settle();
+    let out = w.render(vec![]);
+    center(&out, "Error: Enter a port between 1 and 65535.");
+    let tree = out.platform_output.accesskit_update.unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Add API model") && node.is_disabled())
+    );
+    assert!(w.app.prefs.gateways.is_empty() && w.app.workers.is_empty());
+}
+
+#[test]
+fn model_overview_separates_saved_profiles_from_local_and_live_evidence() {
+    use crate::provider::{Gateway, Protocol};
+    for size in [COMPACT, DESKTOP] {
+        let mut w = Window::new(size);
+        w.app.setup.fixture();
+        let gateway = Gateway {
+            protocol: Protocol::Gemini,
+            port: 12345,
+        };
+        w.app.prefs.gateways = vec![
+            Protocol::Anthropic.direct("test-a").unwrap(),
+            Protocol::OpenAI.direct("test-b").unwrap(),
+            gateway.model("test-c").unwrap(),
+        ];
+        w.app.open_models();
+        w.settle();
+        let out = w.render(vec![]);
+        for label in [
+            "CLI found · Unverified",
+            "Codex / ChatGPT",
+            "Server unverified",
+            "Anthropic · OpenAI",
+            "Gemini",
+            "2 configured · Unverified",
+            "1 configured · Unverified",
+            "API access · Billed separately from subscriptions",
+        ] {
+            bounds(&out, label);
+        }
+        let tree = out.platform_output.accesskit_update.unwrap();
+        let direct = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Direct API"))
+            .unwrap();
+        assert!(
+            direct
+                .1
+                .description()
+                .unwrap()
+                .contains("2 configured · Unverified")
+        );
+        assert!(matches!(w.app.picker.poll_local(), (false, None)));
+        assert!(matches!(w.app.overlay.models, ModelPage::Overview));
+        w.click_button("Ollama");
+        w.app
+            .picker
+            .simulate_local_tags(vec!["installed:fixture".into()]);
+        w.click_button("Back");
+        bounds(&w.render(vec![]), "1 listed · Unverified");
+        w.press(Key::Escape, Modifiers::NONE);
+        w.restored();
+    }
+}
+
+#[test]
+fn picker_management_and_staged_default_do_not_route_a_draft() {
+    use crate::provider::Protocol;
+    let mut w = Window::new(COMPACT);
+    let original = w.app.session().model.clone();
+    let direct = Protocol::OpenAI.direct("fixture-1").unwrap();
+    w.app.prefs.gateways.push(direct.clone());
+    let prefs = w.app.prefs.clone();
+    w.click_button("Model: Claude Code · Claude Sonnet 5.5");
+    w.render(vec![Event::Text("not-a-match".into())]);
+    w.click_button("Manage models");
+    assert!(w.app.dialog == Some(Dialog::Settings) && w.app.page == Page::Models);
+    assert!(matches!(w.app.overlay.models, ModelPage::Overview));
+    for save in [false, true] {
+        w.click_button("Change default");
+        w.settle();
+        w.render(vec![Event::Text("fixture-1".into())]);
+        w.settle();
+        let out = w.render(vec![]);
+        bounds(&out, "Direct HTTPS · API billing");
+        w.click_button("OpenAI API · Direct HTTPS · fixture-1");
+        assert!(matches!(&w.app.overlay.models, ModelPage::Choose {model, ..} if model == &direct));
+        assert!(w.app.prefs == prefs);
+        w.click_button(if save {
+            "Use for new conversations"
+        } else {
+            "Back"
+        });
+        assert_eq!(
+            w.app.prefs.model,
+            if save {
+                direct.clone()
+            } else {
+                original.clone()
+            }
+        );
+        assert_eq!(w.app.session().model, original);
+    }
+    w.press(Key::Escape, Modifiers::NONE);
+    w.restored();
+}
+
+#[test]
+fn anchored_model_search_and_management_stay_in_place_as_results_narrow() {
+    for size in [COMPACT, DESKTOP] {
+        let mut w = Window::new(size);
+        w.click_button("Model: Claude Code · Claude Sonnet 5.5");
+        w.settle();
+        let before = w.render(vec![]);
+        let search = bounds(&before, "Search models");
+        let manage = bounds(&before, "Manage models");
+        assert!(search.top() > 0. && manage.bottom() < size.y);
+        assert!(
+            bounds(&before, "Claude Code").right()
+                < bounds(&before, "CLI billing · Unverified").left()
+        );
+        w.render(vec![Event::Text("Ollama".into())]);
+        w.settle();
+        let after = w.render(vec![]);
+        bounds(&after, "Example");
+        assert_eq!(bounds(&after, "Manage models"), manage);
+        assert!((bounds(&after, "Ollama").center().y - search.center().y).abs() < 2.);
+        w.press(Key::Escape, Modifiers::NONE);
+        w.restored();
+    }
+}
+
+fn widget(frame: &FullOutput, label: &str) -> Rect {
+    let rect = frame
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some(label))
+        .unwrap_or_else(|| panic!("missing {label}"))
+        .1
+        .bounds()
+        .unwrap();
+    Rect::from_min_max(
+        pos2(rect.x0 as f32, rect.y0 as f32),
+        pos2(rect.x1 as f32, rect.y1 as f32),
+    )
+}
+
+#[test]
+fn sidebar_yields_to_drawers_without_losing_the_manual_choice() {
+    let mut w = Window::new(DESKTOP);
+    w.settle();
+    let wide = widget(&w.render(vec![]), "Hide sidebar");
+    w.app.activity = Some(3);
+    w.settle();
+    let middle = widget(&w.render(vec![]), "Hide sidebar");
+    assert!(middle.left() < wide.left());
+    w.size = COMPACT;
+    w.settle();
+    widget(&w.render(vec![]), "Show sidebar");
+    assert_eq!(w.app.sidebar, Some(true));
+    w.size = DESKTOP;
+    w.settle();
+    assert_eq!(widget(&w.render(vec![]), "Hide sidebar"), middle);
+    w.click_button("Hide sidebar");
+    w.click_button("Show sidebar");
+    assert_eq!(w.app.activity, Some(3));
+    w.click_button("Hide sidebar");
+    w.click_button("Close Activity");
+    assert_eq!(w.app.sidebar, Some(false));
+    w.restored();
+}
+
+#[test]
+fn multiline_paste_reflows_at_the_caret_and_shrinks_after_deletion() {
+    let mut w = Window::new(DESKTOP);
+    w.app.prefs.reduced = true;
+    w.app.prefs.font = 18;
+    w.settle();
+    w.app.chats[0].draft.clear();
+    w.render(vec![Event::Text("unchanged".into())]);
+    let line = widget(&w.render(vec![]), "Message");
+    w.press(Key::Enter, Modifiers::SHIFT);
+    w.settle();
+    assert!(widget(&w.render(vec![]), "Message").height() > line.height());
+    let pasted = "measured wrapping of a large draft with a visible caret ".repeat(44);
+    w.render(vec![Event::Paste(pasted.clone())]);
+    for size in [DESKTOP, COMPACT] {
+        w.size = size;
+        if size == COMPACT {
+            w.app.activity = Some(0);
+        }
+        w.settle();
+        let frame = w.render(vec![]);
+        let input = widget(&frame, "Message");
+        let send = widget(&frame, "Send");
+        let caret = frame.platform_output.ime.unwrap().cursor_rect;
+        assert!(input.height() > size.y * 0.75);
+        assert!(
+            caret.bottom() < send.top() && caret.top() > send.top() - size.y * 0.25,
+            "{caret:?} vs {send:?}"
+        );
+        assert_eq!(w.app.chats[0].draft, format!("unchanged\n{pasted}"));
+    }
+    w.press(Key::A, Modifiers::COMMAND);
+    w.press(Key::Backspace, Modifiers::NONE);
+    w.settle();
+    assert!(w.app.chats[0].draft.is_empty());
+    assert_eq!(widget(&w.render(vec![]), "Message").height(), line.height());
+    assert!(w.app.workers.is_empty());
+}
+
+#[test]
+fn narrow_toolbar_keeps_the_branch_suffix_policy_model_and_actions_separate() {
+    let mut w = Window::new(COMPACT);
+    w.app.activity = Some(0);
+    let branch = "feature/naïve-wide-WWWWWWWWWWWWWWWWWWW-12345";
+    w.app.bench.branch = branch.into();
+    w.app.chats[0].session.policy = crate::Policy::Inspect;
+    for light in [false, true] {
+        w.app.prefs.light = light;
+        crate::art::style(&w.ctx, light);
+        w.settle();
+        let frame = w.render(vec![]);
+        let git = widget(&frame, &format!("Git status and branches: {branch}"));
+        let policy = widget(&frame, "Approval mode: Auto inspect");
+        let model = widget(&frame, "Model: Claude Code · Claude Sonnet 5.5");
+        assert!(
+            git.right() < policy.left()
+                && policy.right() < model.left()
+                && model.right() < widget(&frame, "Send").left()
+        );
+        assert!(policy.contains_rect(bounds(&frame, "Auto inspect")));
+        assert!(model.contains_rect(bounds(&frame, "Sonnet 5.5")));
+        assert!(frame.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text().ends_with("12345") && t.galley.text().contains('…') && git.contains_rect(Rect::from_min_size(t.pos, t.galley.size())))));
+    }
+}
+
+#[test]
+fn empty_search_does_not_move_or_lose_focus_on_enter() {
+    for size in [COMPACT, DESKTOP] {
+        let mut w = Window::new(size);
+        w.click_button("Search");
+        w.settle();
+        let label = "Search sessions, projects and actions";
+        let before = widget(&w.render(vec![]), label);
+        w.render(vec![Event::Text("nothing matches this query".into())]);
+        w.settle();
+        let frame = w.render(vec![]);
+        bounds(&frame, "No matches");
+        assert_eq!(widget(&frame, label), before);
+        w.press(Key::Enter, Modifiers::NONE);
+        assert_eq!(w.focused(), label);
+        w.click_button("Close Search");
+        w.restored();
+    }
+}
+
+#[test]
+fn packaging_first_run_without_providers() {
+    for size in [COMPACT, DESKTOP, vec2(1920., 1080.)] {
+        for light in [false, true] {
+            for (font, reduced) in [(14, false), (16, true), (18, true)] {
+                let mut w = Window::new(size);
+                w.app.chats[0].draft.clear();
+                w.app.setup.missing_tools();
+                w.app.prefs.light = light;
+                w.app.prefs.font = font;
+                w.app.prefs.reduced = reduced;
+                crate::art::style(&w.ctx, light);
+                let prefs = w.app.prefs.clone();
+                assert_eq!(w.focused(), "Message");
+                if reduced {
+                    assert_eq!(w.ctx.style().animation_time, 0.);
+                    w.click_button("Wave at Pip");
+                    assert!(w.app.wave.is_none());
+                }
+                let welcome = w.render(vec![]);
+                let screen = Rect::from_min_size(Pos2::ZERO, size);
+                for name in ["Set up models", "Explore files", "Not now"] {
+                    let r = widget(&welcome, name);
+                    assert!(screen.contains_rect(r) && r.contains(bounds(&welcome, name).center()));
+                }
+                w.click_button("Set up models");
+                w.settle();
+                let overview = w.render(vec![]);
+                bounds(&overview, "CLI not found");
+                bounds(&overview, "Requires curl");
+                w.click_button("Ollama");
+                w.settle();
+                let local = w.render(vec![]);
+                bounds(
+                    &local,
+                    "Unavailable: Install curl and rescan tools to list models.",
+                );
+                let list = widget(&local, "List models");
+                assert!(
+                    local
+                        .platform_output
+                        .accesskit_update
+                        .unwrap()
+                        .nodes
+                        .iter()
+                        .any(|(_, n)| n.label() == Some("List models") && n.is_disabled())
+                );
+                w.click(list.center());
+                assert!(matches!(w.app.picker.poll_local(), (false, None)));
+                w.press(Key::Escape, Modifiers::NONE);
+                w.click_button("Not now");
+                assert_eq!(w.focused(), "Message");
+                w.render(vec![Event::Text("unchanged".into())]);
+                w.restored();
+                assert!(!w.app.setup.first_run && w.app.prefs == prefs);
+                assert_eq!(w.app.session().model, prefs.model);
+            }
+        }
+    }
+}
+
+#[test]
+fn compact_auto_navigation_preserves_explicit_choices_and_draft() {
+    let mut w = Window::new(COMPACT);
+    w.app.sidebar = None;
+    w.settle();
+    widget(&w.render(vec![]), "Show sidebar");
+    assert!(widget(&w.render(vec![]), "Message").width() > 700.);
+    w.size = DESKTOP;
+    w.settle();
+    widget(&w.render(vec![]), "Hide sidebar");
+    w.size = COMPACT;
+    w.settle();
+    w.press(Key::B, Modifiers::COMMAND);
+    w.settle();
+    widget(&w.render(vec![]), "Hide sidebar");
+    w.press(Key::Num4, Modifiers::COMMAND);
+    w.settle();
+    widget(&w.render(vec![]), "Show sidebar");
+    w.press(Key::B, Modifiers::COMMAND);
+    w.settle();
+    assert!(w.app.activity.is_none());
+    w.click_button("Hide sidebar");
+    w.size = DESKTOP;
+    w.settle();
+    widget(&w.render(vec![]), "Show sidebar");
+    assert_eq!(w.app.chats[0].draft, "unchanged");
+}
+
+#[test]
+fn first_run_default_requires_the_local_tool_without_sending() {
+    for size in [COMPACT, DESKTOP] {
+        for route in ["Change default", "Claude Code"] {
+            for found in [false, true] {
+                let mut w = Window::new(size);
+                w.app.sidebar = None;
+                w.app.chats[0].draft.clear();
+                if found {
+                    w.app.setup.fixture();
+                } else {
+                    w.app.setup.missing_tools();
+                }
+                w.click_button("Set up models");
+                w.click_button(route);
+                w.settle();
+                if !found {
+                    let output = w.render(vec![]);
+                    bounds(&output, "Install Claude Code");
+                    widget(&output, "Rescan tools");
+                    w.click_button("Save preference only");
+                    assert!(matches!(w.app.overlay.models, ModelPage::Overview));
+                    assert!(w.app.setup.first_run);
+                    w.press(Key::Escape, Modifiers::NONE);
+                } else {
+                    w.click_button("Use here and for new chats");
+                    assert!(!w.app.setup.first_run);
+                }
+                assert!(w.app.dialog.is_none());
+                assert_eq!(w.focused(), "Message");
+                w.render(vec![Event::Text("unchanged".into())]);
+                let out = w.render(vec![]);
+                let send = widget(&out, "Send");
+                assert!(
+                    out.platform_output
+                        .accesskit_update
+                        .unwrap()
+                        .nodes
+                        .iter()
+                        .any(|(_, n)| n.label() == Some("Send") && n.is_disabled() != found)
+                );
+                if !found {
+                    w.press(Key::Enter, Modifiers::NONE);
+                    w.click(send.center());
+                    w.app
+                        .send_message(&w.ctx, w.app.active, Delivery::Here, None);
+                    w.click_button("Claude Code not found · Set up models");
+                    w.click_button("Rescan tools");
+                    w.press(Key::Escape, Modifiers::NONE);
+                }
+                assert_eq!(w.app.chats[0].draft, "unchanged");
+                assert!(w.app.workers.is_empty() && w.app.session().history.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn full_project_and_branch_are_disclosed_on_keyboard_focus() {
+    let mut w = Window::new(COMPACT);
+    let project = w
+        .app
+        .session()
+        .cwd()
+        .join("team-common-long-prefix-Überwinterung-release-43210");
+    let branch = "feature/same-prefix-same-prefix-same-prefix-54321";
+    w.app.chats[0].session = crate::agent::Session::new(project.clone());
+    w.app.bench.branch = branch.into();
+    w.settle();
+    let path = project.display().to_string();
+    let mut expected = [
+        (format!("Collapse {path}"), path.clone()),
+        (
+            format!("Git status and branches: {branch}"),
+            format!("{branch} · Git status and branches"),
+        ),
+    ];
+    for _ in 0..36 {
+        w.press(Key::Tab, Modifiers::NONE);
+        let focus = w.focused();
+        for (label, full) in &mut expected {
+            if *label == focus {
+                w.settle();
+                let frame = w.render(vec![]);
+                assert!(
+                    frame
+                        .shapes
+                        .iter()
+                        .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == full)),
+                    "{focus}"
+                );
+                label.clear();
+            }
+        }
+        if expected.iter().all(|(name, _)| name.is_empty()) {
+            return;
+        }
+    }
+    panic!("Unreached names: {expected:?}");
+}
+
+#[test]
+fn offline_choice_and_local_recheck_are_not_a_send_or_a_route_change() {
+    use crate::provider::{Model, Provider};
+    let mut w = Window::new(COMPACT);
+    w.app.setup = Default::default();
+    assert!(
+        w.app
+            .setup
+            .blocked(Provider::Claude)
+            .unwrap()
+            .contains("not checked")
+    );
+    w.app.setup.missing_tools();
+    let original = w.app.session().model.clone();
+    let chosen = Model::new(Provider::OpenAI);
+    w.app.open_models();
+    w.app.setup_default(chosen.clone());
+    assert_eq!(w.app.prefs.model, chosen);
+    assert!(w.app.setup.first_run && w.app.setup.blocked(Provider::OpenAI).is_some());
+    assert!(w.app.setup.blocked(Provider::Ollama).is_some());
+    w.click_button("Rescan tools");
+    w.settle();
+    w.press(Key::Escape, Modifiers::NONE);
+    w.app.setup.fixture();
+    assert!(w.app.setup.blocked(Provider::Ollama).is_none()); // curl alone suffices
+    assert!(w.app.setup.blocked(Provider::OpenAI).is_none());
+    assert_eq!(w.app.session().model, original);
+    w.restored();
+}
+
+fn shift_click_chat(w: &mut Window, label: &str) {
+    w.settle();
+    let pos = widget(&w.render(vec![]), label).center();
+    for pressed in [true, false] {
+        let _ = w.ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, w.size)),
+                modifiers: Modifiers::SHIFT,
+                events: vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::SHIFT,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ctx| w.app.show(ctx),
+        );
+    }
+    w.settle();
+}
+
+#[test]
+fn inbox_batch_rename_settle_undo_and_snooze_at_minimum_width() {
+    let mut w = Window::new(COMPACT);
+    let active = w.app.active;
+    w.app.chats[0].title = "First".into();
+    for name in ["Second", "Third"] {
+        let mut chat = crate::Chat::new(w.app.session().cwd().to_owned());
+        chat.title = name.into();
+        w.app.insert_chat(chat);
+    }
+    shift_click_chat(&mut w, "Third");
+    assert_eq!(w.app.inbox.selected.len(), 3);
+    assert_eq!(w.app.active, active);
+    w.click_button("Rename");
+    assert_eq!(w.focused(), "Conversation name");
+    w.render(vec![Event::Text("Batch".into())]);
+    w.click_button("Save");
+    for i in 0..3 {
+        assert_eq!(w.app.chats[i].title, format!("Batch {}", i + 1));
+    }
+    shift_click_chat(&mut w, "Batch 2");
+    w.click_button("Settle");
+    assert!(w.app.chats[0].settled && w.app.chats[1].settled && !w.app.chats[2].settled);
+    assert_ne!(w.app.active, active);
+    w.settle();
+    widget(&w.render(vec![]), "Undo settle");
+    w.press(Key::Z, Modifiers::COMMAND);
+    assert_eq!(w.app.active, active);
+    assert!(w.app.chats.values().all(crate::Chat::in_inbox));
+    assert_eq!(w.app.chats[0].draft, "unchanged");
+    shift_click_chat(&mut w, "Batch 3");
+    w.click_button("Snooze");
+    w.click_button("1 hour");
+    let until = w.app.chats[0].snoozed_until.unwrap();
+    assert!(
+        w.app
+            .chats
+            .values()
+            .take(3)
+            .all(|c| c.snoozed_until == Some(until))
+    );
+    assert!(w.app.inbox.selected.is_empty());
+    w.settle();
+    let delay = w.render(vec![]).viewport_output[&ViewportId::ROOT].repaint_delay;
+    assert!((3590..=3600).contains(&delay.as_secs()), "{delay:?}");
+    w.app.chats[0].snoozed_until = Some(1);
+    w.settle();
+    assert!(w.app.chats[0].unread);
+    w.click_button("Batch 1");
+    w.restored();
+}
+
+#[test]
+fn inbox_priority_pins_and_single_chat_menu() {
+    let mut w = Window::new(DESKTOP);
+    let active = w.app.active;
+    w.app.chats[0].title = "Quiet".into();
+    for name in ["Answer", "Error", "Review me", "Saved", "Running now"] {
+        let mut chat = crate::Chat::new(w.app.session().cwd().to_owned());
+        chat.title = name.into();
+        w.app.insert_chat(chat);
+    }
+    w.app.chats[1].unread = true;
+    w.app.chats[2].session.end("fixture error".into());
+    let review = &mut w.app.chats[3].session;
+    review.submit("fixture".into(), None);
+    let command = json!({"molt":"shell","command":"echo test","timeout_s":2});
+    let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":command.to_string()});
+    review.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+    w.app.chats[4].pinned = true;
+    let id = w.app.chats[5].id;
+    let job = w.app.chats[5].session.submit("offline".into(), None);
+    w.app.launch(&w.ctx, id, job);
+    // Keep completion under test control while exercising the disclosure.
+    let (_tx, rx) = std::sync::mpsc::sync_channel(1);
+    w.app.workers.get_mut(&id).unwrap().inbox = rx;
+    w.settle();
+    let out = w.render(vec![]);
+    let order = [
+        "Review me",
+        "Error",
+        "Answer",
+        "Collapse Working",
+        "Running now",
+        "Saved",
+        "Quiet",
+    ]
+    .map(|label| widget(&out, label).top());
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+    w.click_button("Collapse Working");
+    w.settle();
+    let out = w.render(vec![]);
+    assert!(
+        out.platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .all(|(_, n)| n.label() != Some("Running now"))
+    );
+    widget(&out, "Saved");
+    w.click_button("Session menu");
+    w.click_button("Settle");
+    w.click_button("Undo settle");
+    assert_eq!(w.app.active, active);
+    w.click_button("Session menu");
+    w.click_button("Snooze");
+    w.click_button("1 day");
+    assert!(w.app.chats[&active].snoozed_until.is_some());
+    assert_eq!(
+        w.app.chats[3].session.review().unwrap().command,
+        "echo test"
+    );
 }

@@ -168,6 +168,9 @@ pub struct Session {
     pub meter: Meter,
     #[serde(skip)]
     pending: Option<Proposal>,
+    // Held outside the transcript until the command has returned its real output.
+    #[serde(skip)]
+    steering: Option<String>,
     // Before schema 1 the only editable prefix was a single summary (memory).
     memory: Option<String>,
     from: usize,
@@ -241,6 +244,7 @@ impl Session {
     }
     pub fn submit(&mut self, text: String, consent: Option<Consent>) -> Job {
         self.pending = None;
+        self.steering = None;
         self.candidate = None;
         self.consent = None;
         self.turn_model = None;
@@ -362,7 +366,41 @@ impl Session {
             self.memory = Some(memory);
         }
     }
+    fn dismiss_review(&mut self) {
+        if let Some(p) = self.pending.take() {
+            self.push(Role::Notice, format!("Not run: {}", p.command));
+        }
+    }
+    pub fn can_steer(&self) -> bool {
+        self.turn_model.as_ref() == Some(&self.model)
+            && self.steps < MAX_CALLS
+            && self.steering.is_none()
+            && (self.pending.is_some()
+                || self.history.last().is_some_and(|e| e.role == Role::Command))
+    }
+    /// Continue this turn, never approve a proposal or reset the call budget.
+    /// During execution defer the message until after output and any context edit.
+    pub fn steer(&mut self, call: usize, text: &str) -> Result<Option<Job>, &'static str> {
+        if call != self.meter.calls || !self.can_steer() || text.trim().is_empty() {
+            return Err("Cannot steer this step.");
+        }
+        if self.pending.is_some() {
+            self.dismiss_review();
+            self.push(Role::User, text.to_owned());
+            Ok(Some(self.ask()))
+        } else {
+            self.steering = Some(text.to_owned());
+            Ok(None)
+        }
+    }
+    pub fn steering(&self) -> Option<&str> {
+        self.steering.as_deref()
+    }
+    pub fn cancel_steer(&mut self) -> Option<String> {
+        self.steering.take()
+    }
     pub fn end(&mut self, message: String) {
+        self.steering = None;
         self.consent = None;
         self.turn_model = None;
         if self.candidate.take().is_some() {
@@ -371,9 +409,7 @@ impl Session {
                 "Context edit not confirmed. Previous context retained.".into(),
             );
         }
-        if let Some(p) = self.pending.take() {
-            self.push(Role::Notice, format!("Not run: {}", p.command));
-        }
+        self.dismiss_review();
         self.push(Role::Notice, message);
     }
     pub fn receive(&mut self, result: Result<Reply, String>) -> Option<Job> {
@@ -507,6 +543,9 @@ impl Session {
     }
     fn after_output(&mut self) -> Option<Job> {
         if self.steps < MAX_CALLS {
+            if let Some(text) = self.steering.take() {
+                self.push(Role::User, text);
+            }
             return Some(self.ask());
         }
         self.end("Step limit reached. Send a message to continue.".into());
@@ -547,7 +586,6 @@ pub struct Request<'a> {
 #[derive(Clone, Copy, Debug)]
 pub enum Delta<'a> {
     Text(&'a str),
-    Summary(&'a str),
     Stdout(&'a str),
     Stderr(&'a str),
 }
@@ -828,6 +866,75 @@ mod tests {
         for (error, stop) in [(true, "end_turn"), (false, "max_tokens")] {
             assert!(Completion::parse(&json!({"type":"result","subtype":"success","stop_reason":stop,"is_error":error,"result":"unfinished"}).to_string()).is_err());
         }
+    }
+    #[test]
+    fn steering_a_review_is_not_approval_even_for_identical_repeats() {
+        let mut s = pending();
+        assert!(s.steer(1, "stale").is_err());
+        assert!(s.steer(2, "  ").is_err());
+        assert!(s.review().is_some());
+        let Action::Ask(input, _, _) = s.steer(2, "Run once").unwrap().unwrap().action else {
+            panic!("steering can only request inference");
+        };
+        assert!(s.review().is_none() && s.approve(2).is_none());
+        assert!(s.steer(2, "twice").is_err());
+        assert_eq!(input.calls_left, MAX_CALLS - 2);
+        assert!(input.memory.is_none());
+        let tail = &input.history[input.history.len() - 2..];
+        assert!(tail[0].role == Role::Notice && tail[0].text == format!("Not run: {SCRIPT}"));
+        assert!(tail[1].role == Role::User && tail[1].text == "Run once");
+        assert!(!s.history.iter().any(|e| e.role == Role::Command));
+        let repeat = json!({"molt":"shell","command":SCRIPT,"timeout_s":10});
+        assert!(s.receive(reply(&repeat.to_string())).is_none());
+        assert!(s.approve(2).is_none());
+        assert!(s.approve(3).unwrap().running_shell());
+    }
+    #[test]
+    fn steering_follows_output_outside_the_edited_prefix() {
+        let mut s = pending();
+        let _approved = s.approve(2).unwrap();
+        let steer = "Now check the tests";
+        assert!(s.steer(2, steer).unwrap().is_none());
+        assert!(s.steer(2, "duplicate").is_err());
+        assert!(!serde_json::to_string(&s).unwrap().contains(steer));
+        assert!(s.history.last().unwrap().role == Role::Command);
+        let shell = Reply::Shell {
+            output: "finished".into(),
+            edit: Ok(Some(Transcript::default())),
+        };
+        let Action::Ask(input, _, _) = s.receive(Ok(shell)).unwrap().action else {
+            panic!()
+        };
+        assert_eq!(input.history.len(), 3);
+        assert!(input.history[0].role == Role::Command);
+        assert!(input.history[1].role == Role::Output);
+        assert_eq!(input.history[1].text, "finished");
+        assert!(input.history[2].role == Role::User);
+        assert_eq!(input.history[2].text, steer);
+        assert!(s.steering().is_none() && !s.can_steer());
+        assert!(
+            s.receive(reply(r#"{"molt":"shell","timeout_s":1}"#))
+                .is_none()
+        );
+        assert!(s.review().is_none() && !s.can_steer());
+        assert_eq!(
+            s.context().items.last().unwrap().text,
+            "Invalid Molt proposal"
+        );
+    }
+    #[test]
+    fn steering_cannot_extend_a_turn_or_survive_cancellation() {
+        let mut s = pending();
+        s.steps = MAX_CALLS;
+        assert!(s.steer(2, "more").is_err());
+        s.end("Denied".into());
+        assert!(s.steer(2, "more").is_err());
+        let mut s = pending();
+        s.approve(2).unwrap();
+        s.steer(2, "discard me").unwrap();
+        assert!(s.receive(Err("Stopped".into())).is_none());
+        assert!(!s.can_steer() && s.steering().is_none());
+        assert!(!s.history.iter().any(|e| e.text == "discard me"));
     }
     #[test]
     fn denial_consumes_the_request() {

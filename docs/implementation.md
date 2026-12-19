@@ -67,7 +67,7 @@ Use the 29 user-provided Freehand desktop captures in chronological order as lay
 - 04–07: Activity is a right drawer with filters. Add conversation turn navigation, compact transcript typography, a keyboard “Go anywhere” palette spanning sessions/projects/actions, and a sidebar plan popover based only on reported data. Style assistant headings, bullets, simple tables and code fences only; never load remote media. Keep untrusted approvals literal and selectable. Retain the minimum 810 × 580 layout; hide the sidebar first when the drawer would crowd the center.
 - 08–23: preferences are a two-tone 1120 × 800 maximum window, responsive rail (248 pt at full size), split into Settings, Tools, Data and Molt. Reproduce General, Appearance, Shortcuts, Models and connection cards, Context, MCP servers, Skills, Usage, Workspaces, Trash and About. Use grouped rows, toggles, compact segmented controls, headings, descriptions, empty states and local usage breakdowns. Unsupported actions are visibly unavailable previews, never simulated success, fake entitlements, credential entry, or implicit execution.
 - 24–29: anchored project actions and conversation menus. Drawer at 42% of the window with Changes, Files, Git and Preview tabs; preserve Git write confirmation. Include file filtering, diff coloring, Git navigation and explicit preview states for terminal/browser features. Existing file, history, cancellation and review logic remains authoritative.
-- Through 1.0, the **four** connection families are Claude Code (subscription / Anthropic API), Codex / ChatGPT (subscription / OpenAI API), Gemini / Antigravity (subscription / Google API) and Ollama (local). Use the official Claude and Codex CLIs and the existing Ollama transport. Distinguish planned explicit routes from selectable transports. No API key handling, token extraction, Molt-owned sign-in or automatic fallback. Subscription and API entitlements are separate; never assume credits. Retire the LM Studio transport; preserve legacy histories without forwarding them to another provider.
+- Through 1.0, the **four** connection families are Claude Code (subscription / Anthropic API), OpenAI / ChatGPT (subscription / OpenAI API), Gemini / Antigravity (subscription / Google API) and Ollama (local). Use the official Claude Code and Codex CLIs and the existing Ollama transport. Distinguish planned explicit routes from selectable transports. No API key handling, token extraction, Molt-owned sign-in or automatic fallback. Subscription and API entitlements are separate; never assume credits. Retire the LM Studio transport; preserve legacy histories without forwarding them to another provider.
 - Compare native, offline, synthetic desktop captures at reference and minimum sizes. Verify focus, Escape, model/provider locking, approval isolation, UI scale and idle scheduling alongside the standard checks. No publication of personal references.
 
 ### Reference pass verification
@@ -94,7 +94,7 @@ Use named, versioned Claude choices from Freehand’s Anthropic metadata; they d
 
 ### OpenAI connection in Settings
 
-On entering Models, probe the native Codex CLI once in a disposable directory, without a prompt or project. Use the same file-backed login check for Settings and inference. Only offer browser sign-in after an explicit signed-out status. Recheck on click (Codex login may clear existing credentials); never automatically replace another auth mode. Delegate the entire browser flow to `codex login` on a cancellable worker. Do not handle OAuth, display raw CLI output, read account files, or accept credentials. Verify status again after completion, allow refresh, and make model selection and changing the new-chat default separate actions. Cancel the worker on leaving Models. Do not poll in the background.
+Only on **Check sign-in** in Settings → Models → Codex / ChatGPT, probe the native Codex CLI once in a disposable directory, without a prompt or project. Use the same file-backed login check for Settings and inference. Only offer browser sign-in after an explicit signed-out status. Recheck on click (Codex login may clear existing credentials); never automatically replace another auth mode. Delegate the entire browser flow to `codex login` on a cancellable worker. Do not handle OAuth, display raw CLI output, read account files, or accept credentials. Verify status again after completion, allow refresh, and make model selection and changing the new-chat default separate actions. Cancel the worker on leaving Models. Do not poll in the background.
 
 ### Offline verification
 
@@ -159,7 +159,7 @@ One worker per active chat, one fresh event sink per job. Starting the worker cr
 
 ### Local data controls
 
-Serialize exports and manual backup actions on the existing locked storage worker. Keep only one explicitly replaced manual backup, separate from migration protection. Export the current conversation as private plaintext JSON in the Molt data directory. Recover validated copies into Trash without replacing any current chat, preferences or credentials. Clear recovered accounting to avoid counting an inference twice. Delete only confirmed trashed records while all workers and reviews are idle. Removing a conversation does not erase other copies, exports, backups or OS files securely. Keep schema 1 and reject newer envelopes.
+Serialize exports and manual backup actions on the existing locked storage worker. Keep only one explicitly replaced manual backup, separate from migration protection. Export the current conversation as private plaintext JSON in the Molt data directory. Recover validated copies into Trash without replacing any current chat, preferences or credentials. Clear recovered accounting to avoid counting an inference twice. Delete only confirmed trashed records. Keep workspace writes and local data actions serialized. Block deletion if any target is selected, running or awaiting review, but allow unrelated chats to keep working. Preserve the remaining chats’ previews, command timings and selection. Removing a conversation does not erase other copies, exports, backups or OS files securely. Keep schema 1 and reject newer envelopes.
 
 
 ### 0.5 adapter and UI qualification
@@ -209,3 +209,63 @@ The opt-in active workload builds an instrumented desktop in a disposable source
 Package the locked release desktop, never a source checkout, provider binaries, credentials or test state. Build on the matching native CI host: a relocatable macOS app bundle in a zip, an amd64 Debian package with a desktop entry and an x64 per-user Windows installer. Ship the Microsoft MIT notice, font licenses and an install guide in each. Generate a SHA-256 list and build metadata (source commit, Cargo version, target and tools) alongside each artifact. Treat these as unsigned development builds: macOS ad-hoc signing checks bundle integrity, not publisher identity. CI must not publish a release or acquire signing credentials. Verify integrity and exercise installation, replacement and removal in disposable environments, protecting an existing profile. Keep provider setup separate. GUI startup without a project must not silently select a system or installation directory.
 
 Enable native accessibility events for desktop builds only. Make keyboard focus visible and give custom controls meaningful names. Approval and denial remain separate actions. Never bind an ambient Enter to approval or restore a grant after an upgrade. Check both appearances and minimum window size; keep manual assistive-technology, signing, notarization and physical platform qualification as explicit release gates.
+
+### 0.8 first run and installed identity
+
+A new, writable desktop profile may offer a non-modal setup strip in the first empty conversation. Never interrupt typing, intercept Enter, or show a first-run prompt over restored data or a storage warning. Keep the guide available in Models. Browsing local files needs no model, key or network. Discover local tool *files* off the UI thread with the same resolver used for inference; do not execute CLIs, load login state, list models or contact services during the scan. Distinguish detected binaries, configured profiles, verified account state and live model availability. Refresh explicitly. Only user-selected actions may open connection settings or list local tags. Never implicitly route a draft or conversation to another provider.
+
+Use original Pip artwork for installed identity, including small sizes. Match native window and launcher identities, sign the Mac bundle after adding resources, embed Windows executable metadata and ship Linux theme icons. Installation and removal must own only package resources. Test with synthetic tool directories, disposable profiles, and installed artifact checks.
+
+### 0.8 authentication and connection readiness (supersedes earlier account and quota behavior)
+
+[Repository policy](../AGENTS.md) governs every build, including previews. No Molt-owned login, OAuth callback, client registration, credential import or token lifecycle. Subscription inference uses the official Claude Code or Codex CLI with the restrictions above. Only an explicit **Sign in with Codex** in Settings after a signed-out check may ask the official Codex CLI to open its own browser flow. Never start it from discovery, model selection, inference or a failed request. Keep checks cancellable and off the UI thread. Show only classified status, never raw output. Check ChatGPT login type again before each Codex inference. Link to ChatGPT usage settings instead of querying quotas. No automatic retries, credential switching or API fallback.
+
+Keep the original `OpenAI` snapshot tag for Codex. The abandoned direct preview’s `ChatGPT(slot)` remains readable for history only, never a selectable provider, grant or alias for Codex. Preserve its drafts, favorites and usage without dispatch, including headless. New conversations require a supported selection. Direct API keys are separate: accept only user input into the native credential store, send only to the matching official verified HTTPS origin, and require explicit per-turn confirmation. Loopback gateways remain keyless and separately confirmed.
+
+Check for local executable files once on desktop startup and on explicit rescan. A valid preference is not readiness. Missing or unchecked Claude Code, Codex or curl (for Ollama) prevents Send and first-chat setup completion. Offer **Save preference only**, installation help, rescan and another model. Keep the draft and active route. Detection does not establish sign-in, model availability or billing consent. Ollama’s own CLI is optional. Do not probe servers or credentials on startup.
+
+At narrow widths, automatically hide navigation before a drawer-free composer would fall below 600 pt. Retain manual Show/Hide and keyboard toggling. Disclose unabridged project paths and branch names on focus as well as hover. Keep credential and model fields labeled after entry, live checks distinct from local configuration, and key deletion separate and confirmed.
+
+### 0.8 access and provenance qualification
+
+Expose command review title, shell and timeout through native accessibility alongside the selectable literal folder and script. Check a focused composer, setup and keyboard denial across changes in native scale, including fractional values, at minimum window size with the largest conversation text. Synthetic AccessKit checks do not replace manual VoiceOver or display testing.
+
+After the native build and install matrix succeeds, only a push to the upstream main branch is eligible for GitHub build attestations. Keep OIDC and attestation permissions in a separate hosted job that never checks out or runs project code or downloaded packages. Bind the exact package, metadata and checksums to the source revision. Verify against a separately obtained full commit, workflow and ref; checksums alone are not identity, and this does not replace publisher signing or notarization. No tag, release upload, certificate or Apple account is needed for development checks.
+
+### Settings refresh (supersedes preview controls in the reference pass)
+
+Show only implemented controls. Omit the MCP and Skills pages, the unimplemented subscription action, General placeholders and the Git Remotes tab. Keep the four connection families, actual connection routes, read-only input inspection and working browser Preview. General changes defaults for new conversations only. Command review and limits are informational, never configurable grants.
+
+Use the desktop type and spacing scales for forms, with named controls, keyboard focus and the same feedback states in both themes. Loading text relies on worker wakeups, not a repaint loop. Keep shortcuts non-interactive, preserve literal input on copy and distinguish reported prices, estimates, CLI comparisons and plan snapshots. Exercise these surfaces with offline data at 810 × 580 and desktop sizes.
+
+
+### Unified model management (supersedes the standalone setup guide and connection cards)
+
+Use **Settings → Models** for first run, General, the command palette and the composer’s **Manage models** action. The overview groups working routes by billing and separates the default from evidence of access. Local executable detection, returned tags and saved profile counts are different signals; none verifies live inference. Do not query credentials, accounts or servers from the overview. Open at most one editor at a time. Saving a profile, browsing a catalog and applying a default are distinct actions. Only an explicit first-run choice may also change the first empty, draft-free conversation.
+
+Keep the active route first, then saved models before the remaining built-in catalogs. Mark local examples separately from listed tags. Size the anchored picker to the window (340–420 pt wide), keep the search field stable while filtering, and reserve space for management and supported effort controls outside the scroll area. Preserve account and endpoint locks, including for missing profiles. Neither selection nor navigation sends a draft or authorizes billing.
+
+
+### Pass 5 — public packaging gate
+
+Before distribution require the [qualification matrix](qualification-08.md#public-packaging-gate-pass-5). Render synthetic desktop fixtures offline in both themes, test first-run interactions at minimum, standard and large sizes with normal and enlarged text and reduced motion, and keep expected images separate from actual CI output. Compare painted appearance as well as accessible controls. Native assistive-technology probes complement, not replace, screen-reader and physical-display checks.
+
+Keep ordinary CI packages unsigned or ad-hoc. Test separately staged final candidates only on disposable native hosts, against independently approved final hashes, source revision and platform publisher identities. Verify before execution, including before Windows installer launch or Debian installation. Never sign, publish, weaken platform protections or accept a development package as a fallback. Verify fresh startup, replacement, removal and profile preservation. Signing, upgrade and provenance evidence are distinct.
+
+
+### Desktop inbox (supersedes archive and project-only navigation)
+
+Derive Needs you from pending decisions, Activity’s failure predicate and unread state, in that order. Each chat appears once; pins never disappear behind Working or project disclosures. Keep quiet, open chats grouped by folder. Range selection uses visible row order and stable chat IDs. Reject the entire settle/snooze selection if any target is pinned, working or awaiting a decision. Keep the last manual settle undo in memory only. Never restore a worker or approval, or intercept text undo after an edit.
+
+Preserve the schema-1 `archived` wire name for settled history. Persist absolute `snoozed_until` seconds and idle days (default 3, 0 disables idle settlement). Use the earliest due time, not polling. Wake overdue chats as unread, including after restart. Opening a chat wakes or restores it. Do not auto-settle the open chat, drafts, active selections, pins, snoozed chats or anything working or needing attention.
+
+For new managed worktrees record the source branch ref and starting commit at creation. On startup, focus and workspace events, check local ancestry off the UI thread. Only settle a clean, validated assignment with a new tip descended from the base and reachable from the original source branch. Remember which tip settled the chat so reopening it sticks. No guessing for old assignments, detached parents, squashes or missing paths. Only confirmed worktree cleanup retires a checkout; keep pinned histories available read-only. No PR service, remote fetch, branch deletion or automatic cleanup.
+
+
+### Background send, queue and steer
+
+Only a focused new-chat composer accepts ⌘Enter / Ctrl+Enter for background send. Retain that intent through any required turn confirmation. Select an empty chat in the same folder only after launching the original chat's worker. Never redirect worker results or reviews to the selected chat.
+
+Hold one queued message per chat outside the working set. Only a final assistant answer releases it through normal submission and fresh turn gates. If new consent is required, wait in Needs you for **Confirm queued…**. Never open a billing dialog over another chat. Stop, denial, errors and normal shutdown return held text to drafts, not future automatic submissions.
+
+Steer is a user entry within the current call budget, not a grant. During execution, stage it outside the editable transcript until the command and actual output have been appended. At review, consume the proposal as a literal **Not run** notice before appending the user entry. Do not accept the proposal's memory or native tool ID. Never dispatch an extra concurrent call, treat steering as approval or persist pending delivery state.

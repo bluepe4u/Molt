@@ -1,6 +1,26 @@
 name: Native builds
 
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      candidate_run:
+        description: Staging run ID containing all three final publisher-signed artifacts
+        type: string
+        required: true
+      macos_sums:
+        description: Independently approved SHA-256 of macOS SHA256SUMS
+        type: string
+        required: true
+      windows_sums:
+        description: Independently approved SHA-256 of Windows SHA256SUMS
+        type: string
+        required: true
+      linux_sums:
+        description: Independently approved SHA-256 of Linux SHA256SUMS
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -32,7 +52,16 @@ jobs:
         shell: powershell
         run: Write-Output $PSVersionTable.PSVersion
       - run: cargo test --locked --no-default-features
-      - run: cargo test --locked
+      - name: Test harness, desktop interactions and visual baselines
+        run: cargo test --locked
+      - name: Retain actual synthetic frames for comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: molt-visual-${{ runner.os }}
+          path: target/visual/*.png
+          if-no-files-found: error
+          retention-days: 7
       - run: cargo build --release --locked
       - name: Exercise release keyboard routing and window close under X11
         if: runner.os == 'Linux'
@@ -42,6 +71,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Verify native AppKit review semantics and Deny
+        if: runner.os == 'macOS'
+        run: python scripts/access-macos.py
+      - name: Check offline provenance verification policy
+        run: python scripts/test-verify-package.py
+      - name: Check offline publisher verification policy
+        run: python scripts/test-signed-package.py
       - name: Check Inno Setup availability
         if: runner.os == 'Windows'
         run: |
@@ -82,3 +118,94 @@ jobs:
           sudo apt-get install -y xvfb xauth xdotool openbox libgl1-mesa-dri
       - name: Verify, install twice and remove on a fresh runner
         run: python scripts/test-package.py
+
+  signed-smoke:
+    # Verification only: no signing credentials, publishing or attestations.
+    if: github.event_name == 'workflow_dispatch'
+    needs: install
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            sums: ${{ inputs.macos_sums }}
+            publisher: MOLT_APPLE_TEAM_ID
+          - os: windows-latest
+            sums: ${{ inputs.windows_sums }}
+            publisher: MOLT_WINDOWS_CERT_SHA256
+          - os: ubuntu-latest
+            sums: ${{ inputs.linux_sums }}
+            publisher: MOLT_LINUX_KEYRING_SHA256
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: Require the reviewed upstream branch
+        if: github.repository != 'bluepe4u/Molt' || github.ref != 'refs/heads/main'
+        run: exit 1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare isolated X11 and AT-SPI session
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth xdotool openbox libgl1-mesa-dri dbus-daemon libglib2.0-bin at-spi2-core gir1.2-atspi-2.0 python3-gi gpgv
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run }}
+          name: molt-signed-${{ runner.os }}
+          path: artifacts
+      - name: Verify publisher, install twice, open the desktop and uninstall
+        env:
+          MOLT_QA_SUMS: ${{ matrix.sums }}
+          MOLT_QA_PUBLISHER: ${{ vars[matrix.publisher] }}
+        run: python scripts/test-package.py --signed
+
+  provenance:
+    # Only attest the exact immutable artifacts exercised by the install jobs.
+    # No checkout, project scripts, package execution, or publisher signing here.
+    if: github.event_name == 'push' && github.repository == 'bluepe4u/Molt' && github.ref == 'refs/heads/main'
+    needs: install
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macOS, Windows, Linux]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: molt-development-${{ matrix.platform }}
+          path: payload
+      - name: Attest package, build metadata and checksums
+        id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: 'payload/**/*'
+      - name: Verify the bundle against this workflow and revision
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          mapfile -d '' files < <(find payload -type f -print0)
+          test "${#files[@]}" -eq 3
+          for file in "${files[@]}"; do
+            gh attestation verify "$file" --bundle "$BUNDLE" \
+              --repo bluepe4u/Molt --deny-self-hosted-runners \
+              --signer-workflow bluepe4u/Molt/.github/workflows/ci.yml \
+              --source-ref refs/heads/main --source-digest "$GITHUB_SHA"
+          done

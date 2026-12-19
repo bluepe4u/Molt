@@ -1,12 +1,12 @@
 //! One inference per request. Only the harness can turn a proposal into a reviewed job.
 mod api;
 pub(crate) use api::NativeCall;
-pub use api::{Gateway, KeyAction, Profile, Protocol, verify};
 mod codex;
-mod ollama;
-pub mod plans;
+pub use api::{Gateway, KeyAction, Profile, Protocol, verify};
 pub use codex::{CodexStatus, codex_connection};
 mod fable;
+mod ollama;
+pub mod plans;
 mod workflow;
 use crate::{
     agent::{Delta, Sink},
@@ -36,6 +36,8 @@ pub enum Provider {
     #[default]
     Claude,
     OpenAI,
+    // History-only selector from the abandoned direct sign-in preview.
+    ChatGPT(u64),
     Ollama,
     Api(Gateway),
     Direct(Protocol),
@@ -51,10 +53,14 @@ impl Provider {
         }
     }
     pub const ACTIVE: [Self; 3] = [Self::Claude, Self::OpenAI, Self::Ollama];
+    pub fn retired(self) -> bool {
+        matches!(self, Self::ChatGPT(_) | Self::Studio)
+    }
     pub fn name(self) -> &'static str {
         match self {
             Self::Claude => "Claude Code",
             Self::OpenAI => "OpenAI",
+            Self::ChatGPT(_) => "ChatGPT preview (retired)",
             Self::Ollama => "Ollama",
             Self::Studio => "LM Studio",
             Self::Api(g) => g.protocol.name(),
@@ -70,7 +76,7 @@ impl Provider {
     fn models(self) -> &'static [Pin] {
         match self {
             Self::Claude => CLAUDE,
-            Self::OpenAI => OPENAI,
+            Self::OpenAI | Self::ChatGPT(_) => OPENAI,
             Self::Ollama | Self::Studio | Self::Api(_) | Self::Direct(_) => &[],
         }
     }
@@ -95,8 +101,11 @@ impl Provider {
             Self::Claude => {
                 "Use the official Claude Code CLI. Run claude auth login and claude auth status in your terminal. Usage is billed by your CLI account."
             }
+            Self::ChatGPT(_) => {
+                "Preview history only. Start a new chat with a supported connection."
+            }
             Self::OpenAI => {
-                "Open Settings → Models to connect ChatGPT with the official Codex CLI. API-key sign-in is not used."
+                "Open Settings → Models → Codex / ChatGPT to sign in with the official Codex CLI."
             }
             Self::Ollama => {
                 "Start Ollama on 127.0.0.1:11434. Use List models to find installed tags. No models are downloaded by Molt."
@@ -146,7 +155,7 @@ const CLAUDE: &[Pin] = &[
     ),
     ("claude-haiku-4-5", "Claude Haiku 4.5", &[], Earlier),
 ];
-// Codex CLI / ChatGPT catalog, not the larger API-only model list.
+// Codex CLI catalog, not evidence of plan access.
 const OPENAI: &[Pin] = &[
     ("gpt-6.2-sol", "GPT-6.2 Sol", FULL, Current),
     ("gpt-6.3-astra", "GPT-6.3 Astra", FULL, Current),
@@ -189,7 +198,7 @@ impl Model {
             provider,
             ultracode: false,
             id: provider.catalog().next().unwrap_or_default().into(),
-            effort: if !provider.models().is_empty() {
+            effort: if !provider.models().is_empty() && !matches!(provider, Provider::ChatGPT(_)) {
                 "high"
             } else {
                 "auto"
@@ -206,6 +215,11 @@ impl Model {
                 .all(|c| c.is_ascii_alphanumeric() || "_.-:/@".contains(c))
     }
     pub fn valid(&self) -> bool {
+        if matches!(self.provider, Provider::ChatGPT(_)) {
+            return api::valid_id(&self.id)
+                && !self.ultracode
+                && (self.effort == "auto" || self.efforts().contains(&self.effort.as_str()));
+        }
         if self.provider.protocol().is_some() {
             return api::valid_id(&self.id)
                 && !matches!(self.provider,Provider::Api(g) if g.port==0)
@@ -265,7 +279,10 @@ impl Model {
         let levels = result.efforts();
         result.ultracode &= result.supports_ultracode();
         if !levels.contains(&self.effort.as_str()) {
-            result.effort = if levels.is_empty() || self.provider.protocol().is_some() {
+            result.effort = if levels.is_empty()
+                || self.provider.protocol().is_some()
+                || matches!(self.provider, Provider::ChatGPT(_))
+            {
                 "auto"
             } else {
                 "high"
@@ -461,13 +478,45 @@ pub fn executable(tool: &str) -> Result<PathBuf, String> {
         PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/usr/local/bin"),
     ]);
-    paths.push(std::env::home_dir().unwrap_or_default().join(".local/bin"));
+    if let Some(home) = std::env::home_dir() {
+        paths.push(home.join(".local/bin"));
+        #[cfg(unix)]
+        if matches!(tool, "claude" | "codex") {
+            paths.push(home.join(".npm-global/bin"));
+        }
+        #[cfg(windows)]
+        if tool == "ollama" {
+            paths.push(home.join("AppData/Local/Programs/Ollama"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if tool == "ollama" {
+        paths.push(PathBuf::from("/Applications/Ollama.app/Contents/Resources"));
+    }
+    find_program(paths, &name)
+        .ok_or_else(|| format!("{tool} not found. Install it, add it to PATH and restart Molt."))
+}
+
+// Discovery and dispatch must agree. In particular, an empty PATH component
+// must never turn the project folder into a source of provider executables.
+fn find_program(paths: Vec<PathBuf>, name: &str) -> Option<PathBuf> {
     paths
         .into_iter()
         .filter(|p| p.is_absolute())
-        .map(|dir| dir.join(&name))
-        .find(|p| p.is_file())
-        .ok_or_else(|| format!("{tool} not found. Install it, add it to PATH and restart Molt."))
+        .map(|dir| dir.join(name))
+        .find(|path| {
+            let Ok(info) = path.metadata() else {
+                return false;
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if info.permissions().mode() & 0o111 == 0 {
+                    return false;
+                }
+            }
+            info.is_file()
+        })
 }
 
 fn local_client() -> Result<Command, String> {
@@ -534,6 +583,9 @@ pub enum Consent {
 }
 impl Model {
     pub fn authorized(&self, grant: Option<Consent>) -> bool {
+        if self.provider.retired() {
+            return false;
+        }
         if let Provider::Api(gateway) = self.provider {
             return grant == Some(Consent::Api(gateway));
         }
@@ -561,7 +613,6 @@ fn watch(provider: Provider, sink: Option<Sink>) -> Watch {
                 return;
             };
             let kind = frame["type"].as_str();
-            let item = &frame["item"];
             let event = &frame["event"];
             let text = match provider {
                 Provider::Claude
@@ -573,17 +624,10 @@ fn watch(provider: Provider, sink: Option<Sink>) -> Watch {
                     event["delta"]["text"].as_str()
                 }
                 Provider::OpenAI
-                    if kind == Some("item.completed") && item["type"] == "agent_message" =>
+                    if kind == Some("item.completed")
+                        && frame["item"]["type"] == "agent_message" =>
                 {
-                    item["text"].as_str()
-                }
-                Provider::OpenAI
-                    if kind == Some("item.completed") && item["type"] == "reasoning" =>
-                {
-                    if let Some(summary) = item["text"].as_str() {
-                        emit(Delta::Summary(summary));
-                    }
-                    None
+                    frame["item"]["text"].as_str()
                 }
                 Provider::Ollama
                     if frame["message"]["role"] == "assistant" && frame["error"].is_null() =>
@@ -612,7 +656,6 @@ pub(crate) fn ask(
         return Err("Live providers disabled during tests".into());
     }
     match model.provider {
-        Provider::OpenAI => codex::ask(model, request.encoded, stop, sink),
         Provider::Claude => {
             let cli = executable("claude")?;
             if model.ultracode {
@@ -624,8 +667,9 @@ pub(crate) fn ask(
             ask_claude(Command::new(cli), model, cwd, request.encoded, stop, sink)
         }
         Provider::Ollama => ollama::ask(request, stop, sink),
+        Provider::OpenAI => codex::ask(model, request.encoded, stop, sink),
         Provider::Api(_) | Provider::Direct(_) => api::ask(request, stop, sink),
-        Provider::Studio => Err(model.provider.instructions().into()),
+        Provider::ChatGPT(_) | Provider::Studio => Err(model.provider.instructions().into()),
     }
 }
 
@@ -718,10 +762,34 @@ pub(crate) fn ask_claude(
 mod tests {
     use super::*;
     #[test]
+    fn discovery_skips_relative_paths_directories_and_non_executables() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let bin = dir.join("tool");
+        std::fs::create_dir(&bin).unwrap();
+        let dirs = vec![
+            PathBuf::new(),
+            PathBuf::from("."),
+            dir.to_owned(),
+            bin.clone(),
+        ];
+        assert!(find_program(dirs.clone(), "tool").is_none());
+        let file = bin.join("tool");
+        std::fs::write(&file, "fixture, not a command").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(find_program(dirs.clone(), "tool").is_none());
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert_eq!(find_program(dirs, "tool"), Some(file));
+    }
+    #[test]
     fn display_filters_exclude_tool_input_and_private_thinking() {
         let (tx, rx) = std::sync::mpsc::channel();
         let sink: Sink = std::sync::Arc::new(move |event| match event {
-            Delta::Text(text) | Delta::Summary(text) => tx.send(text.to_string()).unwrap(),
+            Delta::Text(text) => tx.send(text.to_string()).unwrap(),
             _ => panic!(),
         });
         let mut claude = watch(Provider::Claude, Some(sink.clone())).stdout.unwrap();

@@ -52,6 +52,7 @@ enum Item {
     FunctionCall {
         call_id: String,
         name: String,
+        namespace: Option<String>,
         arguments: String,
         status: Option<String>,
     },
@@ -85,9 +86,13 @@ pub(super) fn parse(model: &Model, text: &str) -> Result<Completion, String> {
             Item::FunctionCall {
                 call_id,
                 name,
+                namespace,
                 arguments,
                 status,
-            } if name == "shell" && status.as_deref().is_none_or(|s| s == "completed") => {
+            } if name == "shell"
+                && namespace.is_none()
+                && status.as_deref().is_none_or(|s| s == "completed") =>
+            {
                 check_id(&call_id)?;
                 let args = serde_json::from_str(&arguments).map_err(|_| INVALID)?;
                 break shell(model, args, Correlation::Responses { call_id, reasoning });

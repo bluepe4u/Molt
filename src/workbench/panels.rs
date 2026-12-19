@@ -300,6 +300,7 @@ pub(super) fn worktrees(
         );
         let tree = Tree {
             parent: chat.session.cwd().into(),
+            origin: None,
             task: task.clone(),
         };
         let target = tree.path();

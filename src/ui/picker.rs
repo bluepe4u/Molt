@@ -9,7 +9,7 @@ use std::sync::mpsc;
 type ModelList = Result<Vec<String>, String>;
 #[derive(Default)]
 pub(crate) struct ModelPicker {
-    pub(super) default_choice: Option<Model>,
+    browse_height: Option<f32>,
     search: String,
     cursor: Option<Model>,
     loading: Option<mpsc::Receiver<ModelList>>,
@@ -20,6 +20,7 @@ pub(crate) struct ModelPicker {
 }
 struct Choice {
     model: Model,
+    name: String,
     recent: bool,
     older: bool,
     favorite: bool,
@@ -28,28 +29,41 @@ fn same(a: &Model, b: &Model) -> bool {
     a.provider == b.provider && a.id == b.id
 }
 
+pub(super) fn route_name(provider: Provider) -> String {
+    match provider {
+        Provider::OpenAI => "Codex / ChatGPT".into(),
+        Provider::Direct(p) => format!("{} · Direct HTTPS", p.name()),
+        Provider::Api(g) => format!("{} · Gateway :{}", g.protocol.name(), g.port),
+        _ => provider.name().into(),
+    }
+}
+
 impl ModelPicker {
     fn choices(&self, selected: &Model, locked: bool, prefs: &Preferences) -> Vec<Choice> {
         let mut choices = vec![];
         let q = self.search.trim().to_lowercase();
         let mut providers = vec![selected.provider];
         if !locked {
-            for provider in Provider::ACTIVE
-                .into_iter()
-                .chain(prefs.gateways.iter().map(|m| m.provider))
+            // Keep configured models above built-in catalogs and local examples.
+            for provider in prefs
+                .gateways
+                .iter()
+                .map(|m| m.provider)
+                .chain(Provider::ACTIVE)
             {
                 if !providers.contains(&provider) {
                     providers.push(provider);
                 }
             }
         }
-        for provider in providers.into_iter().filter(|p| *p != Provider::Studio) {
+        for provider in providers.into_iter().filter(|p| !p.retired()) {
             let primary = selected.provider == provider;
             let base = if primary {
                 selected.clone()
             } else {
                 Model::new(provider)
             };
+            let route = route_name(provider);
             let start = choices.len();
             let mut seen = std::collections::HashSet::new();
             let mut add = |id: &str, favorite: bool, recent: bool| {
@@ -67,17 +81,22 @@ impl ModelPicker {
                 if provider.protocol().is_some() && !prefs.enabled(&model) {
                     return;
                 }
-                let route = match provider {
-                    Provider::OpenAI => "codex chatgpt",
-                    _ => "",
-                };
+                let name = model.label();
                 if !q.is_empty()
                     && ![
                         id,
-                        model.label(),
                         provider.name(),
                         provider.heading(),
-                        route,
+                        name,
+                        &route,
+                        match provider {
+                            Provider::OpenAI => "codex chatgpt subscription cli",
+                            Provider::Claude => "subscription cli",
+                            Provider::Ollama => "local",
+                            Provider::Direct(_) => "direct api",
+                            Provider::Api(_) => "api gateway",
+                            _ => "",
+                        },
                     ]
                     .iter()
                     .any(|s| s.to_lowercase().contains(&q))
@@ -85,6 +104,7 @@ impl ModelPicker {
                     return;
                 }
                 choices.push(Choice {
+                    name: name.to_owned(),
                     model,
                     older,
                     favorite,
@@ -210,18 +230,42 @@ impl ModelPicker {
         );
         named_button(ui, &hit, label);
         if hit.on_hover_text(tip).clicked() {
-            let (tx, rx) = mpsc::channel();
-            self.loading = Some(rx);
-            let ctx = ui.ctx().clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(if cfg!(test) {
-                    Err("Offline".into())
-                } else {
-                    crate::provider::discover_ollama()
-                });
-                ctx.request_repaint();
-            });
+            self.list_local(ui.ctx());
         }
+    }
+    #[cfg(test)]
+    pub(super) fn simulate_local_tags(&mut self, tags: Vec<String>) {
+        self.loading = None;
+        self.found = Some(Ok(tags));
+    }
+    pub(super) fn list_local(&mut self, ctx: &Context) {
+        if self.loading.is_some() {
+            return;
+        }
+        self.found = None;
+        let (tx, rx) = mpsc::channel();
+        self.loading = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(if cfg!(test) {
+                Err("Offline".into())
+            } else {
+                crate::provider::discover_ollama()
+            });
+            ctx.request_repaint();
+        });
+    }
+    pub(super) fn poll_local(&mut self) -> (bool, Option<&ModelList>) {
+        if let Some(rx) = &self.loading {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => (),
+                result => {
+                    self.loading = None;
+                    self.found = Some(result.unwrap_or_else(|_| Err("Listing interrupted".into())));
+                }
+            }
+        }
+        (self.loading.is_some(), self.found.as_ref())
     }
     fn search_field(&mut self, ui: &mut Ui, c: Palette) -> Response {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
@@ -260,19 +304,11 @@ impl ModelPicker {
         height: f32,
         reduced: bool,
     ) -> Option<Model> {
-        if locked && selected.provider == Provider::Studio {
+        if locked && selected.provider.retired() {
             ui.label(selected.provider.instructions());
             return None;
         }
-        if let Some(rx) = &self.loading {
-            match rx.try_recv() {
-                Err(mpsc::TryRecvError::Empty) => (),
-                result => {
-                    self.loading = None;
-                    self.found = Some(result.unwrap_or_else(|_| Err("Listing interrupted".into())));
-                }
-            }
-        }
+        self.poll_local();
         let c = composer_colors(prefs.light);
         ui.spacing_mut().item_spacing.y = 0.;
         let star = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::D));
@@ -287,7 +323,9 @@ impl ModelPicker {
         self.opened = true;
         let mut at = if search.changed() && !q.is_empty() {
             choices.iter().position(|v| {
-                v.model.id.eq_ignore_ascii_case(q) || v.model.label().eq_ignore_ascii_case(q)
+                v.model.id.eq_ignore_ascii_case(q)
+                    || v.model.label().eq_ignore_ascii_case(q)
+                    || v.name.eq_ignore_ascii_case(q)
             })
         } else {
             let current = if search.changed() {
@@ -322,7 +360,9 @@ impl ModelPicker {
         scroll.bar_width = 5.;
         ui.spacing_mut().scroll = scroll;
         // Keep complete rows on first paint, even when the picker flips up.
-        let budget = (height - 106.).clamp(90., 340.);
+        let has_effort = prefs.enabled(selected) && !selected.efforts().is_empty();
+        let fixed = 36. + if has_effort { 70. } else { 0. };
+        let budget = (height - fixed).max(60.);
         let mut rows = 0.;
         let mut section = None;
         let disclosure = |i: usize| {
@@ -349,33 +389,24 @@ impl ModelPicker {
             }
             section = provider;
         }
-        let list_height = if rows >= 92. && budget - rows >= 8. {
-            rows
-        } else {
-            budget
-        };
+        // An upward-opening menu must not move the search field under the pointer
+        // as the query narrows. Size it from the unfiltered list, not each result.
+        if browsing {
+            self.browse_height = Some(rows.max(60.));
+        }
+        let list_height = self.browse_height.unwrap_or(budget).min(budget);
         ScrollArea::vertical()
             .id_salt("model-list")
             .max_height(list_height)
-            .auto_shrink([false, true])
+            .min_scrolled_height(list_height)
+            .auto_shrink([false, false])
             .show_named(ui, "models", |ui| {
                 let mut visible = Vec::new();
                 for (i, option) in choices.iter().enumerate() {
                     let model = &option.model;
                     if Some(model.provider) != group {
                         group = Some(model.provider);
-                        let r = heading(ui, model.provider.heading(), c);
-                        let route = match model.provider {
-                            Provider::OpenAI => "Codex · ChatGPT".into(),
-                            Provider::Claude => "Claude Code".into(),
-                            Provider::Direct(_) => "Direct · HTTPS".into(),
-                            Provider::Api(g) => format!("127.0.0.1:{}", g.port),
-                            _ => String::new(),
-                        };
-                        ui.painter().text(
-                            r.right_center() - vec2(10., 0.), Align2::RIGHT_CENTER,
-                            route, FontId::proportional(11.), c.muted,
-                        );
+                        let r = heading(ui, model.provider, c);
                         if !local_header && model.provider == Provider::Ollama {
                             self.discover(ui, r, c);
                             local_header = true;
@@ -396,8 +427,8 @@ impl ModelPicker {
                         Rect::from_min_max(r.right_top() - vec2(29., 0.), r.max),
                         true,
                     );
-                    hit.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, hit.enabled(), same(selected,model), format!("{} · {}", model.provider.name(), model.label())));
-                    bookmark.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, bookmark.enabled(), option.favorite, format!("Favorite {}", model.label())));
+                    hit.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, hit.enabled(), same(selected,model), format!("{} · {}", route_name(model.provider), option.name)));
+                    bookmark.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, bookmark.enabled(), option.favorite, format!("Favorite {}", option.name)));
                     focus_ring(ui, &hit);
                     focus_ring(ui, &bookmark);
                     let pointed = (moved || hit.clicked() || bookmark.clicked())
@@ -433,9 +464,8 @@ impl ModelPicker {
                         p.rect_filled(r, 7., c.hover.gamma_multiply(t));
                     }
                     let checked = same(selected, model);
-                    provider_icon(p, r.left_center() + vec2(17., 0.), model.provider, c);
                     let mut job = text::LayoutJob::simple_singleline(
-                        model.label().into(),
+                        option.name.clone(),
                         if checked {
                             bold(13.)
                         } else {
@@ -443,8 +473,13 @@ impl ModelPicker {
                         },
                         c.ink,
                     );
-                    let detail = if matches!(model.provider,Provider::Direct(_)) {"Direct"} else if matches!(model.provider, Provider::Api(_)) {
-                        "API"
+                    let detail = if model.provider == Provider::Ollama {
+                        match &self.found {
+                            Some(Ok(tags)) if tags.contains(&model.id) => "Listed",
+                            Some(Ok(_)) => "Not listed",
+                            _ if Provider::Ollama.catalog().any(|id| id == model.id) => "Example",
+                            _ => "Unverified",
+                        }
                     } else if model.is_fable() {
                         "Max · Pro credits"
                     } else if option.recent && !checked {
@@ -478,7 +513,7 @@ impl ModelPicker {
                             model.id
                         ));
                     } else {
-                        hit.on_hover_text(&model.id);
+                        hit.on_hover_text(format!("{}\n{}", model.id, route_name(model.provider)));
                     }
                     if hot || option.favorite || bookmark.hovered() || bookmark.has_focus() {
                         let center = r.right_center() - vec2(15., 0.);
@@ -507,11 +542,13 @@ impl ModelPicker {
                 if count == 0 {
                     ui.add_sized(
                         [ui.available_width(), 36.],
-                        Label::new(RichText::new("No matching models").color(c.muted)),
+                        Label::new(RichText::new(if browsing && locked {
+                            "No models configured for this connection"
+                        } else { "No matching models" }).color(c.muted)),
                     );
                 }
                 if !local_header && selected.provider == Provider::Ollama {
-                    let r = heading(ui, "Ollama", c);
+                    let r = heading(ui, Provider::Ollama, c);
                     self.discover(ui, r, c);
                 }
             });
@@ -526,8 +563,11 @@ impl ModelPicker {
             self.reveal = true;
             search.request_focus();
         }
-        ui.add_space(4.);
-        effort_bar(ui, selected, c, reduced).or(picked)
+        if has_effort {
+            ui.add_space(4.);
+            return effort_bar(ui, selected, c, reduced).or(picked);
+        }
+        picked
     }
 }
 fn highlight(ctx: &Context, id: Id, hot: bool, reduced: bool) -> f32 {
@@ -541,16 +581,73 @@ fn highlight(ctx: &Context, id: Id, hot: bool, reduced: bool) -> f32 {
         emath::easing::quadratic_out,
     )
 }
-fn heading(ui: &mut Ui, label: &str, c: Palette) -> Rect {
+fn heading(ui: &mut Ui, provider: Provider, c: Palette) -> Rect {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
-    text(
-        ui.painter(),
-        r.left_center() + vec2(10., 1.),
-        label,
-        11.5,
-        c.faint,
+    let p = ui.painter();
+    provider_icon(p, r.left_center() + vec2(15., 0.), provider, c);
+    let (title, note) = match provider {
+        Provider::Claude => ("Claude Code", "CLI billing · Unverified".into()),
+        Provider::OpenAI => ("Codex / ChatGPT", "CLI billing · Unverified".into()),
+        Provider::Ollama => ("Ollama · Local", String::new()),
+        Provider::Direct(_) => (provider.name(), "Direct HTTPS · API billing".into()),
+        Provider::Api(g) => (
+            provider.name(),
+            format!("Gateway :{} · API billing", g.port),
+        ),
+        _ => unreachable!("retired providers have no picker rows"),
+    };
+    p.text(
+        r.left_center() + vec2(30., 0.),
+        Align2::LEFT_CENTER,
+        title,
+        bold(12.5),
+        c.ink,
+    );
+    p.text(
+        r.right_center() - vec2(10., 0.),
+        Align2::RIGHT_CENTER,
+        note,
+        FontId::proportional(11.5),
+        c.muted,
     );
     r
+}
+
+pub(super) const MANAGE_HEIGHT: f32 = 34.;
+pub(super) fn manage(ui: &mut Ui, locked: bool, c: Palette) -> bool {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), MANAGE_HEIGHT), Sense::hover());
+    let hit = row(ui, "manage-models", r, true);
+    named_button(ui, &hit, "Manage models");
+    if locked {
+        ui.ctx().accesskit_node_builder(hit.id, |node| {
+            node.set_description("Provider locked for this chat")
+        });
+    }
+    let p = ui.painter();
+    p.hline(r.x_range(), r.top(), Stroke::new(1_f32, c.edge));
+    if hit.hovered() {
+        p.rect_filled(r, 7., c.hover);
+    }
+    icon(p, r.left_center() + vec2(15., 0.), Icon::Settings, c.muted);
+    text(
+        p,
+        r.left_center() + vec2(30., 0.),
+        "Manage models",
+        12.5,
+        c.ink,
+    );
+    if locked {
+        p.text(
+            r.right_center() - vec2(10., 0.),
+            Align2::RIGHT_CENTER,
+            "Provider locked for this chat",
+            FontId::proportional(11.5),
+            c.muted,
+        );
+    } else {
+        icon(p, r.right_center() - vec2(15., 0.), Icon::Right, c.muted);
+    }
+    hit.clicked()
 }
 fn effort_bar(ui: &mut Ui, model: &Model, c: Palette, reduced: bool) -> Option<Model> {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 66.), Sense::hover());
@@ -604,16 +701,6 @@ fn effort_bar(ui: &mut Ui, model: &Model, c: Palette, reduced: bool) -> Option<M
         }
     }
     let levels = model.efforts();
-    if levels.is_empty() {
-        text(
-            p,
-            bar.left_center() + vec2(6., 0.),
-            "Set by the model",
-            12.5,
-            c.muted,
-        );
-        return None;
-    }
     let dark = ui.visuals().dark_mode;
     p.rect_filled(
         bar,
@@ -690,6 +777,25 @@ fn effort_bar(ui: &mut Ui, model: &Model, c: Palette, reduced: bool) -> Option<M
 mod tests {
     use super::*;
     #[test]
+    fn saved_routes_precede_examples_and_search_matches_visible_names_and_billing() {
+        use crate::provider::Protocol;
+        let mut prefs = Preferences::default();
+        let direct = Protocol::OpenAI.direct("same-id").unwrap();
+        prefs.gateways.push(direct.clone());
+        let mut picker = ModelPicker::default();
+        let list = picker.choices(&prefs.model, false, &prefs);
+        let index = |p| list.iter().position(|c| c.model.provider == p).unwrap();
+        assert_eq!(index(Provider::Claude), 0);
+        assert!(index(direct.provider) < index(Provider::OpenAI));
+        assert!(index(direct.provider) < index(Provider::Ollama));
+        for (query, expected) in [("same-id", direct.clone()), ("direct API", direct)] {
+            picker.search = query.into();
+            let matches = picker.choices(&prefs.model, false, &prefs);
+            assert_eq!(matches.len(), 1);
+            assert_eq!(matches[0].model, expected);
+        }
+    }
+    #[test]
     fn locked_api_chats_never_include_a_different_port_or_the_cli() {
         use crate::provider::{Gateway, Protocol};
         let mut prefs = Preferences::default();
@@ -759,20 +865,21 @@ mod tests {
         );
     }
     #[test]
-    fn providers_expand_independently_and_search_reaches_hidden_versions() {
-        let model = Model::new(Provider::OpenAI);
+    fn retired_routes_never_surface_from_favorites_or_recents() {
+        let model = Model::new(Provider::ChatGPT(42)).with_id("preview-only");
         let mut picker = ModelPicker::default();
-        let prefs = Preferences::default();
-        let initial = picker.choices(&model, false, &prefs);
-        assert_eq!(initial[0].model.provider, Provider::OpenAI);
-        assert!(initial.iter().all(|v| !v.older));
-        picker.expanded.push(Provider::OpenAI);
-        let open = picker.choices(&model, false, &prefs);
-        assert!(open.iter().any(|v| v.model.id == "gpt-6-astra"));
+        let mut prefs = Preferences::default();
+        prefs.favorites.push(model.clone());
+        prefs.remember(&model);
+        assert!(picker.choices(&model, true, &prefs).is_empty());
         assert!(
-            open.iter()
-                .all(|v| !v.older || v.model.provider == Provider::OpenAI)
+            picker
+                .choices(&model, false, &prefs)
+                .iter()
+                .all(|c| !c.model.provider.retired())
         );
+        picker.search = "preview-only".into();
+        assert!(picker.choices(&prefs.model, false, &prefs).is_empty());
         picker.search = "Opus 4.7".into();
         assert_eq!(picker.choices(&model, false, &prefs).len(), 1);
         assert!(picker.choices(&model, true, &prefs).is_empty());

@@ -1,5 +1,12 @@
+mod codex;
+mod controls;
 mod dialogs;
 mod direct;
+mod followup;
+mod inbox;
+mod layout;
+use layout::{DRAWER_FRACTION, sidebar_width};
+pub(crate) use layout::{name_galley, name_line};
 pub(crate) mod panels;
 mod picker;
 mod plans;
@@ -7,8 +14,9 @@ mod reply;
 pub(crate) mod scroll;
 use scroll::NamedScroll;
 mod settings;
+mod setup;
 use crate::{
-    Dialog, Molt,
+    ChatId, Delivery, Dialog, Molt,
     agent::{Role, SHELL},
     art::*,
     workbench::View,
@@ -17,12 +25,8 @@ pub(crate) use dialogs::Overlay;
 use eframe::egui::*;
 pub(crate) use picker::ModelPicker;
 pub(crate) use settings::Page;
+pub(crate) use setup::Setup;
 use std::{path::Path, sync::atomic::Ordering, time::Instant};
-const BAR: f32 = 264.;
-const DRAWER_FRACTION: f32 = 0.42;
-fn sidebar_fits(width: f32) -> bool {
-    width * (1. - DRAWER_FRACTION) - BAR >= 510.
-}
 fn folder(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
@@ -122,13 +126,44 @@ fn composer_colors(light: bool) -> Palette {
     }
     c
 }
+/// Shared feedback for custom-painted rows. Presses are immediate; fades
+/// finish on their own and never schedule work while the pointer is still.
+pub(crate) fn row_fill(ui: &Ui, hit: &Response, selected: bool) {
+    if !ui.is_rect_visible(hit.rect) {
+        return;
+    }
+    let c = controls::palette(ui);
+    let hot = hit.enabled() && (hit.hovered() || hit.has_focus());
+    let duration = ui.style().animation_time;
+    let t = if duration == 0. {
+        f32::from(hot)
+    } else {
+        ui.ctx().animate_bool_with_time_and_easing(
+            hit.id.with("row-tint"),
+            hot,
+            duration,
+            emath::easing::quadratic_out,
+        )
+    };
+    let fill = if hit.is_pointer_button_down_on() {
+        c.hover.lerp_to_gamma(c.ink, 0.10)
+    } else if selected {
+        c.hover.lerp_to_gamma(c.ink, 0.045 * t)
+    } else {
+        c.hover.gamma_multiply(t)
+    };
+    if fill != Color32::TRANSPARENT {
+        ui.painter().rect_filled(hit.rect, 7., fill);
+    }
+}
 fn chip_hover(ui: &Ui, hit: &Response, reduced: bool) -> f32 {
+    let hot = hit.sense.senses_click() && (hit.hovered() || hit.has_focus());
     if reduced {
-        return f32::from(hit.hovered());
+        return f32::from(hot);
     }
     ui.ctx().animate_bool_with_time_and_easing(
         hit.id.with("hover"),
-        hit.hovered(),
+        hot,
         0.12,
         emath::easing::quadratic_out,
     )
@@ -138,11 +173,20 @@ fn chip_tint(ui: &Ui, hit: &Response, reduced: bool, c: Palette) -> Color32 {
 }
 fn chip(ui: &Ui, hit: &Response, reduced: bool, c: Palette) -> Color32 {
     let hover = chip_hover(ui, hit, reduced);
-    if hover > 0. {
+    if hit.is_pointer_button_down_on() {
+        ui.painter()
+            .rect_filled(hit.rect, 7., c.hover.lerp_to_gamma(c.ink, 0.1));
+    } else if hover > 0. {
         ui.painter()
             .rect_filled(hit.rect, 7., c.hover.gamma_multiply(hover));
     }
     c.muted.lerp_to_gamma(c.ink, hover)
+}
+fn openai_icon(p: &Painter, dot: Pos2, c: Palette) {
+    for n in 0..6 {
+        let v = Vec2::angled(n as f32 * std::f32::consts::TAU / 6.) * 3.5;
+        p.circle_stroke(dot + v, 3.1, Stroke::new(1_f32, c.ink));
+    }
 }
 fn provider_icon(p: &Painter, dot: Pos2, provider: crate::provider::Provider, c: Palette) {
     use crate::provider::{Protocol, Provider};
@@ -150,7 +194,7 @@ fn provider_icon(p: &Painter, dot: Pos2, provider: crate::provider::Provider, c:
         Provider::Api(crate::provider::Gateway { protocol, .. }) | Provider::Direct(protocol) => {
             match protocol {
                 Protocol::Anthropic => provider_icon(p, dot, Provider::Claude, c),
-                Protocol::OpenAI => provider_icon(p, dot, Provider::OpenAI, c),
+                Protocol::OpenAI => openai_icon(p, dot, c),
                 Protocol::Gemini => {
                     let mut pts = vec![];
                     for n in 0..8 {
@@ -173,12 +217,7 @@ fn provider_icon(p: &Painter, dot: Pos2, provider: crate::provider::Provider, c:
                 p.line_segment([dot - v, dot + v], Stroke::new(1.3_f32, c.accent));
             }
         }
-        crate::provider::Provider::OpenAI => {
-            for n in 0..6 {
-                let v = Vec2::angled(n as f32 * std::f32::consts::TAU / 6.) * 3.5;
-                p.circle_stroke(dot + v, 3.1, Stroke::new(1_f32, c.ink));
-            }
-        }
+        Provider::OpenAI => openai_icon(p, dot, c),
         _ => icon(p, dot, Icon::Chat, c.muted),
     }
 }
@@ -194,14 +233,7 @@ fn glyph(ui: &mut Ui, center: Pos2, id: &str, kind: Icon, c: Palette) -> bool {
 fn glyph_in(ui: &Ui, rect: Rect, label: &str, kind: Icon, c: Palette) -> bool {
     let hit = row(ui, label, rect, true);
     named_button(ui, &hit, label);
-    if hit.is_pointer_button_down_on() || hit.hovered() {
-        let fill = if hit.is_pointer_button_down_on() {
-            c.edge
-        } else {
-            c.hover
-        };
-        ui.painter().rect_filled(rect, 7., fill);
-    }
+    row_fill(ui, &hit, false);
     icon(
         ui.painter(),
         rect.center(),
@@ -215,6 +247,13 @@ fn glyph_in(ui: &Ui, rect: Rect, label: &str, kind: Icon, c: Palette) -> bool {
     hit.on_hover_text(label).clicked()
 }
 impl Molt {
+    fn brand_id(&self) -> TextureId {
+        if self.prefs.light {
+            self.brand.light.id()
+        } else {
+            self.brand.dark.id()
+        }
+    }
     fn palette(&self) -> Palette {
         colors(self.prefs.light)
     }
@@ -253,8 +292,20 @@ impl Molt {
         let path = self.session().cwd().to_owned();
         self.bench.show_view(ctx, &path, view);
     }
-    pub(super) fn desktop(&mut self, ctx: &Context) {
+    pub(super) fn desktop(&mut self, ctx: &Context, allow_send_key: bool) {
+        self.setup.poll(ctx);
         if self.dialog.is_none() && self.bench.confirm.is_none() {
+            if self.inbox.undo.is_some()
+                && !self.bench.open
+                && !Popup::is_any_open(ctx)
+                && ctx
+                    .input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::COMMAND, Key::Z))
+            {
+                self.undo_settle();
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O)) {
+                self.pick_folder();
+            }
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
                 self.new_chat(self.session().cwd().to_owned())
             }
@@ -277,15 +328,25 @@ impl Molt {
                 self.activity()
             }
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
-                if (self.bench.open || self.activity.is_some())
-                    && !sidebar_fits(ctx.content_rect().width())
-                {
+                let drawer = self.bench.open || self.activity.is_some();
+                let width = ctx.content_rect().width();
+                let show = sidebar_width(width, drawer, self.sidebar) == 0.;
+                if show && drawer && sidebar_width(width, true, Some(true)) == 0. {
                     self.close_drawer();
-                    self.sidebar = true;
-                } else {
-                    self.sidebar = !self.sidebar;
                 }
+                self.sidebar = Some(show);
             }
+        }
+        let duration = if self.reduced() { 0. } else { 0.12 };
+        if ctx.style().animation_time != duration {
+            ctx.style_mut(|style| {
+                style.animation_time = duration;
+                style.scroll_animation = if duration == 0. {
+                    style::ScrollAnimation::none()
+                } else {
+                    Default::default()
+                };
+            });
         }
         let c = self.palette();
         CentralPanel::default()
@@ -294,10 +355,11 @@ impl Molt {
                 let mut main = ui.max_rect();
                 let drawer = self.bench.open || self.activity.is_some();
                 let width = main.width() * DRAWER_FRACTION;
-                let nav = self.sidebar && (!drawer || sidebar_fits(main.width()));
+                let bar = sidebar_width(main.width(), drawer, self.sidebar);
+                let nav = bar > 0.;
                 if nav {
-                    self.navigation(ui);
-                    main.min.x += BAR;
+                    self.navigation(ui, bar);
+                    main.min.x += bar;
                 }
                 if drawer {
                     let r = Rect::from_min_max(pos2(main.right() - width, 0.), main.max);
@@ -329,16 +391,22 @@ impl Molt {
                 let gutter = if main.width() < 515. { 24. } else { 32. };
                 let w = (main.width() - gutter * 2.).min(760.);
                 let x = main.center().x;
-                let editor_height = if review {
-                    230.
+                let mut editor_height = layout::draft_height(
+                    ui,
+                    &self.chats[&self.active].draft,
+                    self.prefs.font,
+                    w,
+                    main.height(),
+                );
+                if review {
+                    editor_height = editor_height.min(124.);
+                }
+                let above = if review {
+                    240.
+                } else if self.workers.contains_key(&self.active) {
+                    36.
                 } else {
-                    let font = FontId::proportional(self.prefs.font as f32 + 0.5);
-                    let measured = ui
-                        .painter()
-                        .layout(self.chats[self.active].draft.clone(), font, c.ink, w - 31.)
-                        .size()
-                        .y;
-                    70. + measured.clamp(24., 118.)
+                    0.
                 };
                 let top = if empty {
                     (main.center().y + (main.height() * 0.082).min(116.))
@@ -358,7 +426,7 @@ impl Molt {
                         self.wave = None;
                     }
                     let offset = (top - 112.).clamp(160., 215.);
-                    let mark = welcome(ui, pos2(x, top - offset), progress, c);
+                    let mark = welcome(ui, self.mascot.id(), pos2(x, top - offset), progress, c);
                     named_button(ui, &mark, "Wave at Pip");
                     if mark.clicked() && !self.reduced() {
                         self.wave = Some(Instant::now());
@@ -370,19 +438,14 @@ impl Molt {
                         if offset < 185. || w < 460. { 29. } else { 36. },
                     );
                     let cwd = self.session().cwd();
-                    let mut name =
-                        text::LayoutJob::simple_singleline(folder(cwd), bold(14.), c.ink);
-                    name.wrap = text::TextWrapping::truncate_at_width(w - 122.);
-                    let name = ui.painter().layout_job(name);
+                    let name = name_galley(ui.painter(), &folder(cwd), w - 122., bold(14.), c.ink);
                     let r =
                         Rect::from_center_size(pos2(x, top - 39.), vec2(119. + name.size().x, 30.));
                     let picker =
-                        row(ui, "project", r, true).on_hover_text(cwd.display().to_string());
+                        layout::disclose(row(ui, "project", r, true), &cwd.display().to_string());
                     named_button(ui, &picker, &format!("Choose project: {}", cwd.display()));
                     let p = ui.painter();
-                    if picker.hovered() {
-                        p.rect_filled(r, 8., c.hover);
-                    }
+                    row_fill(ui, &picker, self.dialog == Some(Dialog::Project));
                     icon(p, r.left_center() + vec2(16., 0.), Icon::Folder, c.muted);
                     text(p, r.left_center() + vec2(32., 0.), "Work in", 14., c.muted);
                     p.galley(
@@ -400,14 +463,21 @@ impl Molt {
                         main.left(),
                         Rect::from_min_max(
                             pos2(dock.left(), 69.),
-                            dock.right_top() - vec2(0., 16.),
+                            dock.right_top() - vec2(0., 16. + above),
                         ),
                     );
                 }
                 if review {
-                    self.approval(ui, dock)
-                } else {
-                    self.composer(ui, dock)
+                    self.approval(
+                        ui,
+                        Rect::from_min_size(dock.min - vec2(0., above), vec2(w, 230.)),
+                    );
+                }
+                if !review || self.session().review().is_some() {
+                    self.composer(ui, dock, allow_send_key);
+                    if !drawer && self.blank_welcome_chat() {
+                        self.welcome_strip(ui, dock);
+                    }
                 }
                 let show_error =
                     !self.bench.open && self.bench.has_write_error(self.session().cwd());
@@ -419,11 +489,12 @@ impl Molt {
                 if let Some(warning) = notice {
                     let r = Rect::from_center_size(pos2(x, main.bottom() - 14.), vec2(w, 22.));
                     ui.painter().rect_filled(r, 5., c.raised);
-                    text(
+                    line(
                         ui.painter(),
                         r.left_center() + vec2(8., 0.),
-                        &shorten(warning, (w / 8.) as usize),
-                        12.,
+                        r.width() - 16.,
+                        warning,
+                        FontId::proportional(12.),
                         c.accent,
                     );
                     let alert = row(ui, "warning", r, true);
@@ -436,33 +507,34 @@ impl Molt {
                             self.focus = true;
                         }
                     }
+                } else if self.dialog.is_none() && !self.bench.open {
+                    self.settle_toast(ui, pos2(x, main.bottom() - 20.), w);
                 }
             });
         if let Some(dialog) = self.dialog {
             self.dialog_ui(ctx, dialog);
         }
     }
-    fn navigation(&mut self, ui: &mut Ui) {
+    fn navigation(&mut self, ui: &mut Ui, bar: f32) {
         let p = ui.painter().clone();
         let c = self.palette();
         let h = ui.max_rect().height();
-        p.rect_filled(Rect::from_min_size(Pos2::ZERO, vec2(BAR, h)), 0., c.side);
-        p.vline(BAR, 0.0..=h, Stroke::new(1_f32, c.edge));
-        let active_count = (0..self.chats.len())
-            .filter(|&i| !self.chats[i].archived && (self.running(i) || self.chats[i].unread))
+        let compact = h < 680.;
+        let stride = if compact { 35. } else { 41. };
+        p.rect_filled(Rect::from_min_size(Pos2::ZERO, vec2(bar, h)), 0., c.side);
+        p.vline(bar, 0.0..=h, Stroke::new(1_f32, c.edge));
+        let active_count = self
+            .chats
+            .values()
+            .filter(|chat| chat.in_inbox() && (self.running(chat.id) || chat.attention().is_some()))
             .count();
-        pip(
-            &p,
-            LANDING,
-            0.35,
-            if self.session().review().is_some() {
-                0.9
-            } else {
-                0.
-            },
-            0.,
-            Vec2::ZERO,
-        );
+        if self.session().review().is_some() {
+            // Keep Pip's raised-claw cue while a command awaits a decision.
+            review_pip(&p, self.mascot.id(), LANDING);
+        } else {
+            let size = Vec2::splat(28.);
+            Image::new((self.brand_id(), size)).paint_at(ui, Rect::from_center_size(LANDING, size));
+        }
         p.text(
             pos2(53., 50.),
             Align2::LEFT_CENTER,
@@ -470,8 +542,8 @@ impl Molt {
             wordmark(23.),
             c.ink,
         );
-        if glyph(ui, pos2(BAR - 26., 51.), "Hide sidebar", Icon::Panel, c) {
-            self.sidebar = false;
+        if glyph(ui, pos2(bar - 26., 51.), "Hide sidebar", Icon::Panel, c) {
+            self.sidebar = Some(false);
         }
         for (n, (label, kind, key)) in [
             ("New conversation", Icon::Plus, "N"),
@@ -481,18 +553,19 @@ impl Molt {
         .into_iter()
         .enumerate()
         {
-            let r = Rect::from_min_size(pos2(10., 84. + n as f32 * 41.), vec2(BAR - 20., 37.));
+            let r = Rect::from_min_size(
+                pos2(10., 82. + n as f32 * stride),
+                vec2(bar - 20., stride - 4.),
+            );
             let res = row(ui, label, r, true);
             named_button(ui, &res, label);
-            if res.hovered() || (n == 2 && self.activity.is_some()) {
-                p.rect_filled(r, 7., c.hover);
-            }
+            row_fill(ui, &res, n == 2 && self.activity.is_some());
             icon(
                 &p,
                 r.left_center() + vec2(17., 0.),
                 kind,
                 if n == 2 && active_count > 0 {
-                    Color32::from_rgb(174, 119, 235)
+                    c.accent
                 } else {
                     c.muted
                 },
@@ -517,7 +590,7 @@ impl Molt {
                     Align2::RIGHT_CENTER,
                     active_count,
                     bold(12.),
-                    Color32::from_rgb(195, 115, 235),
+                    c.accent,
                 );
             }
             if res.clicked() {
@@ -528,149 +601,31 @@ impl Molt {
                 }
             }
         }
+        let mut bottom = h - 55.;
+        if !self.inbox.selected.is_empty() {
+            bottom -= 65.;
+            let r = Rect::from_min_size(pos2(10., bottom), vec2(bar - 20., 64.));
+            self.bulk_actions(&mut space(ui, r));
+        }
         let mut list = space(
             ui,
-            Rect::from_min_max(pos2(10., 226.), pos2(BAR - 7., h - 55.)),
+            Rect::from_min_max(
+                pos2(10., 82. + 3. * stride + if compact { 8. } else { 18. }),
+                pos2(bar - 7., bottom),
+            ),
         );
         ScrollArea::vertical()
             .id_salt("projects")
             .show_named(&mut list, "projects", |ui| {
                 ui.spacing_mut().item_spacing.y = 1.;
-                let pinned: Vec<_> = self
-                    .chats
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, c)| c.pinned && !c.archived)
-                    .map(|(i, _)| i)
-                    .collect();
-                if !pinned.is_empty() {
-                    ui.add_space(5.);
-                    ui.label(RichText::new("  Pinned").size(12.).color(c.faint));
-                    for idx in pinned {
-                        self.chat_row(ui, idx)
-                    }
-                    ui.add_space(12.);
-                }
-                let (r, _) = ui.allocate_exact_size(vec2(BAR - 20., 27.), Sense::hover());
-                text(
-                    ui.painter(),
-                    r.left_center() + vec2(10., 0.),
-                    "Projects",
-                    12.,
-                    c.faint,
-                );
-                if glyph(
-                    ui,
-                    r.right_center() - vec2(14., 0.),
-                    "Add project",
-                    Icon::Plus,
-                    c,
-                ) {
-                    self.pick_folder()
-                }
-                for (i, path) in self.projects().into_iter().enumerate() {
-                    if i > 0 {
-                        ui.add_space(6.);
-                    }
-                    let (r, _) = ui.allocate_exact_size(vec2(BAR - 20., 30.), Sense::hover());
-                    let mut hit = r;
-                    hit.max.x -= 30.;
-                    let res = row(ui, &path, hit, true).on_hover_text(path.display().to_string());
-                    if res.hovered() {
-                        ui.painter().rect_filled(hit, 7., c.hover);
-                    }
-                    let folded = self.collapsed.contains(&path);
-                    named_button(
-                        ui,
-                        &res,
-                        &format!(
-                            "{} {}",
-                            if folded { "Expand" } else { "Collapse" },
-                            path.display()
-                        ),
-                    );
-                    let color = if self.session().cwd() == path {
-                        c.ink
-                    } else {
-                        c.muted
-                    };
-                    icon(
-                        ui.painter(),
-                        r.left_center() + vec2(16., 0.),
-                        if res.hovered() || folded {
-                            if folded { Icon::Right } else { Icon::Down }
-                        } else {
-                            Icon::Folder
-                        },
-                        color,
-                    );
-                    line(
-                        ui.painter(),
-                        r.left_center() + vec2(32., 0.),
-                        hit.width() - 36.,
-                        &folder(&path),
-                        FontId::proportional(13.),
-                        color,
-                    );
-                    if res.clicked() {
-                        if folded {
-                            self.collapsed.remove(&path);
-                        } else {
-                            self.collapsed.insert(path.clone());
-                        }
-                    }
-                    if ui.rect_contains_pointer(r)
-                        && glyph(
-                            ui,
-                            r.right_center() - vec2(14., 0.),
-                            &format!("New in {}", path.display()),
-                            Icon::Plus,
-                            c,
-                        )
-                    {
-                        self.collapsed.remove(&path);
-                        self.new_chat(path.clone());
-                    }
-                    if !folded {
-                        let mut sessions: Vec<_> = self
-                            .chats
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, chat)| {
-                                chat.session.cwd() == path
-                                    && !chat.archived
-                                    && !chat.pinned
-                                    && (!chat.session.history.is_empty()
-                                        || !chat.draft.is_empty()
-                                        || !chat.title.is_empty())
-                            })
-                            .map(|(id, chat)| (chat.updated, id))
-                            .collect();
-                        sessions.sort_unstable();
-                        if sessions.is_empty() {
-                            let (r, _) =
-                                ui.allocate_exact_size(vec2(BAR - 20., 23.), Sense::hover());
-                            text(
-                                ui.painter(),
-                                r.left_center() + vec2(32., 0.),
-                                "No sessions yet",
-                                12.,
-                                c.faint,
-                            );
-                        }
-                        for (_, idx) in sessions.into_iter().rev() {
-                            self.chat_row(ui, idx);
-                        }
-                    }
-                }
+                self.inbox_list(ui, bar);
             });
-        let r = Rect::from_min_size(pos2(10., h - 47.), vec2(107., 33.));
-        let plan = r.translate(vec2(113., 0.));
+        let half = (bar - 24.) * 0.5;
+        let r = Rect::from_min_size(pos2(10., h - 47.), vec2(half, 33.));
+        let plan = r.translate(vec2(half + 4., 0.));
         let res = row(ui, "settings", r, true);
         named_button(ui, &res, "Settings");
-        if res.hovered() {
-            p.rect_filled(r, 7., c.hover);
-        }
+        row_fill(ui, &res, self.dialog == Some(Dialog::Settings));
         icon(&p, r.left_center() + vec2(17., 0.), Icon::Settings, c.muted);
         text(&p, r.left_center() + vec2(35., 0.), "Settings", 13., c.ink);
         if res.clicked() {
@@ -678,9 +633,7 @@ impl Molt {
         }
         let hit = row(ui, "plan", plan, true);
         named_button(ui, &hit, "Plan limits");
-        if hit.hovered() {
-            p.rect_filled(plan, 8., c.hover);
-        }
+        row_fill(ui, &hit, self.dialog == Some(Dialog::Plan));
         p.circle_stroke(
             plan.left_center() + vec2(15., 0.),
             5.,
@@ -697,112 +650,28 @@ impl Molt {
             self.popup(Dialog::Plan, plan)
         }
     }
-    fn chat_row(&mut self, ui: &mut Ui, idx: usize) {
-        let c = self.palette();
-        let chat = &self.chats[idx];
-        let (r, _) = ui.allocate_exact_size(vec2(BAR - 20., 28.), Sense::hover());
-        let show_more = ui.rect_contains_pointer(r)
-            || ui.memory(|m| {
-                m.has_focus(ui.id().with(("chat", idx))) || m.has_focus(ui.id().with(("menu", idx)))
-            })
-            || (self.dialog == Some(Dialog::Session) && self.overlay.session == Some(idx));
-        let mut target = r;
-        if show_more {
-            target.max.x -= 29.;
-        }
-        let response = row(ui, ("chat", idx), target, true).on_hover_text(format!(
-            "{}\n{} · {}",
-            chat.title(),
-            chat.session.model.provider.name(),
-            chat.session.cwd().display()
-        ));
-        named_button(ui, &response, chat.title());
-        let p = ui.painter();
-        if show_more || idx == self.active {
-            p.rect_filled(r, 7., c.hover);
-        }
-        let dot = r.left_center() + vec2(16., 0.);
-        if self.running(idx) || chat.unread {
-            p.circle_filled(
-                dot,
-                3.5,
-                if chat.session.review().is_some() {
-                    CORAL
-                } else {
-                    c.accent
-                },
-            );
-        } else if chat.pinned {
-            icon(p, dot, Icon::Pin, c.faint);
-        }
-        let mins = crate::now().saturating_sub(chat.updated) / 60;
-        let age = match mins {
-            0 => "now".into(),
-            1..60 => format!("{mins}m"),
-            60..1440 => format!("{}h", mins / 60),
-            _ => format!("{}d", mins / 1440),
-        };
-        let right = r.right_center() - vec2(15., 0.);
-        let menu = if show_more {
-            let hit = row(
-                ui,
-                ("menu", idx),
-                Rect::from_center_size(right, Vec2::splat(27.)),
-                true,
-            );
-            named_button(ui, &hit, "Conversation actions");
-            icon(
-                p,
-                right,
-                Icon::More,
-                if hit.hovered() { c.ink } else { c.muted },
-            );
-            hit.on_hover_text("Conversation actions").clicked()
-        } else {
-            p.text(
-                r.right_center() - vec2(7., 0.),
-                Align2::RIGHT_CENTER,
-                age,
-                FontId::proportional(11.),
-                c.faint,
-            );
-            false
-        };
-        line(
-            p,
-            r.left_center() + vec2(31., 0.),
-            r.width() - 74.,
-            chat.title(),
-            FontId::proportional(12.5),
-            if idx == self.active { c.ink } else { c.muted },
-        );
-        if menu || response.secondary_clicked() {
-            self.popup(Dialog::Session, r);
-            self.overlay.session = Some(idx);
-        } else if response.clicked() && idx != self.active {
-            self.select(idx);
-        }
-    }
     fn header(&mut self, ui: &mut Ui, main: Rect, nav: bool) {
         let c = self.palette();
         let mut x = main.left() + 20.;
         if !nav {
-            if cfg!(target_os = "macos") {
+            if ui.ctx().os() == os::OperatingSystem::Mac {
                 x += 70.;
             }
             if glyph(ui, pos2(x + 5., 31.), "Show sidebar", Icon::Panel, c) {
-                self.sidebar = true;
-                self.close_drawer();
+                self.sidebar = Some(true);
+                if sidebar_width(ui.max_rect().width(), true, self.sidebar) == 0. {
+                    self.close_drawer();
+                }
             }
             x += 28.;
         }
-        let chat = &self.chats[self.active];
+        let chat = &self.chats[&self.active];
         let empty = chat.session.history.is_empty();
         let width = (main.right() - 120. - x).max(0.);
         let r = Rect::from_min_size(pos2(x, 6.), vec2(width, 50.));
         let p = ui.painter();
         if !empty {
-            line(
+            name_line(
                 p,
                 pos2(x, 20.),
                 width,
@@ -826,7 +695,11 @@ impl Molt {
         }
         let tooltip = format!("{}\n{}", chat.title(), chat.session.cwd().display());
         let menu = pos2(main.right() - 102., 31.);
-        if glyph(ui, menu, "Session menu", Icon::More, c) || res.on_hover_text(tooltip).clicked() {
+        let res = res.on_hover_text(tooltip);
+        if glyph(ui, menu, "Session menu", Icon::More, c)
+            || res.clicked()
+            || res.secondary_clicked()
+        {
             self.popup(
                 Dialog::Session,
                 Rect::from_center_size(menu, Vec2::splat(28.)),
@@ -872,6 +745,8 @@ impl Molt {
             .auto_shrink([false, false])
             .show_named(&mut space(ui, r), "conversation", |ui| {
                 ui.set_max_width(r.width());
+                let compact = self.prefs.compact;
+                ui.spacing_mut().item_spacing.y = if compact { 2. } else { 4. };
                 for (idx, entry) in self.session().history.iter().enumerate() {
                     ui.push_id((self.active, idx), |ui| {
                         if jump == Some(idx) {
@@ -879,23 +754,29 @@ impl Molt {
                         }
                         match entry.role {
                             Role::User => {
-                                ui.add_space(if self.prefs.compact { 2. } else { 10. });
+                                if idx > 0 {
+                                    ui.add_space(if compact { gap::XS } else { gap::MD });
+                                }
                                 Frame::new()
                                     .fill(c.side)
                                     .stroke(Stroke::new(1_f32, c.edge))
                                     .corner_radius(12.)
-                                    .inner_margin(Margin::symmetric(14, 10))
+                                    .inner_margin(Margin::symmetric(
+                                        14,
+                                        if compact { 7 } else { 11 },
+                                    ))
                                     .show(ui, |ui| {
                                         ui.set_min_width(ui.available_width());
                                         ui.add(
-                                            Label::new(RichText::new(&entry.text).size(size + 0.5))
-                                                .wrap()
-                                                .selectable(true),
+                                            Label::new(
+                                                RichText::new(&entry.text)
+                                                    .size(size)
+                                                    .line_height(Some(reply::leading(size))),
+                                            )
+                                            .wrap()
+                                            .selectable(true),
                                         );
                                     });
-                                if !self.prefs.compact {
-                                    ui.add_space(8.);
-                                }
                             }
                             Role::Command | Role::Output => {
                                 let history = &self.session().history;
@@ -946,13 +827,6 @@ impl Molt {
                                 );
                             }
                             Role::Assistant => {
-                                if let Some((at, summary)) = self.summaries.get(&self.active)
-                                    && *at == idx
-                                {
-                                    ui.collapsing("Provider summary", |ui| {
-                                        ui.add(Label::new(summary).wrap().selectable(true));
-                                    });
-                                }
                                 reply::show(ui, &entry.text, size, c);
                                 let references = reply::references(&entry.text);
                                 if !references.is_empty() {
@@ -977,7 +851,7 @@ impl Molt {
                                     // Fork copies the entire settled context, not a historical prefix.
                                     if idx + 1 == self.session().history.len()
                                         && !self.running(self.active)
-                                        && !self.chats[self.active].retired
+                                        && !self.chats[&self.active].retired
                                         && self.bench.confirm.is_none()
                                     {
                                         fork = panels::tool(
@@ -989,7 +863,9 @@ impl Molt {
                                 });
                             }
                         }
-                        ui.add_space(if self.prefs.compact { 3. } else { 10. });
+                        if !matches!(entry.role, Role::Command | Role::Output) {
+                            ui.add_space(if compact { gap::XS } else { gap::MD });
+                        }
                     });
                 }
                 if let Some(worker) = self.workers.get(&self.active) {
@@ -1030,8 +906,8 @@ impl Molt {
                 ui.ctx().request_repaint();
             }
         }
-        if let Some((idx, at)) = self.acknowledged
-            && idx == self.active
+        if let Some((id, at)) = self.acknowledged
+            && id == self.active
             && !self.reduced()
         {
             let t = at.elapsed().as_secs_f32() / 0.64;
@@ -1039,17 +915,16 @@ impl Molt {
                 let bounce = (t * std::f32::consts::PI).sin();
                 pip(
                     ui.painter(),
-                    r.right_bottom() - vec2(13., 12. + bounce * 8.),
-                    0.34,
-                    bounce,
-                    0.,
-                    Vec2::ZERO,
+                    self.mascot.id(),
+                    r.right_bottom() - vec2(16., 12. + bounce * 8.),
+                    32.,
+                    t,
                 );
                 ui.ctx().request_repaint();
             }
         }
     }
-    fn composer(&mut self, ui: &mut Ui, r: Rect) {
+    fn composer(&mut self, ui: &mut Ui, r: Rect, allow_send_key: bool) {
         let c = composer_colors(self.prefs.light);
         let reduced = self.reduced();
         let running = self.workers.contains_key(&self.active);
@@ -1059,6 +934,7 @@ impl Molt {
         }
         let p = ui.painter().clone();
         let restore_focus = self.dialog.is_none()
+            && self.session().review().is_none()
             && self.bench.confirm.is_none()
             && (ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F6))
                 || (self.focus && !self.bench.terminal_open()));
@@ -1066,16 +942,40 @@ impl Molt {
             ui.memory_mut(|m| m.request_focus(id));
         }
         let focused = ui.memory(|m| m.has_focus(id));
-        let send_key = self.dialog.is_none() && focused && ui.input(|i| {
-            i.events.iter().any(|e|matches!(e,Event::Key{key:Key::Enter,pressed:true,repeat:false,modifiers,..} if modifiers.is_none()))
-        });
-        let active = focused && !self.chats[self.active].draft.is_empty();
+        let key =
+            if allow_send_key && self.dialog.is_none() && focused && self.bench.confirm.is_none() {
+                ui.input(|i| {
+                    i.events.iter().find_map(|event| {
+                        let Event::Key {
+                            key: Key::Enter,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                            ..
+                        } = event
+                        else {
+                            return None;
+                        };
+                        if modifiers.is_none() {
+                            Some(Delivery::Here)
+                        } else if modifiers.matches_exact(Modifiers::COMMAND)
+                            && self.session().history.is_empty()
+                        {
+                            Some(Delivery::Background)
+                        } else {
+                            None
+                        }
+                    })
+                })
+            } else {
+                None
+            };
         let focus = if reduced {
-            f32::from(active)
+            f32::from(focused)
         } else {
             ui.ctx().animate_bool_with_time_and_easing(
                 id.with("ring"),
-                active,
+                focused,
                 0.18,
                 emath::easing::quadratic_out,
             )
@@ -1089,10 +989,10 @@ impl Molt {
             r,
             16.,
             c.raised,
-            Stroke::new(1_f32, c.edge.lerp_to_gamma(c.faint, focus)),
+            Stroke::new(1. + 0.5 * focus, c.edge.lerp_to_gamma(c.faint, focus)),
             StrokeKind::Inside,
         );
-        let inner = Rect::from_min_max(r.min + vec2(13., 17.), r.max - vec2(10., 43.));
+        let inner = r - layout::EDITOR_INSET;
         if ui
             .interact(
                 inner,
@@ -1104,20 +1004,42 @@ impl Molt {
         {
             self.focus = true;
         }
-        let chat = &mut self.chats[self.active];
+        let chat = &mut self.chats[&self.active];
         let editor = ScrollArea::vertical()
             .id_salt(("editor", self.active))
             .show_named(&mut space(ui, inner), "message", |ui| {
-                ui.add(
-                    TextEdit::multiline(&mut chat.draft)
-                        .id(id)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(1)
-                        .frame(false)
-                        .font(FontId::proportional(self.prefs.font as f32 + 0.5))
-                        .hint_text(RichText::new("Ask anything, or describe a task").color(c.faint))
-                        .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
-                )
+                let editor = TextEdit::multiline(&mut chat.draft)
+                    .id(id)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(1)
+                    .frame(false)
+                    .margin(layout::TEXT_MARGIN)
+                    .font(layout::draft_font(self.prefs.font))
+                    .hint_text(RichText::new("Ask anything, or describe a task").color(c.faint))
+                    .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
+                    .show(ui);
+                // TextEdit follows edits, but not an unchanged cursor when lines
+                // rewrap. Only reveal it on reflow/refocus, not on manual scroll.
+                let geometry = (inner.size(), self.prefs.font, ui.ctx().pixels_per_point());
+                let reflow = ui.data_mut(|d| {
+                    let last = d.get_temp_mut_or_default(id.with("geometry"));
+                    std::mem::replace(last, geometry) != geometry
+                });
+                if (reflow || restore_focus)
+                    && editor.response.has_focus()
+                    && let Some(cursor) = editor.cursor_range
+                {
+                    let caret = editor
+                        .galley
+                        .pos_from_cursor(cursor.primary)
+                        .translate(editor.galley_pos.to_vec2());
+                    ui.scroll_to_rect_animation(
+                        caret + layout::TEXT_MARGIN,
+                        None,
+                        style::ScrollAnimation::none(),
+                    );
+                }
+                editor.response
             })
             .inner;
         let editor = named_input(editor, "Message");
@@ -1128,16 +1050,34 @@ impl Molt {
             self.focus = false;
         }
         if editor.changed() {
+            // Once typing resumes, Cmd+Z belongs to the editor again.
+            self.inbox.undo = None;
+            // TextEdit processes paste and line breaks after this frame’s dock measurement.
+            ui.ctx().request_repaint();
             self.dirty();
+        }
+        if self.running(self.active) {
+            let y = if running {
+                r.top() - 19.
+            } else {
+                r.bottom() - 24.
+            };
+            let bar = Rect::from_center_size(pos2(r.center().x, y), vec2(r.width() - 24., 30.));
+            self.followups(ui, bar, key.is_some());
+            if !running {
+                return;
+            }
         }
         let center = r.right_bottom() - vec2(26., 24.);
         let y = center.y;
         let left = r.left();
         let valid = self.prefs.enabled(&self.session().model);
+        let blocked = self.setup.blocked(self.session().model.provider);
         let ready = valid
+            && blocked.is_none()
             && !self.workspace_locked()
             && self.bench.confirm.is_none()
-            && !self.chats[self.active].draft.trim().is_empty();
+            && !self.chats[&self.active].draft.trim().is_empty();
         let attach = row(
             ui,
             "attach",
@@ -1152,10 +1092,10 @@ impl Molt {
         }
         if !cfg!(test) {
             self.bench
-                .branch_hint(ui.ctx(), self.chats[self.active].session.cwd());
+                .branch_hint(ui.ctx(), self.chats[&self.active].session.cwd());
         }
         let branch = if self.bench.branch.is_empty() {
-            self.chats[self.active]
+            self.chats[&self.active]
                 .tree
                 .as_ref()
                 .map(|t| t.branch())
@@ -1163,16 +1103,66 @@ impl Molt {
         } else {
             self.bench.branch.clone()
         };
-        let branch_w = if branch == "Git" {
-            68.
+        let model = &self.session().model;
+        let caption = if running {
+            let w = &self.workers[&self.active];
+            if w.stop.load(Ordering::Relaxed) {
+                "Stopping…".into()
+            } else if w.shell {
+                "Running command…".into()
+            } else {
+                format!("{} working…", model.provider.name())
+            }
+        } else if model.provider.retired() {
+            format!("{} · {}", model.provider.name(), model.label())
+        } else if matches!(model.provider, crate::provider::Provider::OpenAI) {
+            format!("Codex · {}", model.label())
+        } else if matches!(model.provider, crate::provider::Provider::Direct(_)) {
+            format!("Direct API · {}", model.label())
+        } else if matches!(model.provider, crate::provider::Provider::Api(_)) {
+            format!("Gateway API · {}", model.label())
         } else {
-            (p.layout_no_wrap(branch.clone(), FontId::proportional(12.5), c.muted)
+            model.label().into()
+        };
+        let right = center.x - 21.;
+        let font = FontId::proportional(12.5);
+        // Keep the version and billing route before optional effort text.
+
+        let policy = self.session().policy;
+        let policy_width = p
+            .layout_no_wrap(policy.label().into(), FontId::proportional(12.), c.ink)
+            .size()
+            .x
+            + 34.;
+        // Reserve Send, the full approval label and the model before spending
+        // space on the branch. Drop its chevron before dropping the label.
+        let git_left = left + 43.;
+        let budget = right - git_left - 9. - policy_width - 53.;
+        let mut name_width = p
+            .layout_no_wrap(caption.clone(), font.clone(), c.ink)
+            .size()
+            .x;
+        let mut caption = caption.as_str();
+        if model.provider == crate::provider::Provider::Claude
+            && budget - name_width < if branch == "Git" { 54. } else { 94. }
+            && let Some(short) = caption.strip_prefix("Claude ")
+        {
+            caption = short;
+            name_width = p.layout_no_wrap(short.into(), font.clone(), c.ink).size().x;
+        }
+        let branch_budget = (budget - name_width).clamp(28., (r.width() * 0.36).clamp(174., 270.));
+        let chevron = branch_budget >= 118.;
+        let padding = if chevron { 50. } else { 34. };
+        let branch_w = if branch_budget < 58. {
+            28.
+        } else {
+            (p.layout_no_wrap(branch.clone(), font.clone(), c.muted)
                 .size()
                 .x
-                + 52.)
-                .min(if r.width() < 530. { 82. } else { 145. })
+                + padding)
+                .min(branch_budget)
         };
-        let git = Rect::from_min_size(pos2(left + 43., y - 13.), vec2(branch_w, 26.));
+        let git = Rect::from_min_size(pos2(git_left, y - 13.), vec2(branch_w, 26.));
         let branch_select = row(ui, "branch", git, true);
         named_button(
             ui,
@@ -1181,33 +1171,28 @@ impl Molt {
         );
         let tint = chip(ui, &branch_select, reduced, c);
         icon(&p, git.left_center() + vec2(15., 0.), Icon::Branch, tint);
-        line(
-            &p,
-            git.left_center() + vec2(28., 0.),
-            branch_w - 47.,
-            &branch,
-            FontId::proportional(12.5),
-            tint,
-        );
-        icon(&p, git.right_center() - vec2(12., 0.), Icon::Down, c.faint);
-        if branch_select
-            .on_hover_text(format!("{branch} · Git status and branches"))
-            .clicked()
+        if branch_w > 28. {
+            name_line(
+                &p,
+                git.left_center() + vec2(27., 0.),
+                branch_w - padding,
+                &branch,
+                font.clone(),
+                tint,
+            );
+            if chevron {
+                icon(&p, git.right_center() - vec2(12., 0.), Icon::Down, c.faint);
+            }
+        }
+        if layout::disclose(
+            branch_select,
+            &format!("{branch} · Git status and branches"),
+        )
+        .clicked()
         {
             self.work(ui.ctx(), View::Changes);
         }
-        let policy = self.session().policy;
-        let rect = Rect::from_min_size(
-            git.right_top() + vec2(3., 0.),
-            vec2(
-                if policy == crate::Policy::Inspect {
-                    111.
-                } else {
-                    66.
-                },
-                26.,
-            ),
-        );
+        let rect = Rect::from_min_size(git.right_top() + vec2(3., 0.), vec2(policy_width, 26.));
         let access = row(ui, "access", rect, !running);
         named_button(ui, &access, &format!("Approval mode: {}", policy.label()));
         let control = chip(ui, &access, reduced, c);
@@ -1228,30 +1213,7 @@ impl Molt {
             self.popup(Dialog::Policy, rect);
         }
         let model = &self.session().model;
-        let caption = if running {
-            let w = &self.workers[&self.active];
-            if w.stop.load(Ordering::Relaxed) {
-                "Stopping…".into()
-            } else if w.shell {
-                "Running command…".into()
-            } else {
-                format!("{} working…", model.provider.name())
-            }
-        } else if matches!(model.provider, crate::provider::Provider::Direct(_)) {
-            format!("Direct · {}", model.label())
-        } else if matches!(model.provider, crate::provider::Provider::Api(_)) {
-            format!("API · {}", model.label())
-        } else {
-            model.label().into()
-        };
-        let right = center.x - 21.;
         let available = right - rect.right() - 6.;
-        let font = FontId::proportional(12.5);
-        // Keep the version and billing route before optional effort text.
-        let name_width = p
-            .layout_no_wrap(caption.clone(), font.clone(), c.ink)
-            .size()
-            .x;
         let effort = (!running && model.effort != "auto" && !model.efforts().is_empty())
             .then(|| {
                 p.layout_no_wrap(
@@ -1262,19 +1224,13 @@ impl Molt {
             })
             .filter(|g| available >= name_width + g.size().x + 58.);
         let effort_w = effort.as_ref().map_or(0., |g| g.size().x + 5.);
-        let caption = if name_width + 53. > available
-            && model.provider == crate::provider::Provider::Claude
-        {
-            caption
-                .strip_prefix("Claude ")
-                .unwrap_or(&caption)
-                .to_owned()
-        } else {
-            caption
-        };
-        let mut job = text::LayoutJob::simple_singleline(caption, font, c.ink);
-        job.wrap = text::TextWrapping::truncate_at_width((available - 53. - effort_w).max(1.));
-        let name = p.layout_job(job);
+        let name = name_galley(
+            &p,
+            caption,
+            (available - 53. - effort_w).max(1.),
+            font,
+            c.ink,
+        );
         let width = (name.size().x + 53. + effort_w).min(available);
         let picker = Rect::from_min_size(pos2(right - width, y - 13.), vec2(width, 26.));
         let pick = row(ui, "model", picker, !running);
@@ -1303,7 +1259,11 @@ impl Molt {
             );
         }
         if pick
-            .on_hover_text(format!("{} · {}", model.provider.name(), model.id))
+            .on_hover_text(format!(
+                "{} · {}",
+                picker::route_name(model.provider),
+                model.id
+            ))
             .clicked()
         {
             self.popup(Dialog::Model, picker);
@@ -1318,8 +1278,11 @@ impl Molt {
         p.rect_filled(
             send.rect,
             9.,
-            if ready || running {
+            if send.is_pointer_button_down_on() {
+                c.muted
+            } else if ready || running {
                 c.ink
+                    .lerp_to_gamma(c.accent, 0.36 * chip_hover(ui, &send, reduced))
             } else {
                 c.ink.gamma_multiply(0.28)
             },
@@ -1338,7 +1301,7 @@ impl Molt {
             })
             .clicked();
         let m = &self.session().meter;
-        let hint = if self.chats[self.active].retired {
+        let hint = if self.chats[&self.active].retired {
             "Removed worktree · history only"
         } else if self.workspace_locked() {
             "Workspace update in progress"
@@ -1346,6 +1309,8 @@ impl Molt {
             "Terminal active · project actions → Terminal"
         } else if self.writer() && !running {
             "Folder busy · use a worktree"
+        } else if let Some(reason) = blocked.filter(|_| !running) {
+            reason
         } else if !valid && self.session().model.provider.protocol().is_some() {
             "Reconnect this API in Settings → Models"
         } else if !valid {
@@ -1364,28 +1329,61 @@ impl Molt {
             }
         } else if self.session().model.is_fable() {
             "Fable · Max or Pro usage credits"
+        } else if self.session().history.is_empty() {
+            if cfg!(target_os = "macos") {
+                "Enter sends · ⌘Enter sends in background · Shift+Enter new line"
+            } else {
+                "Enter sends · Ctrl+Enter sends in background · Shift+Enter new line"
+            }
         } else {
             "Enter sends · Shift+Enter new line"
         };
-        text(&p, r.left_bottom() + vec2(6., 15.), hint, 11.5, c.faint);
-        let usage = if m.calls > 0 {
-            format!("{} tokens   ·   {}s", m.tokens, m.elapsed_s)
+        let usage = format!("{} tokens   ·   {}s", m.tokens, m.elapsed_s);
+        let stats_width = if m.calls > 0 {
+            (p.layout_no_wrap(usage.clone(), FontId::proportional(11.5), c.muted)
+                .size()
+                .x
+                + 14.)
+                .min(r.width() * 0.44)
         } else {
-            String::new()
+            0.
         };
-        p.text(
-            r.right_bottom() + vec2(-5., 16.),
-            Align2::RIGHT_CENTER,
-            usage,
-            FontId::proportional(11.),
+        let stats = Rect::from_min_size(
+            r.right_bottom() + vec2(-stats_width, 3.),
+            vec2(stats_width, 24.),
+        );
+        let help = Rect::from_min_max(
+            r.left_bottom() + vec2(0., 3.),
+            stats.left_bottom() - vec2(4., 0.),
+        );
+        line(
+            &p,
+            help.left_center() + vec2(6., 0.),
+            help.width() - 8.,
+            hint,
+            FontId::proportional(11.5),
             c.faint,
         );
-        let stats = Rect::from_min_size(r.right_bottom() + vec2(-153., 4.), vec2(153., 24.));
+        let fix = blocked == Some(hint);
+        let hint_hit = row(ui, "composer-hint", help, fix).on_hover_text(hint);
+        if fix {
+            named_button(ui, &hint_hit, hint);
+        }
+        let manage = fix && hint_hit.clicked();
         if m.calls > 0 && {
             let info = row(ui, "usage", stats, true);
+            let tint = chip(ui, &info, reduced, c);
             named_button(ui, &info, "View usage");
+            line(
+                &p,
+                stats.left_center() + vec2(6., 0.),
+                stats.width() - 12.,
+                &usage,
+                FontId::proportional(11.5),
+                tint,
+            );
             info.on_hover_text(format!(
-                "{} calls · {} last input tokens · View usage",
+                "{usage}\n{} calls · {} last input tokens · View usage",
                 m.calls, m.context
             ))
             .clicked()
@@ -1393,42 +1391,25 @@ impl Molt {
             self.page = Page::Usage;
             self.open(Dialog::Settings);
         }
-        if running {
+        if manage {
+            self.open_models();
+        } else if running {
             if clicked {
                 self.stop()
             }
         } else if ready
             && self.dialog.is_none()
             && self.bench.confirm.is_none()
-            && (clicked || send_key)
+            && (clicked || key.is_some())
         {
+            let delivery = key.unwrap_or(Delivery::Here);
             if !self.session().model.authorized(None) {
                 self.open(Dialog::ConfirmTurn);
-                self.start_turn_check(ui.ctx());
+                self.start_turn_check(ui.ctx(), delivery);
             } else {
-                self.send_draft(ui.ctx(), None);
+                self.send_message(ui.ctx(), self.active, delivery, None);
             }
         }
-    }
-    fn send_draft(&mut self, ctx: &Context, consent: Option<crate::provider::Consent>) {
-        if self.running(self.active)
-            || self.workspace_locked()
-            || self.bench.confirm.is_some()
-            || !self.prefs.enabled(&self.session().model)
-            || !self.session().model.authorized(consent)
-        {
-            return;
-        }
-        let chat = &mut self.chats[self.active];
-        if chat.draft.trim().is_empty() {
-            return;
-        }
-        self.prefs.remember(&chat.session.model);
-        let job = chat
-            .session
-            .submit(std::mem::take(&mut chat.draft), consent);
-        self.launch(ctx, self.active, job);
-        self.focus = true;
     }
     fn approval(&mut self, ui: &mut Ui, r: Rect) {
         let c = self.palette();
@@ -1437,7 +1418,7 @@ impl Molt {
         let call = session.meter.calls;
         let review_id = ("review", self.active, call);
         let cwd = session.cwd().to_str().expect("validated review path");
-        let p = ui.painter();
+        let p = ui.painter().clone();
         p.rect(
             r,
             16.,
@@ -1445,21 +1426,31 @@ impl Molt {
             Stroke::new(1_f32, CORAL),
             StrokeKind::Inside,
         );
-        icon(p, r.left_top() + vec2(24., 23.), Icon::Shield, c.accent);
-        p.text(
-            r.left_top() + vec2(42., 23.),
-            Align2::LEFT_CENTER,
-            "Run this command?",
-            bold(14.),
-            c.ink,
-        );
-        p.text(
-            r.right_top() + vec2(-16., 23.),
-            Align2::RIGHT_CENTER,
-            format!("{SHELL}   ·   {} s limit", request.timeout_s),
-            FontId::proportional(13.),
-            c.muted,
-        );
+        icon(&p, r.left_top() + vec2(24., 23.), Icon::Shield, c.accent);
+        // Real labels expose the question, shell and deadline to assistive technology.
+        // Keep the decision controls separate and the script literal and selectable.
+        let header = Rect::from_min_max(r.min + vec2(42., 4.), r.right_top() + vec2(-16., 42.));
+        let mut heading = space(ui, header);
+        heading.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.add(
+                Label::new(
+                    RichText::new("Run this command?")
+                        .font(bold(14.))
+                        .color(c.ink),
+                )
+                .selectable(false),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add(
+                    Label::new(
+                        RichText::new(format!("{SHELL}   ·   {} s limit", request.timeout_s))
+                            .size(13.)
+                            .color(c.muted),
+                    )
+                    .selectable(false),
+                );
+            });
+        });
         let body = Rect::from_min_max(r.min + vec2(12., 44.), r.max - vec2(12., 57.));
         p.rect_filled(body, 9., c.side);
         let font = FontId::monospace(13.);
@@ -1497,7 +1488,7 @@ impl Molt {
                 ui.allocate_ui(vec2(note_width, 34.), |ui| {
                     let note = if blocked {
                         "Folder busy · wait for writer."
-                    } else if self.chats[self.active].checkpoint {
+                    } else if self.chats[&self.active].checkpoint {
                         "Checkpoint on · output shared."
                     } else if readable {
                         "Output is sent to the provider."
@@ -1539,7 +1530,7 @@ impl Molt {
             && readable
             && self.dialog.is_none()
             && self.bench.confirm.is_none()
-            && let Some(job) = self.chats[self.active].session.approve(call)
+            && let Some(job) = self.chats[&self.active].session.approve(call)
         {
             self.launch(ui.ctx(), self.active, job);
         }
@@ -1548,10 +1539,13 @@ impl Molt {
 
 #[cfg(test)]
 mod tests {
+    mod followup;
     mod interaction;
+    mod visual;
     use super::*;
     use crate::agent::{Completion, Reply};
     use serde_json::json;
+    use setup::ModelPage;
 
     fn frame(app: &mut Molt, ctx: &Context, events: Vec<Event>) -> FullOutput {
         let input = RawInput {
@@ -1571,7 +1565,10 @@ mod tests {
         }
     }
     fn press_enter(app: &mut Molt, ctx: &Context) -> FullOutput {
-        let event = key(Key::Enter, Modifiers::NONE);
+        enter_with(app, ctx, Modifiers::NONE)
+    }
+    fn enter_with(app: &mut Molt, ctx: &Context, modifiers: Modifiers) -> FullOutput {
+        let event = key(Key::Enter, modifiers);
         let mut release = event.clone();
         if let Event::Key { pressed, .. } = &mut release {
             *pressed = false;
@@ -1582,8 +1579,117 @@ mod tests {
         let ctx = Context::default();
         let mut app = Molt::new(&ctx, std::env::temp_dir(), true);
         app.splash = None;
+        app.setup.fixture();
+        app.setup.first_run = false;
+        app.sidebar = Some(true); // Exercise the constrained composer with navigation open.
         frame(&mut app, &ctx, vec![]);
         (ctx, app)
+    }
+    #[test]
+    fn shell_cracks_and_splits_before_pip_emerges() {
+        let (ctx, app) = fixture();
+        let texture = app.mascot.id();
+        for (t, expected) in [
+            (0., &[16][..]),
+            (0.17, &[17]),
+            (0.24, &[18, 19]),
+            (0.42, &[18, 19, 4]),
+            (0.70, &[4]),
+            (1.80, &[0]),
+        ] {
+            let output = ctx.run(RawInput::default(), |ctx| {
+                CentralPanel::default().show(ctx, |ui| intro(ui, texture, t, false));
+            });
+            let frames: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|paint| {
+                    let Shape::Mesh(mesh) = &paint.shape else {
+                        return None;
+                    };
+                    (mesh.texture_id == texture).then(|| {
+                        let uv = mesh.vertices[0].uv;
+                        (uv.y * 5.).round() as usize * 4 + (uv.x * 4.).round() as usize
+                    })
+                })
+                .collect();
+            assert_eq!(frames, expected, "at {t} seconds");
+        }
+    }
+    #[test]
+    fn pip_wave_and_blink_use_the_loaded_sheet_and_settle_at_rest() {
+        let (ctx, app) = fixture();
+        let sprite = app.mascot.id();
+        assert_eq!(app.mascot.size(), [4 * 192, 5 * 144]);
+        for (progress, column, row) in [
+            (0., 0., 0.),
+            (0.05, 0., 3.),
+            (0.10, 1., 3.),
+            (0.14, 2., 3.),
+            (0.25, 1., 0.),
+            (0.375, 2., 0.),
+            (0.54, 3., 0.),
+            (0.94, 0., 3.),
+            (1., 0., 0.),
+        ] {
+            let output = ctx.run(RawInput::default(), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    welcome(ui, sprite, pos2(250., 160.), progress, colors(false));
+                });
+            });
+            let frame = output
+                .shapes
+                .iter()
+                .find_map(|paint| match &paint.shape {
+                    Shape::Mesh(mesh) if mesh.texture_id == sprite => Some(mesh),
+                    _ => None,
+                })
+                .expect("missing welcome mascot");
+            assert_eq!(frame.calc_bounds().size(), vec2(96., 72.));
+            let uv = Rect::from_points(&frame.vertices.iter().map(|v| v.uv).collect::<Vec<_>>());
+            assert_eq!(
+                uv,
+                Rect::from_min_size(pos2(column * 0.25, row * 0.2), vec2(0.25, 0.2))
+            );
+            assert!(
+                !output
+                    .textures_delta
+                    .set
+                    .iter()
+                    .any(|(id, _)| *id == sprite)
+            );
+        }
+    }
+    #[test]
+    fn sidebar_setup_and_about_reuse_the_matching_theme_artwork() {
+        let (ctx, mut app) = fixture();
+        let light_id = app.brand.light.id();
+        let dark_id = app.brand.dark.id();
+        assert_ne!(light_id, dark_id);
+        for (light, brand) in [(false, dark_id), (true, light_id), (false, dark_id)] {
+            app.prefs.light = light;
+            crate::art::style(&ctx, light);
+            for (dialog, page, size) in [
+                (None, Page::General, 28.),
+                (Some(Dialog::Settings), Page::Models, 36.),
+                (Some(Dialog::Settings), Page::About, 56.),
+            ] {
+                app.dialog = dialog;
+                app.page = page;
+                frame(&mut app, &ctx, vec![]);
+                let output = frame(&mut app, &ctx, vec![]);
+                assert!(
+                    output.shapes.iter().any(|s| {
+                        let bounds = s.shape.visual_bounding_rect();
+                        s.shape.texture_id() == brand
+                            && bounds.size() == Vec2::splat(size)
+                            && s.clip_rect.contains_rect(bounds)
+                    }),
+                    "missing or clipped {size} pt brand image (light={light})"
+                );
+                assert!(!output.textures_delta.set.iter().any(|(id, _)| *id == brand));
+            }
+        }
     }
     #[test]
     fn reading_scrollback_does_not_follow_new_text_until_jump() {
@@ -1669,6 +1775,7 @@ mod tests {
         frame(&mut app, &ctx, vec![]);
         frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
         assert!(app.splash.is_none());
+        assert!(app.wave.is_none());
         frame(
             &mut app,
             &ctx,
@@ -1679,7 +1786,7 @@ mod tests {
         );
         assert_eq!(app.chats[0].draft, "line\n");
         frame(&mut app, &ctx, vec![key(Key::N, Modifiers::COMMAND)]);
-        assert_eq!(app.active, 1);
+        assert_eq!(app.active, app.chats[1].id);
         assert!(app.chats[1].draft.is_empty());
         assert_eq!(app.chats[0].draft, "line\n");
         assert!(!app.busy());
@@ -1693,13 +1800,45 @@ mod tests {
         let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
         session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
         frame(&mut app, &ctx, vec![key(Key::N, Modifiers::COMMAND)]);
-        assert_eq!(app.active, 1);
+        assert_eq!(app.active, app.chats[1].id);
         assert!(!app.busy());
         assert!(app.chats[0].session.review().is_some());
         assert!(app.chats[1].session.approve(1).is_none());
-        app.select(0);
+        app.select(app.chats[0].id);
         app.stop();
         assert!(!app.busy());
+    }
+    #[test]
+    fn trash_confirmation_preserves_an_open_review_and_saved_selection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ctx, mut app) = fixture();
+        app.store = Some(crate::Store::open(tmp.path(), ctx.clone()).unwrap().0);
+        let discarded = app.active;
+        app.chats[&discarded].settled = true;
+        app.chats[&discarded].trashed = true;
+        app.new_chat(std::env::temp_dir());
+        let kept = app.active;
+        let session = &mut app.chats[&kept].session;
+        session.submit("fixture".into(), None);
+        let text = json!({"molt":"shell","command":"echo fixture","timeout_s":4});
+        let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
+        session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+        app.open(Dialog::Settings);
+        app.page = Page::Trash;
+        click(&mut app, &ctx, "Empty Trash…");
+        click(&mut app, &ctx, "Cancel");
+        assert!(app.chats.contains_key(&discarded));
+        click(&mut app, &ctx, "Empty Trash…");
+        click(&mut app, &ctx, "Delete permanently");
+        assert!(!app.chats.contains_key(&discarded));
+        assert_eq!(app.active, kept);
+        assert_eq!(app.session().review().unwrap().command, "echo fixture");
+        assert!(app.workers.is_empty());
+        drop(app);
+        let (_store, saved) = crate::Store::open(tmp.path(), ctx).unwrap();
+        assert_eq!(saved.chats.len(), 1);
+        assert_eq!(saved.chats[saved.active].id, kept);
+        assert!(saved.chats[saved.active].session.review().is_none());
     }
     #[test]
     fn text_and_focus_colors_contrast_in_both_themes() {
@@ -1722,6 +1861,86 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn native_scale_changes_keep_setup_and_literal_review_accessible() {
+        // Reuse one window: moving between displays must not need a restart.
+        let (ctx, mut app) = fixture();
+        ctx.enable_accesskit();
+        app.prefs.reduced = true;
+        app.prefs.font = 18;
+        app.setup.fixture();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(810., 580.));
+        let draw = |app: &mut Molt, scale: f32, events: Vec<Event>| {
+            let mut input = RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(scale);
+            ctx.run(input, |ctx| app.show(ctx))
+        };
+        let scales = [1., 1.25, 1.5, 2., 1.];
+        for light in [false, true] {
+            app.prefs.light = light;
+            crate::art::style(&ctx, light);
+            for scale in scales {
+                draw(&mut app, scale, vec![]);
+                let frame = draw(&mut app, scale, vec![]);
+                assert_eq!(ctx.pixels_per_point(), scale);
+                for label in ["Set up models", "Explore files", "Not now"] {
+                    assert!(screen.contains(center(&frame, label)));
+                }
+                app.open_models();
+                for _ in 0..3 {
+                    draw(&mut app, scale, vec![]);
+                }
+                let guide = draw(&mut app, scale, vec![]);
+                for label in ["Rescan tools", "Change default", "Ollama", "API gateways"] {
+                    assert!(screen.contains(center(&guide, label)));
+                }
+                draw(&mut app, scale, vec![key(Key::Escape, Modifiers::NONE)]);
+                assert!(app.dialog.is_none() && app.workers.is_empty());
+            }
+        }
+        let session = &mut app.chats[0].session;
+        session.submit("offline".into(), None);
+        let command = "echo '**literal**'";
+        let proposal = json!({"molt":"shell","command":command,"timeout_s":17});
+        let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":proposal.to_string()});
+        session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+        draw(&mut app, 1., vec![]);
+        draw(&mut app, 1., vec![key(Key::F6, Modifiers::NONE)]);
+        for scale in scales {
+            let out = draw(&mut app, scale, vec![]);
+            for button in ["Deny", "Run once"] {
+                assert!(screen.contains(center(&out, button)));
+            }
+            let tree = out.platform_output.accesskit_update.unwrap();
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(id, n)| *id == tree.focus && n.label() == Some("Deny"))
+            );
+            for literal in [
+                "Run this command?",
+                &format!("{SHELL}   ·   17 s limit"),
+                app.session().cwd().to_str().unwrap(),
+                command,
+            ] {
+                assert!(
+                    tree.nodes.iter().any(|(_, n)| n.value() == Some(literal)),
+                    "missing {literal} at {scale}"
+                );
+            }
+            assert!(app.session().review().is_some() && app.workers.is_empty());
+        }
+        draw(&mut app, 1., vec![key(Key::Escape, Modifiers::NONE)]);
+        assert!(app.session().review().is_none() && app.workers.is_empty());
     }
     #[test]
     fn accessible_composer_and_keyboard_review_default_to_no_execution() {
@@ -1774,7 +1993,7 @@ mod tests {
         assert!(app.session().review().is_none() && app.workers.is_empty());
         frame(&mut app, &ctx, vec![key(Key::Tab, Modifiers::NONE)]);
         frame(&mut app, &ctx, vec![key(Key::F6, Modifiers::NONE)]);
-        assert!(ctx.memory(|m| m.has_focus(Id::new(("draft", 0usize)))));
+        assert!(ctx.memory(|m| m.has_focus(Id::new(("draft", app.active)))));
     }
     #[test]
     fn review_needs_a_separate_decision() {
@@ -1787,7 +2006,7 @@ mod tests {
             session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
             frame(&mut app, &ctx, vec![]);
             let output = frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
-            assert_eq!(app.active, 0);
+            assert_eq!(app.active, app.chats[0].id);
             assert!(app.session().review().is_some());
             assert!(app.workers.is_empty());
             let button = if allow { "Run once" } else { "Deny" };
@@ -1819,10 +2038,10 @@ mod tests {
                 );
             }
             assert!(app.session().review().is_none());
-            assert_eq!(app.workers.get(&0).is_some_and(|w| w.shell), allow);
+            assert_eq!(app.workers.get(&app.active).is_some_and(|w| w.shell), allow);
             if allow {
                 // Even if the shell result has arrived, Escape must win over the follow-up.
-                while !app.workers.get(&0).unwrap().handle.is_finished() {
+                while !app.workers.get(&app.active).unwrap().handle.is_finished() {
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
                 frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
@@ -1894,6 +2113,7 @@ mod tests {
         }
         let output = frame(&mut app, &ctx, vec![]);
         center(&output, "List models");
+        bounds(&output, "Provider locked for this chat");
         frame(&mut app, &ctx, vec![Event::Text("Claude".into())]);
         let output = frame(&mut app, &ctx, vec![]);
         center(&output, "No matching models");
@@ -2015,7 +2235,7 @@ mod tests {
         for _ in 0..4 {
             frame(&mut app, &ctx, vec![]);
         }
-        frame(&mut app, &ctx, vec![Event::Text("Codex".into())]);
+        frame(&mut app, &ctx, vec![Event::Text("ChatGPT".into())]);
         click(&mut app, &ctx, "GPT-6.3 Astra");
         assert_eq!(app.session().model.provider, Provider::OpenAI);
         assert_eq!(app.session().model.effort, "high");
@@ -2030,17 +2250,17 @@ mod tests {
         app.chats[0].draft = "unsent".into();
         click(&mut app, &ctx, "Plan limits");
         click(&mut app, &ctx, "Check account");
-        click(&mut app, &ctx, "Refresh limits");
         app.overlay.plans.simulate();
         for _ in 0..4 {
             frame(&mut app, &ctx, vec![]);
         }
         let view = frame(&mut app, &ctx, vec![]);
-        center(&view, "Credits · 98.76");
+        center(&view, "Signed in · Max · just now");
+        center(&view, "ChatGPT plan · Manage usage");
         assert!(
             !serde_json::to_string(&app.snapshot())
                 .unwrap()
-                .contains("98.76")
+                .contains("Signed in · Max")
         );
         click(&mut app, &ctx, "View usage");
         assert_eq!(app.page, Page::Usage);
@@ -2060,36 +2280,130 @@ mod tests {
         assert_eq!(app.chats[0].draft, "unsent");
     }
     #[test]
-    fn chatgpt_connection_and_default_are_separate_from_current_chat() {
-        use crate::provider::{CodexStatus, Provider};
+    fn welcome_is_optional_and_does_not_steal_the_draft() {
         let (ctx, mut app) = fixture();
-        let original = app.prefs.model.clone();
-        app.chats[0].draft = "keep draft".into();
+        app.setup.fixture();
+        let output = frame(&mut app, &ctx, vec![]);
+        let welcome = center(&output, "Welcome to Molt");
+        let action = center(&output, "Explore files");
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape,Shape::Rect(card)
+            if card.rect.width() > 400. && card.rect.height() < 120.
+            && card.rect.contains(welcome) && card.rect.contains(action)
+            && s.clip_rect.contains_rect(card.rect)))
+        );
+        for label in ["Set up models", "Explore files", "Not now"] {
+            center(&output, label);
+        }
+        frame(&mut app, &ctx, vec![Event::Text("my private draft".into())]);
         click(&mut app, &ctx, "Settings");
         click(&mut app, &ctx, "Models");
-        for (state, action) in [
-            (CodexStatus::Missing, "Install Codex"),
-            (CodexStatus::OtherLogin, "Refresh"),
-            (CodexStatus::SignedOut, "Sign in"),
-        ] {
-            app.overlay.codex.simulate(state);
-            for _ in 0..4 {
-                frame(&mut app, &ctx, vec![]);
-            }
-            let view = frame(&mut app, &ctx, vec![]);
-            center(&view, action);
-        }
-        click(&mut app, &ctx, "Sign in");
-        app.overlay.codex.simulate(CodexStatus::Connected);
-        click(&mut app, &ctx, "Choose model");
-        click(&mut app, &ctx, "GPT-6.3 Astra");
-        assert_eq!(app.prefs.model, original);
-        click(&mut app, &ctx, "Use for new conversations");
-        assert_eq!(app.prefs.model.provider, Provider::OpenAI);
-        assert_eq!(app.prefs.model.id, "gpt-6.3-astra");
-        assert_eq!(app.session().model, original);
-        assert_eq!(app.chats[0].draft, "keep draft");
+        click(&mut app, &ctx, "Codex / ChatGPT");
+        assert!(matches!(app.overlay.models, ModelPage::Codex(_)));
+        assert_eq!(app.prefs.model.provider, crate::provider::Provider::Claude);
+        assert_eq!(
+            app.session().model.provider,
+            crate::provider::Provider::Claude
+        );
+        assert_eq!(app.chats[0].draft, "my private draft");
         assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn welcome_scan_is_advisory_and_only_an_explicit_choice_updates_a_blank_chat() {
+        let (ctx, mut app) = fixture();
+        app.setup.fixture();
+        app.chats[0].session.model = crate::provider::Model::new(crate::provider::Provider::Ollama);
+        app.chats[0].session.policy = crate::Policy::Inspect;
+        let old = app.prefs.clone();
+        click(&mut app, &ctx, "Set up models");
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let out = frame(&mut app, &ctx, vec![]);
+        for name in [
+            "Codex / ChatGPT",
+            "CLI found · Unverified",
+            "Server unverified",
+            "Available to set up",
+            "Direct API",
+            "API gateways",
+            "Rescan tools",
+        ] {
+            center(&out, name);
+        }
+        assert!(app.prefs == old && app.workers.is_empty());
+        assert!(matches!(app.picker.poll_local(), (false, None)));
+        click(&mut app, &ctx, "Claude Code");
+        click(&mut app, &ctx, "Use here and for new chats");
+        assert_eq!(
+            app.session().model.provider,
+            crate::provider::Provider::Claude
+        );
+        assert_eq!(app.prefs.model, app.session().model);
+        assert_eq!(app.session().policy, crate::Policy::Ask);
+        assert!(!app.setup.first_run && app.dialog.is_none() && app.workers.is_empty());
+    }
+    #[test]
+    fn welcome_local_server_choice_needs_no_ollama_cli_or_model_download() {
+        let (ctx, mut app) = fixture();
+        app.setup.fixture();
+        click(&mut app, &ctx, "Set up models");
+        click(&mut app, &ctx, "Ollama");
+        click(&mut app, &ctx, "List models");
+        app.picker.simulate_local_tags(vec!["local:fixture".into()]);
+        click(&mut app, &ctx, "Use here and for new chats");
+        assert_eq!(
+            app.session().model.provider,
+            crate::provider::Provider::Ollama
+        );
+        assert_eq!(app.session().model.id, "local:fixture");
+        assert_eq!(app.session().model, app.prefs.model);
+        assert!(app.session().history.is_empty() && app.workers.is_empty());
+    }
+    #[test]
+    fn welcome_direct_api_never_submits_or_confirms_a_turn() {
+        let (ctx, mut app) = fixture();
+        app.setup.fixture();
+        let old = app.prefs.clone();
+        click(&mut app, &ctx, "Set up models");
+        click(&mut app, &ctx, "Direct API");
+        assert!(app.dialog == Some(Dialog::Settings) && app.page == Page::Models);
+        assert!(matches!(app.overlay.models, ModelPage::Direct(_)));
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+        assert!(app.dialog.is_none());
+        assert!(app.prefs == old && app.workers.is_empty());
+        click(&mut app, &ctx, "Not now");
+        assert!(!app.setup.first_run);
+    }
+    #[test]
+    fn codex_sign_in_requires_an_explicit_status_check_and_never_routes_the_draft() {
+        let (ctx, mut app) = fixture();
+        app.setup.fixture();
+        let original = app.session().model.clone();
+        app.chats[0].draft = "keep unsent".into();
+        app.open_models();
+        click(&mut app, &ctx, "Codex / ChatGPT");
+        let output = frame(&mut app, &ctx, vec![]);
+        assert!(
+            !output.shapes.iter().any(
+                |s| matches!(&s.shape,Shape::Text(t) if t.galley.text()=="Sign in with Codex")
+            )
+        );
+        click(&mut app, &ctx, "Check sign-in");
+        click(&mut app, &ctx, "Sign in with Codex");
+        click(&mut app, &ctx, "Choose model");
+        assert!(
+            matches!(&app.overlay.models,ModelPage::Choose{model, provider_only:true} if model.provider == crate::provider::Provider::OpenAI)
+        );
+        assert_eq!(app.session().model, original);
+        assert!(app.workers.is_empty() && app.session().history.is_empty());
+        assert_eq!(app.chats[0].draft, "keep unsent");
     }
     #[test]
     fn direct_key_and_probe_are_not_chat_content_or_consent() {
@@ -2120,10 +2434,17 @@ mod tests {
                 .any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.text().contains(secret)))
         );
         assert!(!serde_json::to_string(&app.prefs).unwrap().contains(secret));
-        assert!(!serde_json::to_string(&app.chats).unwrap().contains(secret));
+        assert!(
+            !serde_json::to_string(&app.snapshot().chats)
+                .unwrap()
+                .contains(secret)
+        );
         click(&mut app, &ctx, "Save");
         click(&mut app, &ctx, "Cancel");
-        app.overlay.direct.as_mut().unwrap().id = "gpt-5.4".into();
+        let ModelPage::Direct(form) = &mut app.overlay.models else {
+            panic!()
+        };
+        form.id = "gpt-5.4".into();
         click(&mut app, &ctx, "Verify live…");
         click(&mut app, &ctx, "Cancel");
         click(&mut app, &ctx, "Add direct model");
@@ -2139,7 +2460,7 @@ mod tests {
         frame(&mut app, &ctx, vec![Event::Text("gpt-5.".into())]);
         click(&mut app, &ctx, "gpt-5.4");
         assert_eq!(app.session().model, expected);
-        click(&mut app, &ctx, "Direct · gpt-5.4");
+        click(&mut app, &ctx, "Direct API · gpt-5.4");
         click(&mut app, &ctx, "High");
         assert_eq!(app.session().model.effort, "high");
         assert!(app.prefs.enabled(&app.session().model));
@@ -2167,7 +2488,9 @@ mod tests {
         click(&mut app, &ctx, "Models");
         click(&mut app, &ctx, "API gateways");
         click(&mut app, &ctx, "Gemini");
-        let form = app.overlay.api.as_mut().unwrap();
+        let ModelPage::Gateway(form) = &mut app.overlay.models else {
+            panic!()
+        };
         form.port = "18181".into();
         form.id = "test-gemini".into();
         click(&mut app, &ctx, "Add API model");
@@ -2213,7 +2536,12 @@ mod tests {
         assert!(!app.prefs.enabled(&model));
         assert_eq!(app.session().model, model);
         assert_eq!(app.session().history[0].text, "saved message");
-        app.send_draft(&ctx, Some(crate::provider::Consent::Api(gateway)));
+        app.send_message(
+            &ctx,
+            app.active,
+            Delivery::Here,
+            Some(crate::provider::Consent::Api(gateway)),
+        );
         assert_eq!(app.chats[0].draft, "leave this unsent");
         assert!(app.workers.is_empty());
     }
@@ -2223,25 +2551,22 @@ mod tests {
         let original = app.prefs.model.clone();
         click(&mut app, &ctx, "Settings");
         click(&mut app, &ctx, "Models");
-        click(&mut app, &ctx, "+   Add connection");
-        for name in ["Codex / ChatGPT", "Gemini / Antigravity"] {
+        for name in [
+            "Claude Code",
+            "Codex / ChatGPT",
+            "Ollama",
+            "Direct API",
+            "API gateways",
+            "Change default",
+        ] {
             click(&mut app, &ctx, name);
+            click(&mut app, &ctx, "Back");
+            assert!(matches!(app.overlay.models, ModelPage::Overview));
             assert_eq!(app.prefs.model, original);
             assert_eq!(app.session().model, original);
             assert!(app.workers.is_empty());
         }
-        for page in [
-            Page::General,
-            Page::Appearance,
-            Page::Shortcuts,
-            Page::Context,
-            Page::Mcp,
-            Page::Skills,
-            Page::Usage,
-            Page::Workspaces,
-            Page::Trash,
-            Page::About,
-        ] {
+        for (page, ..) in settings::PAGES {
             app.page = page;
             frame(&mut app, &ctx, vec![]);
         }
@@ -2280,7 +2605,7 @@ mod tests {
         assert_eq!(app.session().model.id, "claude-fable-5-1");
         assert_eq!(app.prefs.recent[0], app.session().model);
         frame(&mut app, &ctx, vec![]);
-        assert!(ctx.memory(|m| m.has_focus(Id::new(("draft", 0usize)))));
+        assert!(ctx.memory(|m| m.has_focus(Id::new(("draft", app.active)))));
         assert_eq!(app.chats[0].draft, "keep this");
         assert!(app.workers.is_empty());
     }
@@ -2390,13 +2715,13 @@ mod tests {
                 ],
             );
         }
-        assert_eq!(app.active, 1);
+        assert_eq!(app.active, app.chats[1].id);
         assert!(app.dialog == Some(Dialog::Session));
         click(&mut app, &ctx, "Rename");
         app.search = "Other project notes".into();
         click(&mut app, &ctx, "Save");
         assert_eq!(app.chats[0].title, "Other project notes");
-        assert_eq!(app.active, 1);
+        assert_eq!(app.active, app.chats[1].id);
         assert_eq!(app.chats[1].draft, "keep typing");
         assert!(app.chats[1].title.is_empty());
     }
@@ -2452,7 +2777,7 @@ mod tests {
         std::fs::write(root.join("sample.rs"), "// local-only fixture").unwrap();
         app.new_chat(root);
         let idx = app.active;
-        app.chats[idx].session.history.push(
+        app.chats[&idx].session.history.push(
             serde_json::from_value(json!({"role":"assistant","text":"See `sample.rs`."})).unwrap(),
         );
         click(&mut app, &ctx, "sample.rs");
@@ -2473,7 +2798,7 @@ mod tests {
                 .contains("local-only fixture")
         );
         click(&mut app, &ctx, "Add text to draft");
-        assert!(app.chats[idx].draft.contains("local-only fixture"));
+        assert!(app.chats[&idx].draft.contains("local-only fixture"));
         assert!(app.workers.is_empty());
     }
     #[test]
@@ -2598,7 +2923,7 @@ mod tests {
                 .push(serde_json::from_value(json!({"role":role,"text":text})).unwrap());
         }
         app.shell_times
-            .insert((0, 1), std::time::Duration::from_millis(2300));
+            .insert((app.active, 1), std::time::Duration::from_millis(2300));
         app.work(&ctx, View::Web);
         let out = frame(&mut app, &ctx, vec![]);
         let column = bounds(&out, "Description");
@@ -2615,14 +2940,14 @@ mod tests {
     fn terminal_shortcut_moves_typing_out_of_the_chat_draft() {
         let (ctx, mut app) = fixture();
         frame(&mut app, &ctx, vec![Event::Text("chat draft".into())]);
-        assert_eq!(app.chats[app.active].draft, "chat draft");
+        assert_eq!(app.chats[&app.active].draft, "chat draft");
         frame(&mut app, &ctx, vec![key(Key::Num3, Modifiers::COMMAND)]);
         let out = frame(&mut app, &ctx, vec![Event::Text("echo local".into())]);
         bounds(&out, "echo local");
         press_enter(&mut app, &ctx);
         assert!(app.bench.terminal_open() && app.bench.confirm.is_none());
         assert!(!app.writer() && app.workers.is_empty());
-        assert_eq!(app.chats[app.active].draft, "chat draft");
+        assert_eq!(app.chats[&app.active].draft, "chat draft");
     }
     #[test]
     fn local_terminal_review_is_one_shot_and_never_enters_chat() {
@@ -2725,7 +3050,7 @@ mod tests {
         let root = tmp.path().canonicalize().unwrap();
         app.new_chat(root.clone());
         let project = app.active;
-        app.select(0);
+        app.select(app.chats[0].id);
         let message = "Not clean. Commit or copy your work, move untracked and ignored files out, resolve conflicts and clear hidden index flags before cleanup. Nothing removed.";
         app.complete_write(&ctx, root.clone(), Err(message.into()));
         assert!(app.warning.is_none());
@@ -2808,9 +3133,9 @@ mod tests {
         click(&mut app, &ctx, "Recovery");
         let output = frame(&mut app, &ctx, vec![]);
         bounds(&output, "Checkpoint before each approved shell");
-        assert!(!app.chats[app.active].checkpoint);
+        assert!(!app.chats[&app.active].checkpoint);
         click(&mut app, &ctx, "Checkpoint before each approved shell");
-        assert!(app.chats[app.active].checkpoint);
+        assert!(app.chats[&app.active].checkpoint);
         click(&mut app, &ctx, "Git");
         let output = frame(&mut app, &ctx, vec![]);
         let left = bounds(&output, "Branches");
@@ -2834,10 +3159,13 @@ mod tests {
     #[test]
     fn legacy_session_keeps_draft_and_does_not_fall_back() {
         let (ctx, mut app) = fixture();
-        app.chats[0].session.model = crate::provider::Model::new(crate::provider::Provider::Studio);
-        app.chats[0].draft = "private draft".into();
-        frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
-        assert_eq!(app.chats[0].draft, "private draft");
-        assert!(app.workers.is_empty());
+        use crate::provider::{Model, Provider};
+        for route in [Provider::Studio, Provider::ChatGPT(42)] {
+            app.chats[0].session.model = Model::new(route).with_id("legacy-id");
+            app.chats[0].draft = "private draft".into();
+            frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+            assert_eq!(app.chats[0].draft, "private draft");
+            assert!(app.workers.is_empty() && app.session().history.is_empty());
+        }
     }
 }

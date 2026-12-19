@@ -7,6 +7,13 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Tree {
     pub parent: PathBuf,
     pub task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct Origin {
+    branch: String,
+    base: String,
 }
 impl Tree {
     pub fn branch(&self) -> String {
@@ -45,7 +52,7 @@ impl Tree {
             .ok_or("Invalid worktree path")?;
         Ok(format!("../{name}"))
     }
-    pub fn create(&self, head: &str) -> Result<PathBuf, String> {
+    pub fn create(&mut self, head: &str) -> Result<PathBuf, String> {
         repository(&self.parent)?;
         let target = self.path()?;
         if target.try_exists().map_err(|e| e.to_string())? || target.symlink_metadata().is_ok() {
@@ -54,6 +61,13 @@ impl Tree {
         if commit(&self.parent)? != head {
             return Err("HEAD changed. Refresh before creating a worktree.".into());
         }
+        // Detached HEAD and pre-inbox assignments have no known parent ref.
+        self.origin = run(&self.parent, &["symbolic-ref", "--quiet", "HEAD"])
+            .ok()
+            .map(|name| Origin {
+                branch: name.trim_end().to_owned(),
+                base: head.to_owned(),
+            });
         run(
             &self.parent,
             &[
@@ -99,6 +113,51 @@ impl Tree {
         }
         Ok(())
     }
+    pub fn merged_tip(&self, root: &Path) -> Result<String, String> {
+        let origin = self.origin.as_ref().ok_or("Unknown parent branch")?;
+        if !origin.branch.starts_with("refs/heads/")
+            || origin.branch == format!("refs/heads/{}", self.branch())
+        {
+            return Err("Unknown parent branch".into());
+        }
+        self.validate(root)?;
+        let tip = commit(root)?;
+        if tip == origin.base {
+            return Err("No task commits".into());
+        }
+        // A reset to an older ancestor of the base isn't a completed task.
+        let base = commit_id(&origin.base)?;
+        let parent = commit_id(&run(
+            root,
+            &["show-ref", "--verify", "--hash", &origin.branch],
+        )?)?;
+        for (from, to) in [(&base, &tip), (&tip, &parent)] {
+            run(
+                root,
+                &[
+                    "--no-replace-objects",
+                    "merge-base",
+                    "--is-ancestor",
+                    from,
+                    to,
+                ],
+            )?;
+        }
+        if !run(
+            root,
+            &[
+                "status",
+                "--porcelain=v1",
+                "--untracked-files=normal",
+                "--ignore-submodules=none",
+            ],
+        )?
+        .is_empty()
+        {
+            return Err("Uncommitted task changes".into());
+        }
+        Ok(tip)
+    }
     pub fn remove(&self, root: &Path, head: &str) -> Result<(), String> {
         self.validate(root)?;
         if commit(root)? != head {
@@ -132,6 +191,9 @@ impl Tree {
 }
 pub(super) fn commit(root: &Path) -> Result<String, String> {
     let head = run(root, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    commit_id(&head)
+}
+fn commit_id(head: &str) -> Result<String, String> {
     let head = head.trim_end();
     if !matches!(head.len(), 40 | 64) || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("A committed HEAD is required.".into());

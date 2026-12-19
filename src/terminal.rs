@@ -46,9 +46,11 @@ impl Terminals {
     pub fn active(&self, path: &Path) -> bool {
         self.running().any(|root| overlaps(root, path))
     }
-    pub fn poll(&mut self) {
+    pub fn poll(&mut self) -> bool {
+        let mut finished = false;
         for t in self.0.values_mut() {
             if let Some(status) = t.process.as_ref().and_then(Process::poll) {
+                finished = true;
                 t.process = None;
                 t.status = status;
                 t.reply.clear();
@@ -56,6 +58,7 @@ impl Terminals {
                 t.stopping = false;
             }
         }
+        finished
     }
     pub fn start(&mut self, ctx: &Context, root: PathBuf, script: String) {
         let tab = self.0.entry(root.clone()).or_default();
