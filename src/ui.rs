@@ -756,7 +756,8 @@ impl Molt {
             }
         }
     }
-    fn transcript(&self, ui: &mut Ui, left: f32, r: Rect) {
+    fn transcript(&mut self, ui: &mut Ui, left: f32, r: Rect) {
+        let mut file_preview = None;
         let jump = self.turn_rail(ui, left, r);
         let c = self.palette();
         let size = self.prefs.font as f32;
@@ -864,6 +865,21 @@ impl Molt {
                                     });
                                 }
                                 reply::show(ui, &entry.text, size, c);
+                                let references = reply::references(&entry.text);
+                                if !references.is_empty() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.weak("Files");
+                                        for path in references {
+                                            if ui
+                                                .small_button(shorten(path, 32))
+                                                .on_hover_text(format!("Preview locally: {path}"))
+                                                .clicked()
+                                            {
+                                                file_preview = Some(View::Preview(path.into()));
+                                            }
+                                        }
+                                    });
+                                }
                                 if ui
                                     .add(
                                         Button::new(
@@ -896,6 +912,9 @@ impl Molt {
                     ui.scroll_to_cursor(Some(Align::BOTTOM));
                 }
             });
+        if let Some(view) = file_preview {
+            self.work(ui.ctx(), view);
+        }
         if result.content_size.y - result.state.offset.y - result.inner_rect.height() > 32. {
             let rect = Rect::from_center_size(r.center_bottom() - vec2(0., 18.), vec2(130., 27.));
             if ui
@@ -2179,6 +2198,51 @@ mod tests {
         assert!(app.workers.is_empty());
     }
     #[test]
+    fn completed_reply_file_preview_is_local_until_attached() {
+        let (ctx, mut app) = fixture();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        std::fs::write(root.join("sample.rs"), "// local-only fixture").unwrap();
+        app.new_chat(root);
+        let idx = app.active;
+        app.chats[idx].session.history.push(
+            serde_json::from_value(json!({"role":"assistant","text":"See `sample.rs`."})).unwrap(),
+        );
+        click(&mut app, &ctx, "sample.rs");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let output = frame(&mut app, &ctx, vec![]);
+            if output.shapes.iter().any(
+                |s| matches!(&s.shape,Shape::Text(t) if t.galley.text()=="// local-only fixture"),
+            ) {
+                break;
+            }
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            !serde_json::to_string(&app.snapshot())
+                .unwrap()
+                .contains("local-only fixture")
+        );
+        click(&mut app, &ctx, "Add text to draft");
+        assert!(app.chats[idx].draft.contains("local-only fixture"));
+        assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn terminal_shortcut_moves_typing_out_of_the_chat_draft() {
+        let (ctx, mut app) = fixture();
+        frame(&mut app, &ctx, vec![Event::Text("chat draft".into())]);
+        assert_eq!(app.chats[app.active].draft, "chat draft");
+        frame(&mut app, &ctx, vec![key(Key::Num3, Modifiers::COMMAND)]);
+        let out = frame(&mut app, &ctx, vec![Event::Text("echo local".into())]);
+        bounds(&out, "echo local");
+        press_enter(&mut app, &ctx);
+        assert!(app.bench.terminal_open() && app.bench.confirm.is_none());
+        assert!(!app.writer() && app.workers.is_empty());
+        assert_eq!(app.chats[app.active].draft, "chat draft");
+    }
+    #[test]
     fn local_terminal_review_is_one_shot_and_never_enters_chat() {
         use std::{
             thread,
@@ -2227,8 +2291,10 @@ mod tests {
         assert!(app.occupied(&root));
         app.new_chat(root.with_file_name("sibling"));
         assert!(!app.writer() && app.occupied(&root));
-        app.select(project);
-        app.work(&ctx, View::Terminal);
+        app.activity();
+        click(&mut app, &ctx, &format!("Terminal · {}", folder(&root)));
+        assert_eq!(app.active, project);
+        assert!(app.bench.terminal_open());
         let output = frame(&mut app, &ctx, vec![]);
         for label in [
             "Interrupt",

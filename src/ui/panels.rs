@@ -173,7 +173,14 @@ impl Molt {
             })
             .collect();
         ids.sort_by_key(|&i| std::cmp::Reverse(self.chats[i].updated));
-        if ids.is_empty() {
+        let terminals: Vec<_> = self
+            .bench
+            .terminals
+            .running()
+            .filter(|_| matches!(filter, 0 | 3))
+            .map(PathBuf::from)
+            .collect();
+        if ids.is_empty() && terminals.is_empty() {
             ui.vertical_centered(|ui| {
                 ui.add_space(44.);
                 ui.weak(
@@ -187,6 +194,23 @@ impl Molt {
             });
         }
         ScrollArea::vertical().id_salt("activity").show(ui, |ui| {
+            for root in terminals {
+                let name = format!("Terminal · {}", folder(&root));
+                if item(ui, &name, &root.display().to_string(), false)
+                    .on_hover_text(root.display().to_string())
+                    .clicked()
+                {
+                    if let Some(i) = self.chats.iter().position(|c| {
+                        !c.archived && !c.trashed && !c.retired && c.session.cwd() == root
+                    }) {
+                        self.select(i);
+                    } else {
+                        self.new_chat(root);
+                    }
+                    self.work(ui.ctx(), View::Terminal);
+                    return;
+                }
+            }
             for idx in ids {
                 let chat = &self.chats[idx];
                 let session = &chat.session;

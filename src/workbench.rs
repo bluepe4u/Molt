@@ -254,7 +254,11 @@ impl Workbench {
         self.confirm = None;
         self.rx = None;
         self.filter.clear();
-        if matches!(self.view, View::Web | View::Terminal) {
+        if self.view == View::Terminal {
+            self.terminals.focus(ctx, &self.root);
+            return;
+        }
+        if self.view == View::Web {
             return;
         }
         let (tx, rx) = mpsc::channel();

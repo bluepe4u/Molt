@@ -2,6 +2,41 @@
 use super::*;
 use eframe::egui::text::LayoutJob;
 
+/// Candidate labels only. A person's click opens the ordinary bounded file
+/// preview. Never inspect the filesystem just to render a chat or a stream.
+pub(super) fn references(text: &str) -> Vec<&str> {
+    let mut paths = Vec::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        let mut rest = line;
+        while let Some((_, tail)) = rest.split_once('`')
+            && let Some((path, after)) = tail.split_once('`')
+        {
+            rest = after;
+            if path.len() <= 160
+                && !paths.contains(&path)
+                && matches!(
+                    crate::files::Inspect::parse(&format!("cat {path}")),
+                    Some(crate::files::Inspect::Read(_))
+                )
+            {
+                paths.push(path);
+                if paths.len() == 4 {
+                    return paths;
+                }
+            }
+        }
+    }
+    paths
+}
+
 fn inline(line: &str, size: f32, c: Palette) -> LayoutJob {
     let mut job = LayoutJob::default();
     let mut rest = line;
@@ -358,6 +393,15 @@ pub(super) fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn file_references_are_local_distinct_and_outside_fences() {
+        assert_eq!(
+            references(
+                "`src/lib.rs` `src/lib.rs` `../secret.rs` `https://host/a.rs` `/tmp/a.rs` `.private.rs` `x;rm.rs` `ls`\n```rs\n`example.rs`\n```\n`README.md`"
+            ),
+            ["src/lib.rs", "README.md"]
+        );
+    }
     #[test]
     fn prose_formatting_preserves_code_literals() {
         let c = colors(false);

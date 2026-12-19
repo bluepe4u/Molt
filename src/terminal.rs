@@ -28,10 +28,18 @@ struct Tab {
 }
 
 impl Terminals {
-    pub fn active(&self, path: &Path) -> bool {
+    pub fn focus(&self, ctx: &Context, root: &Path) {
+        let live = self.0.get(root).is_some_and(|tab| tab.process.is_some());
+        ctx.memory_mut(|m| m.request_focus(input_id(root, live)));
+    }
+    pub fn running(&self) -> impl Iterator<Item = &Path> {
         self.0
             .iter()
-            .any(|(root, t)| t.process.is_some() && overlaps(root, path))
+            .filter(|(_, tab)| tab.process.is_some())
+            .map(|(root, _)| root.as_path())
+    }
+    pub fn active(&self, path: &Path) -> bool {
+        self.running().any(|root| overlaps(root, path))
     }
     pub fn poll(&mut self) {
         for t in self.0.values_mut() {
@@ -68,8 +76,8 @@ impl Terminals {
             ui.weak("Local only · no chat sharing or checkpoints. Hiding this panel does not stop a command.");
             tab.output(ui);
             if tab.process.is_some() {
-                tab.input(ui);
-            } else if tab.review(ui, blocked) {
+                tab.input(ui, root);
+            } else if tab.review(ui, root, blocked) {
                 action = Some(Action::Terminal(root.to_owned(), tab.command.clone()));
             }
         });
@@ -90,8 +98,11 @@ impl Terminals {
         }
     }
 }
+fn input_id(root: &Path, live: bool) -> Id {
+    Id::new(("local-terminal", root, live))
+}
 impl Tab {
-    fn input(&mut self, ui: &mut Ui) {
+    fn input(&mut self, ui: &mut Ui, root: &Path) {
         let Some(proc) = &self.process else { return };
         ui.horizontal(|ui| {
             ui.label(if self.stopping {
@@ -118,7 +129,7 @@ impl Tab {
         });
         ui.add(
             TextEdit::singleline(&mut self.reply)
-                .id_salt("stdin")
+                .id(input_id(root, true))
                 .hint_text("Input for running process")
                 .font(TextStyle::Monospace)
                 .desired_width(f32::INFINITY)
@@ -146,7 +157,7 @@ impl Tab {
             });
         });
     }
-    fn review(&mut self, ui: &mut Ui, blocked: bool) -> bool {
+    fn review(&mut self, ui: &mut Ui, root: &Path, blocked: bool) -> bool {
         if !self.status.is_empty() {
             ui.add(Label::new(&self.status).truncate())
                 .on_hover_text(&self.status);
@@ -157,7 +168,7 @@ impl Tab {
             .show(ui, |ui| {
                 ui.add(
                     TextEdit::multiline(&mut self.command)
-                        .id_salt("terminal-command")
+                        .id(input_id(root, false))
                         .font(TextStyle::Monospace)
                         .desired_width(f32::INFINITY)
                         .desired_rows(2)
