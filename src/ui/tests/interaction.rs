@@ -204,6 +204,7 @@ fn tab_stays_inside_settings_and_visits_named_controls_in_order() {
     assert_eq!(&stops[..3], ["Close settings", "General", "Appearance"]);
     for control in [
         "Start in Plan mode",
+        "Share project reads automatically",
         "Desktop notifications",
         "Command awaiting review",
         "Answer finished",
@@ -391,8 +392,8 @@ fn general_changes_new_chats_only_and_links_to_models() {
     let mut w = Window::new(COMPACT);
     w.app.open(Dialog::Settings);
     w.click_button("Start in Plan mode");
-    assert!(w.app.prefs.plan);
-    assert_eq!(w.app.session().policy, crate::Policy::Ask);
+    assert!(w.app.prefs.start_plan);
+    assert_eq!(w.app.session().policy, crate::Policy::Manual);
     let original = w.app.session().model.clone();
     w.click_button("Manage models");
     assert_eq!(w.app.page, Page::Models);
@@ -402,7 +403,7 @@ fn general_changes_new_chats_only_and_links_to_models() {
     w.press(Key::N, Modifiers::COMMAND);
     assert_eq!(w.app.session().policy, crate::Policy::Plan);
     assert_eq!(w.app.chats[0].draft, "unchanged");
-    assert_eq!(w.app.chats[0].session.policy, crate::Policy::Ask);
+    assert_eq!(w.app.chats[0].session.policy, crate::Policy::Manual);
 }
 
 #[test]
@@ -762,21 +763,21 @@ fn narrow_toolbar_keeps_the_branch_suffix_policy_model_and_actions_separate() {
     w.app.activity = Some(0);
     let branch = "feature/naïve-wide-WWWWWWWWWWWWWWWWWWW-12345";
     w.app.bench.branch = branch.into();
-    w.app.chats[0].session.policy = crate::Policy::Inspect;
+    w.app.chats[0].session.policy = crate::Policy::ChatOnly;
     for light in [false, true] {
         w.app.prefs.light = light;
         crate::art::style(&w.ctx, light);
         w.settle();
         let frame = w.render(vec![]);
         let git = widget(&frame, &format!("Git status and branches: {branch}"));
-        let policy = widget(&frame, "Approval mode: Auto inspect");
+        let policy = widget(&frame, "Approval mode: Chat only");
         let model = widget(&frame, "Model: Claude Code · Claude Sonnet 5.5");
         assert!(
             git.right() < policy.left()
                 && policy.right() < model.left()
                 && model.right() < widget(&frame, "Send").left()
         );
-        assert!(policy.contains_rect(bounds(&frame, "Auto inspect")));
+        assert!(policy.contains_rect(bounds(&frame, "Chat only")));
         assert!(model.contains_rect(bounds(&frame, "Sonnet 5.5")));
         assert!(frame.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text().ends_with("12345") && t.galley.text().contains('…') && git.contains_rect(Rect::from_min_size(t.pos, t.galley.size())))));
     }

@@ -18,6 +18,8 @@ Molt should let someone open a repository, understand a proposed change, authori
 | 0.6.0 · Recovery and parallel projects | Internal milestone, not released | Opt-in checkpoints, per-file recovery, isolated task worktrees, conversation forks and Git hunk review. |
 | 0.7.0 · Developer workbench | Internal milestone, not released | Reviewed local PTY commands, Activity navigation, source previews and loopback browser handoff. |
 | 0.8.0 · Install and access | Current source, not released | Development packages, installation checks, accessible desktop controls and opt-in local notifications. |
+
+| 0.8.0 · Install and access | Current source, not released | Development packages, installation checks, accessible controls and Manual, Plan and Chat only modes. |
 | 0.9.0 · Compatibility beta | Proposed | Compatibility and upgrade qualification. |
 | 1.0.0 · Stable desktop | Conditional on evidence | A supported workflow across Windows, Linux and macOS, with documented upgrade guarantees. |
 
@@ -116,6 +118,8 @@ Include a read-only preview of the next model input and attachments. Add recover
 
 - **Pass 5 · Required before distribution:** review [visual fixtures and interaction results](docs/qualification-08.md#public-packaging-gate-pass-5), run the signed-candidate matrix and record native accessibility, launch and upgrade evidence on macOS, Windows and Linux. Keep the release blocked until all three qualify.
 - Check Pip’s raised claw, face and laptop prompt at tab, launcher and Dock sizes on light and dark backgrounds. Verify that opening the app preserves its installed identity and that subdirectory previews use the same favicon.
+
+- Qualify [native project reads](docs/implementation.md#native-project-reads) on each platform: preserve upgrade defaults, verify bounded file/search/Git answers with disposable fixtures, block shell execution in Plan and keep project data out of Chat only. Maintain one shell and fresh review for every script.
 - Native development packages: macOS app archive, Debian amd64 and Windows x64 per-user setup. Test the installed payload and file hashes independently of the build checkout. Same-version reinstall is **not** a cross-version upgrade test.
 - Extend command review with feedback and person-edited scripts. Verify on each target that **Deny and continue** sends only a denial result for the proposed call, **Save for review** invalidates old decisions, and only a fresh **Run once** launches the edited script.
 

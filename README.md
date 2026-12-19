@@ -42,7 +42,7 @@ Molt independently implements that approach. Instead of following a prescribed p
 | Undo one file, not a whole task | **Changes → Recovery** | Opt in before approving a script. Compare tracked text before and after, then restore a single file if it still matches the recorded result. |
 | Run a command myself | **Terminal** · `⌘ 3` / `Ctrl 3` | Review the exact command and directory, run it once and answer prompts. Return to a running process from **Activity**. Terminal output stays out of the chat. |
 | Preview a development server | **Preview → Open in browser** | Enter the port of an existing local server. Molt opens the loopback address in your default browser without starting a server itself. |
-| Keep a review read-only | **Plan** in the composer | Provide the relevant text yourself. To allow a limited set of native reads instead, use **Auto inspect**. Neither mode grants blanket shell access. |
+| Keep a review read-only | **Plan** in the composer | Allow supported native project reads without shell execution. Choose **Chat only** to send no project data. |
 | Check what the model will see | **Settings → Context → Inspect input** | Inspect the working conversation and draft locally. The visible history can be longer than the working context. |
 | Check costs and limits | **Settings → Usage** | Compare reported usage, API estimates and the hypothetical API value of CLI calls. **Plan limits** shows provider observations separately. |
 | Keep a local copy | **Settings → Workspaces** | Export one conversation or save a manual backup. Recover chats into Trash without replacing the current workspace. These copies do **not** back up repository files. |
@@ -90,9 +90,9 @@ sudo apt install build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-0 
 ### Try a first review
 
 1. Choose **Work in** and open a trusted Git repository at its root. Click the branch icon to inspect changes locally.
-2. Pick a [provider and model](#connect-a-model) in the composer. Keep **Ask** selected.
+2. Pick a [provider and model](#connect-a-model) in the composer. Keep **Manual** selected. To review even native read proposals, turn off **Share project reads automatically** in Settings → General.
 3. Try: *“Propose `git diff --stat` and summarize the changed files. Don't edit anything.”*
-4. If the model proposes a script, check the **actual** script, folder, shell and timeout. Choose **Run once** to send the result to that provider, or **Deny** to end the request.
+4. With automatic sharing on, Molt can answer this exact request without a shell. If a review appears, check the **actual** script, folder, shell and timeout. Choose **Run once** to send the result to that provider, or **Deny** to end the request.
 5. To ask for another approach without running the script, enter a reason and choose **Deny and continue**. To change the script yourself, choose **Edit** → **Save for review**. Check the replacement before choosing **Run once**. The provider receives the edited script with the result.
 
 Prefer to start without commands? Choose **Plan**, attach a short text file with **+**, and ask the model to explain it.
@@ -103,7 +103,7 @@ Molt owns the loop, not the window or the model provider. It sends the working c
 
 | Route | Who does what? |
 | --- | --- |
-| **Direct · Ollama** | Molt sends native chat messages and a single `shell` function to the local endpoint. Use a model supporting tools for Ask or Auto inspect. Plan sends no tool definition. Text that looks like JSON is still an answer. |
+| **Direct · Ollama** | Molt sends native chat messages and a single `shell` function to the local endpoint. Use a model supporting tools for Manual or Plan. Chat only sends no tool definition. Text that looks like JSON is still an answer. |
 | **Native API · [Direct HTTPS](docs/direct-api.md)** | Molt sends Anthropic Messages, OpenAI Responses or Gemini generateContent over verified HTTPS. A separate OS-stored API key and explicit per-turn confirmation are required. |
 | **Native API · [local gateway](docs/api-gateways.md)** | You supply a trusted gateway for upstream access. No subscription fallback; no OS-stored key is sent to a gateway. |
 | **Subscription bridge · Codex** | The official Codex CLI handles ChatGPT sign-in and inference. Molt checks login type before each request and rejects native tool events. |
@@ -214,9 +214,13 @@ Neither action sends a prompt or starts a model. No polling. Refresh after switc
 
 | Mode | What the model can do without a prompt |
 | --- | --- |
-| **Ask** · default | Answer using existing context. Every shell proposal needs a fresh **Run once** decision, even for an identical repeat. |
-| **Plan** | Answer using the conversation and attachments you provide. Tool requests are blocked. |
-| **Auto inspect** · opt-in | Read limited directory listings and [supported source files](src/files.rs) through native Rust operations. Only literal `pwd`, `ls`, `ls relative/path` and `cat relative/file` requests qualify. Other scripts still need approval. Resets on restart. |
+| **Manual** · default | Share supported native reads when **Settings → General → Share project reads automatically** is on. Otherwise review every proposal. Every actual shell invocation needs a fresh **Run once** decision, even for an identical repeat. |
+| **Plan** | Share supported native project reads, regardless of the Manual setting. No shell execution. |
+| **Chat only** | Use a separate draft and the current Chat only exchange, not prior project context, attachments or the project path. No tools. |
+
+Automatic sharing in Manual is **on for new desktop profiles, off on upgrade**. Old Ask and Auto inspect chats open in Manual; old Plan chats and the old startup option become Chat only. Switch back to Manual or Plan to access a previously attached draft. Chat only starts fresh after restart or a project-enabled turn. The visible transcript stays intact.
+
+[Native reads](docs/implementation.md#native-project-reads) include `pwd`, `ls`, `cat`, `head`, `tail`, a single `sed` line range, literal `grep` search, and selected Git status, diff, log and show requests. Molt answers exact forms without evaluating a shell script. File names are filtered, **not** file contents or commit messages. Use Chat only for sensitive projects.
 
 A completed script's status and output go back to the selected provider. Output is capped at 32 KiB per stream. **Stop** or **Esc** cancels the active task or denies a pending review. Editing working context cannot grant approval or rewrite the visible transcript.
 
@@ -249,7 +253,7 @@ Under **Settings → Workspaces**, when all jobs and reviews are idle:
 
 - **Subscription CLIs:** Claude Code and Codex manage their own logins. Molt does not import credentials or operate a login service.
 - **Direct API keys:** macOS Keychain, Windows Credential Manager or Linux Secret Service (requires an unlocked session keyring). Molt does not put API keys into chat snapshots, CLI arguments or gateway requests. [Credential storage and limitations](docs/direct-api.md#credential-storage).
-- **Model requests:** the chosen provider receives the task, working directory, shell type, relevant conversation context, usage meter and any text you attach. Approved command results and Auto inspect reads can include secrets. Check local servers’ upstream routing and retention settings, too.
+- **Model requests:** outside Chat only, the chosen provider receives the task, working directory, shell type, relevant conversation context, usage meter and any text you attach. Approved command results and native reads can include secrets. Check local servers’ upstream routing and retention settings, too.
 - **Workbench:** previewing a file or browsing a Git diff doesn't add it to the conversation. Choose **Add text to draft** to include a UTF-8 file up to 64 KiB. Review the draft before sending.
 - **Local history:** Molt stores drafts, settings, conversations and command output as **plaintext** in `~/.molt/sessions.json`. Upgrading from 0.2 also keeps a plaintext `sessions.pre-schema-1.json` backup. Neither settling nor moving to Trash deletes the underlying data. Only one window writes at a time. Neither running tasks nor approvals resume after restart.
 

@@ -245,3 +245,106 @@ fn saving_an_edit_only_replaces_the_review_and_invalidates_old_decisions() {
     s.end("Denied".into());
     assert!(s.review().is_none() && s.fork().is_some());
 }
+
+#[test]
+fn chat_only_omits_project_context_even_after_a_native_read() {
+    use molt::agent::Policy;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    std::fs::write(root.join("a.txt"), "PROJECT-MARKER").unwrap();
+    let stop = AtomicBool::new(false);
+    let mut s = session(&root);
+    s.policy = Policy::Plan;
+    let job = s.submit("old attachment".into(), None);
+    let reply = job.run_with(&stop, |req, _| {
+        assert!(req.input.native_reads);
+        Ok(Completion::shell("cat a.txt".into(), 5))
+    });
+    let read = s.receive(reply).unwrap();
+    assert!(!read.running_shell() && s.review().is_none());
+    let next = s.receive(read.run(&stop)).unwrap();
+    let reply = next.run_with(&stop, |req, _| {
+        assert_eq!(req.input.history.last().unwrap().text, "PROJECT-MARKER");
+        Completion::answer("PROJECT-MARKER echoed".into())
+    });
+    assert!(s.receive(reply).is_none());
+    s.policy = Policy::ChatOnly;
+    let preview = s.preview_with_reads("new question", true).unwrap();
+    for private in [
+        "old attachment",
+        "PROJECT-MARKER",
+        "a.txt",
+        root.file_name().unwrap().to_str().unwrap(),
+    ] {
+        assert!(!preview.contains(private));
+    }
+    let first = s.submit_with_reads("new question".into(), None, true);
+    let reply = first.run_with(&stop, |req, _| {
+        assert!(!req.input.native_reads && req.input.cwd.is_empty());
+        assert_ne!(req.cwd, root);
+        assert_eq!(req.input.history.len(), 1);
+        assert!(req.input.memory.is_none());
+        Completion::answer("new answer".into())
+    });
+    assert!(s.receive(reply).is_none());
+    let second = s.submit("follow up".into(), None);
+    let reply = second.run_with(&stop, |req, _| {
+        assert_eq!(req.input.history.len(), 3);
+        Ok(Completion::shell("cat a.txt".into(), 5))
+    });
+    assert!(s.receive(reply).is_none());
+    assert!(s.review().is_none() && s.approve(s.meter.calls).is_none());
+}
+
+#[test]
+fn manual_near_misses_still_need_exact_review_and_reads_cancel() {
+    let root = tempfile::tempdir().unwrap();
+    let mut s = session(root.path());
+    for script in [
+        "cat a; rm b",
+        "grep -rn x $(pwd)",
+        "git diff --output=f",
+        "git -c alias.foo=!sh foo",
+        "cat .env",
+        "git status --short && pwd",
+    ] {
+        let job = s.submit_with_reads("task".into(), None, true);
+        let reply = job.run_with(&AtomicBool::new(false), |req, _| {
+            assert!(req.input.native_reads);
+            Ok(Completion::shell(script.into(), 3))
+        });
+        assert!(s.receive(reply).is_none());
+        assert_eq!(s.review().unwrap().command, script);
+        s.end("Denied".into());
+        assert!(s.approve(s.meter.calls).is_none());
+    }
+    let job = s.submit_with_reads("task".into(), None, true);
+    let reply = job.run_with(&AtomicBool::new(false), |_, _| {
+        Ok(Completion::shell("git status --short".into(), 3))
+    });
+    let read = s.receive(reply).unwrap();
+    assert!(!read.running_shell());
+    let result = read.run(&AtomicBool::new(true));
+    assert!(result.is_err() && s.receive(result).is_none());
+    assert!(s.review().is_none());
+}
+
+#[test]
+fn switching_modes_cannot_enable_a_late_proposal() {
+    use molt::agent::Policy;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path());
+    for (before, after, script) in [
+        (Policy::ChatOnly, Policy::Plan, "pwd"),
+        (Policy::Plan, Policy::Manual, "echo test"),
+    ] {
+        s.policy = before;
+        let job = s.submit("task".into(), None);
+        let reply = job.run_with(&AtomicBool::new(false), |_, _| {
+            Ok(Completion::shell(script.into(), 5))
+        });
+        s.policy = after;
+        assert!(s.receive(reply).is_none());
+        assert!(s.review().is_none() && s.approve(s.meter.calls).is_none());
+    }
+}

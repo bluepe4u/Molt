@@ -280,6 +280,45 @@ mod tests {
         provider::Provider,
     };
     #[test]
+    fn old_modes_and_preferences_never_expand_project_access() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        assert!(load(dir).unwrap().prefs.share_reads);
+        let snapshot = Snapshot {
+            chats: vec![Chat::new(dir.into()); 3],
+            ..Default::default()
+        };
+        let mut data = serde_json::to_value(snapshot).unwrap();
+        let prefs = data["prefs"].as_object_mut().unwrap();
+        prefs.remove("share_reads");
+        prefs.remove("start_plan");
+        prefs.remove("start_chat_only");
+        prefs.insert("plan".into(), true.into());
+        for (index, mode) in ["Ask", "Inspect", "Plan"].into_iter().enumerate() {
+            data["chats"][index]["session"]["policy"] = mode.into();
+        }
+        fs::write(
+            dir.join("sessions.json"),
+            serde_json::json!({"schema":1,"data":data}).to_string(),
+        )
+        .unwrap();
+        let mut old = load(dir).unwrap();
+        assert_eq!(old.prefs.policy(), Policy::ChatOnly);
+        assert_eq!(old.chats[0].session.policy, Policy::Manual);
+        assert_eq!(old.chats[1].session.policy, Policy::Manual);
+        assert_eq!(old.chats[2].session.policy, Policy::ChatOnly);
+        assert!(!old.prefs.share_reads);
+        write(dir, &old).unwrap();
+        assert!(!load(dir).unwrap().prefs.share_reads);
+        old.prefs.share_reads = true;
+        old.chats[0].session.policy = Policy::Plan;
+        write(dir, &old).unwrap();
+        let restored = load(dir).unwrap();
+        assert!(restored.prefs.share_reads);
+        assert_eq!(restored.chats[0].session.policy, Policy::Plan);
+        assert_eq!(restored.chats[2].session.policy, Policy::ChatOnly);
+    }
+    #[test]
     fn upgrade_is_repeatable_and_future_data_is_never_overwritten() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -417,7 +456,7 @@ mod tests {
         let dir = tmp.path();
         let mut chat = Chat::new(dir.to_owned());
         chat.draft = "unsent fixture".into();
-        chat.session.policy = Policy::Inspect;
+        chat.session.policy = Policy::Manual;
         chat.session.submit("task".into(), None);
         let proposal = serde_json::json!({"molt":"shell","command":"echo fixture","timeout_s":2});
         let frame = serde_json::json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":proposal.to_string()});
@@ -438,7 +477,7 @@ mod tests {
         let (_, more) = manage(dir, Task::Recover).unwrap();
         assert_ne!(copy.id, more[0].id);
         assert!(copy.trashed && copy.settled && copy.session.review().is_none());
-        assert_eq!(copy.session.policy, Policy::Ask);
+        assert_eq!(copy.session.policy, Policy::Manual);
         assert!(copy.session.usage.is_empty());
         assert_eq!(copy.draft, "unsent fixture");
         let (note, _) = manage(dir, Task::Export(Box::new(chat))).unwrap();
@@ -508,7 +547,7 @@ mod tests {
         let mut chat = Chat::new(dir.clone());
         chat.draft = "draft".into();
         chat.pinned = true;
-        chat.session.policy = Policy::Inspect;
+        chat.session.policy = Policy::Manual;
         chat.session.submit("task".into(), None);
         let cmd = serde_json::json!({"molt":"shell","command":"echo test","timeout_s":10});
         let c = serde_json::json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":cmd.to_string()});
@@ -524,7 +563,7 @@ mod tests {
         assert!(c.pinned);
         assert_eq!(c.draft, "draft");
         assert!(c.session.approve(1).is_none());
-        assert_eq!(c.session.policy, Policy::Ask);
+        assert_eq!(c.session.policy, Policy::Manual);
         assert_eq!(c.session.history[0].text, "task");
         fs::write(dir.join("sessions.json"), "bad").unwrap();
         assert!(Store::open(&dir, Context::default()).is_err());

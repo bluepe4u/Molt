@@ -390,9 +390,35 @@ impl Molt {
             setting(
                 ui,
                 "Start in Plan mode",
-                "Answer without tools. When off, new chats start in Ask mode.",
+                "New chats share supported project reads, but never run shell scripts.",
                 |ui| {
-                    switch(ui, "Start in Plan mode", &mut self.prefs.plan);
+                    switch(ui, "Start in Plan mode", &mut self.prefs.start_plan);
+                    if self.prefs.start_plan {
+                        self.prefs.start_chat_only = false;
+                    }
+                },
+            );
+            setting(
+                ui,
+                "Start in Chat only",
+                "New chats send no project data and use no tools.",
+                |ui| {
+                    switch(ui, "Start in Chat only", &mut self.prefs.start_chat_only);
+                    if self.prefs.start_chat_only {
+                        self.prefs.start_plan = false;
+                    }
+                },
+            );
+            setting(
+                ui,
+                "Share project reads automatically",
+                "In Manual, send supported files, searches and Git results to the selected provider without review. Applies to new turns.",
+                |ui| {
+                    switch(
+                        ui,
+                        "Share project reads automatically",
+                        &mut self.prefs.share_reads,
+                    )
                 },
             );
         });
@@ -425,14 +451,6 @@ impl Molt {
                 "Review the script and folder every time, even for repeats.",
                 |ui| {
                     ui.strong("Always ask");
-                },
-            );
-            setting(
-                ui,
-                "Auto inspect",
-                "Allow limited file reads without a shell. Resets on restart.",
-                |ui| {
-                    ui.weak("Per chat");
                 },
             );
         });
@@ -660,7 +678,7 @@ impl Molt {
 
     fn context_settings(&self, ui: &mut Ui) {
         let session = self.session();
-        let draft = &self.chats[&self.active].draft;
+        let draft = self.chats[&self.active].draft();
         section(ui, "Current conversation");
         group(ui, |ui| {
             setting(
@@ -702,18 +720,20 @@ impl Molt {
         }
         CollapsingHeader::new("Inspect input")
             .id_salt(("inspect-input", self.active))
-            .show(ui, |ui| match session.preview(draft) {
-                Ok(body) => {
-                    if ui.button("Copy input").clicked() {
-                        ui.ctx().copy_text(body.clone());
+            .show(ui, |ui| {
+                match session.preview_with_reads(draft, self.prefs.share_reads) {
+                    Ok(body) => {
+                        if ui.button("Copy input").clicked() {
+                            ui.ctx().copy_text(body.clone());
+                        }
+                        ui.add(
+                            Label::new(RichText::new(body).monospace().size(type_scale::CAPTION))
+                                .selectable(true)
+                                .wrap(),
+                        );
                     }
-                    ui.add(
-                        Label::new(RichText::new(body).monospace().size(type_scale::CAPTION))
-                            .selectable(true)
-                            .wrap(),
-                    );
+                    Err(e) => Feedback::Error.show(ui, &e),
                 }
-                Err(e) => Feedback::Error.show(ui, &e),
             });
     }
 

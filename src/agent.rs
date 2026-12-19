@@ -41,24 +41,34 @@ pub struct Proposal {
 #[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Debug)]
 pub enum Policy {
     #[default]
-    Ask,
+    #[serde(alias = "Ask", alias = "Inspect")]
+    Manual,
+    // Old Plan promised no project access. Never broaden it on restore.
+    #[serde(rename = "ReadOnlyPlan")]
     Plan,
-    Inspect,
+    #[serde(alias = "Plan")]
+    ChatOnly,
 }
 impl Policy {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Ask => "Ask",
+            Self::Manual => "Manual",
             Self::Plan => "Plan",
-            Self::Inspect => "Auto inspect",
+            Self::ChatOnly => "Chat only",
         }
     }
-    pub fn description(self) -> &'static str {
+    fn reads(self, sharing: bool) -> bool {
+        self == Self::Plan || (self == Self::Manual && sharing)
+    }
+    pub fn description(self, sharing: bool) -> &'static str {
         match self {
-            Self::Ask => "Review every shell command.",
-            Self::Plan => "Answer only. No project reads or commands.",
-            Self::Inspect => {
-                "Automatically share folder listings and requested source files with this provider. Ask before any shell execution. Resets on restart."
+            Self::Manual if sharing => {
+                "Share supported project reads automatically. Review every shell script."
+            }
+            Self::Manual => "Review every proposal. Automatic project reads are off in General.",
+            Self::Plan => "Share supported project reads automatically. No shell execution.",
+            Self::ChatOnly => {
+                "Separate draft and chat context. No project data, attachments or commands."
             }
         }
     }
@@ -170,6 +180,12 @@ impl Details {
 pub struct Session {
     pub model: Model,
     pub policy: Policy,
+    #[serde(skip)]
+    manual_reads: bool,
+    // Only this uninterrupted chat-only exchange is safe to send. Neither
+    // persisted history nor a model-edited prefix establishes provenance.
+    #[serde(skip)]
+    chat_start: Option<usize>,
     pub usage: BTreeMap<String, Meter>,
     pub limits: Vec<Limit>,
     cwd: PathBuf,
@@ -197,7 +213,7 @@ pub struct Session {
     #[serde(skip)]
     bound: Option<Provider>,
     #[serde(skip)]
-    turn_model: Option<Model>,
+    turn: Option<(Model, Policy)>,
 }
 
 impl Session {
@@ -212,9 +228,6 @@ impl Session {
             return Err("Invalid saved session".into());
         }
         self.bound = (!self.history.is_empty()).then_some(self.model.provider);
-        if self.policy == Policy::Inspect {
-            self.policy = Policy::Ask;
-        }
         Ok(())
     }
     pub fn cwd(&self) -> &std::path::Path {
@@ -223,16 +236,12 @@ impl Session {
     /// Branch a settled conversation. Copy the accepted context as plain data,
     /// never the runtime, grants, account snapshots or native replay metadata.
     pub fn fork(&self) -> Option<Self> {
-        if self.pending.is_some() || self.turn_model.is_some() || self.candidate.is_some() {
+        if self.pending.is_some() || self.turn.is_some() || self.candidate.is_some() {
             return None;
         }
         let mut branch = Self {
             model: self.model.clone(),
-            policy: if self.policy == Policy::Plan {
-                Policy::Plan
-            } else {
-                Policy::Ask
-            },
+            policy: self.policy,
             history: self.history.clone(),
             memory: self.memory.clone(),
             from: self.from,
@@ -253,11 +262,22 @@ impl Session {
         });
     }
     pub fn submit(&mut self, text: String, consent: Option<Consent>) -> Job {
+        self.submit_with_reads(text, consent, false)
+    }
+    /// The desktop supplies its Manual preference for this turn only. Hosts
+    /// without a profile retain review-by-default behavior.
+    pub fn submit_with_reads(
+        &mut self,
+        text: String,
+        consent: Option<Consent>,
+        sharing: bool,
+    ) -> Job {
+        self.manual_reads = sharing;
         self.pending = None;
         self.steering = None;
         self.candidate = None;
         self.consent = None;
-        self.turn_model = None;
+        self.turn = None;
         if self.bound.is_some_and(|route| route != self.model.provider)
             || !self.model.valid()
             || !self.model.authorized(consent)
@@ -268,9 +288,14 @@ impl Session {
             };
         }
         self.bound = Some(self.model.provider);
-        self.turn_model = Some(self.model.clone());
+        self.turn = Some((self.model.clone(), self.policy));
         self.consent = consent;
         self.steps = 0;
+        if self.policy == Policy::ChatOnly {
+            self.chat_start.get_or_insert(self.history.len());
+        } else {
+            self.chat_start = None;
+        }
         self.push(Role::User, text);
         self.ask()
     }
@@ -292,8 +317,19 @@ impl Session {
             + usize::from(self.memory.is_some())
             + self.history.len().saturating_sub(self.from)
     }
-    fn input(&self) -> Input {
-        let (history, memory) = if let Some((prefix, from)) = &self.candidate {
+    fn input(&self, sharing: bool) -> Input {
+        let chat = self.policy == Policy::ChatOnly;
+        let (history, memory) = if chat {
+            let start = self.chat_start.unwrap_or(self.history.len());
+            (
+                self.history[start..]
+                    .iter()
+                    .filter(|e| matches!(e.role, Role::User | Role::Assistant))
+                    .cloned()
+                    .collect(),
+                None,
+            )
+        } else if let Some((prefix, from)) = &self.candidate {
             let mut items = prefix.items.clone();
             items.extend_from_slice(&self.history[*from..]);
             (items, None)
@@ -304,7 +340,12 @@ impl Session {
         };
         Input {
             mode: self.policy.label(),
-            cwd: self.cwd.to_string_lossy().into_owned(),
+            native_reads: self.policy.reads(sharing),
+            cwd: if chat {
+                String::new()
+            } else {
+                self.cwd.to_string_lossy().into_owned()
+            },
             shell: SHELL,
             memory,
             history,
@@ -315,7 +356,10 @@ impl Session {
     /// The next neutral request, before provider-specific wrapping or approval.
     /// Attachments are already literal parts of the draft. This grants nothing.
     pub fn preview(&self, draft: &str) -> Result<String, String> {
-        let mut input = self.input();
+        self.preview_with_reads(draft, false)
+    }
+    pub fn preview_with_reads(&self, draft: &str, sharing: bool) -> Result<String, String> {
+        let mut input = self.input(sharing);
         input.calls_left = MAX_CALLS - 1;
         if !draft.is_empty() {
             input.history.push(Entry {
@@ -327,12 +371,21 @@ impl Session {
         input.encode()?;
         serde_json::to_string_pretty(&input).map_err(|e| e.to_string())
     }
+    fn current_turn(&self) -> bool {
+        self.turn
+            .as_ref()
+            .is_some_and(|(model, policy)| model == &self.model && *policy == self.policy)
+    }
     fn ask(&mut self) -> Job {
         self.steps += 1;
         Job {
             cwd: self.cwd.clone(),
-            action: if self.turn_model.as_ref() == Some(&self.model) {
-                Action::Ask(Box::new(self.input()), self.model.clone(), self.consent)
+            action: if self.current_turn() {
+                Action::Ask(
+                    Box::new(self.input(self.manual_reads)),
+                    self.model.clone(),
+                    self.consent,
+                )
             } else {
                 Action::Rejected
             },
@@ -342,11 +395,10 @@ impl Session {
         self.pending.as_ref()
     }
     fn current_review(&mut self, call: usize) -> Option<&mut Proposal> {
-        self.pending.as_mut().filter(|p| {
-            p.call == call
-                && self.policy != Policy::Plan
-                && self.turn_model.as_ref() == Some(&self.model)
-        })
+        if !self.current_turn() || self.policy != Policy::Manual {
+            return None;
+        }
+        self.pending.as_mut().filter(|p| p.call == call)
     }
     /// Replace only the pending script. Even an identical save needs a fresh review.
     pub fn edit(&mut self, call: usize, script: String) -> Result<usize, String> {
@@ -412,7 +464,7 @@ impl Session {
         }
     }
     pub fn can_steer(&self) -> bool {
-        self.turn_model.as_ref() == Some(&self.model)
+        self.current_turn()
             && self.steps < MAX_CALLS
             && self.steering.is_none()
             && (self.pending.is_some()
@@ -442,7 +494,7 @@ impl Session {
     pub fn end(&mut self, message: String) {
         self.steering = None;
         self.consent = None;
-        self.turn_model = None;
+        self.turn = None;
         if self.candidate.take().is_some() {
             self.push(
                 Role::Notice,
@@ -454,6 +506,9 @@ impl Session {
     }
     pub fn receive(&mut self, result: Result<Reply, String>) -> Option<Job> {
         match result {
+            Ok(Reply::Model(_)) if !self.current_turn() => {
+                self.end("Turn ended or model or mode changed. Reply discarded.".into());
+            }
             Ok(Reply::Model(c)) => {
                 let equivalent = c.equivalent(&self.model);
                 for limit in c.limits {
@@ -525,12 +580,12 @@ impl Session {
                     self.memory = None;
                 }
                 match next {
-                    Ok(Some(_)) if self.policy == Policy::Plan => {
-                        self.end("Plan mode blocked a command. Nothing ran.".into())
+                    Ok(Some(_)) if self.policy == Policy::ChatOnly => {
+                        self.end("Chat only blocked a command. Nothing ran.".into())
                     }
                     Ok(Some(mut p)) => {
                         if self.cwd.to_str().is_some_and(|s| !s.chars().any(hidden)) {
-                            if self.policy == Policy::Inspect
+                            if self.policy.reads(self.manual_reads)
                                 && let Some(request) = Inspect::parse(&p.command)
                             {
                                 self.remember(p.memory);
@@ -543,6 +598,10 @@ impl Session {
                                     cwd: self.cwd.clone(),
                                     action: Action::Inspect(request),
                                 });
+                            }
+                            if self.policy == Policy::Plan {
+                                self.end("Plan blocked a shell command. Nothing ran.".into());
+                                return None;
                             }
                             let Some(next) = self.last_review.checked_add(1) else {
                                 self.end("Review limit reached.".into());
@@ -557,7 +616,7 @@ impl Session {
                     }
                     Ok(None) => {
                         self.consent = None;
-                        self.turn_model = None;
+                        self.turn = None;
                         self.push(Role::Assistant, c.result)
                     }
                     Err(e) => self.end(e),
@@ -604,6 +663,7 @@ impl Session {
 #[derive(Clone, Serialize)]
 pub struct Input {
     pub mode: &'static str,
+    pub native_reads: bool,
     pub cwd: String,
     pub shell: &'static str,
     pub memory: Option<String>,
@@ -696,25 +756,24 @@ impl Job {
         }
         let reply = match self.action {
             Action::Rejected => Err("Connection changed or unconfirmed. No request sent.".into()),
-            Action::Inspect(request) => {
-                let mut output = request.run(&self.cwd)?;
-                if output.len() > 32768 {
-                    output.truncate(output.floor_char_boundary(32768));
-                    output.push_str("\n[output truncated]");
-                }
-                Ok(Reply::Output(output))
-            }
+            Action::Inspect(request) => request.run_until(&self.cwd, stop).map(Reply::Output),
             Action::Ask(input, model, consent) => {
                 if !model.valid() || !model.authorized(consent) {
                     return Err("Invalid model or unconfirmed request.".into());
                 }
                 let bytes = input.encode()?;
+                // Even the CLI process and the inference adapter must not see
+                // the project directory in Chat only.
+                let isolated = (input.mode == Policy::ChatOnly.label())
+                    .then(tempfile::tempdir)
+                    .transpose()
+                    .map_err(|e| e.to_string())?;
                 infer(
                     Request {
                         model: &model,
                         input: &input,
                         encoded: bytes,
-                        cwd: &self.cwd,
+                        cwd: isolated.as_ref().map_or(self.cwd.as_path(), |d| d.path()),
                         consent,
                     },
                     stop,
@@ -1100,22 +1159,28 @@ mod tests {
 
     #[test]
     fn auto_inspection_never_becomes_a_shell() {
-        for (mode, script) in [
-            (Policy::Plan, "ls"),
-            (Policy::Inspect, "pwd"),
-            (Policy::Inspect, "pwd; echo surprise"),
+        for (mode, sharing, script, native, review) in [
+            (Policy::Plan, false, "ls", true, false),
+            (Policy::Plan, true, "pwd; echo surprise", false, false),
+            (Policy::ChatOnly, true, "pwd", false, false),
+            (Policy::Manual, false, "pwd", false, true),
+            (Policy::Manual, true, "pwd", true, false),
+            (Policy::Manual, true, "pwd; echo surprise", false, true),
         ] {
             let mut session = Session::new(std::env::temp_dir());
             session.policy = mode;
-            session.submit("test".into(), None);
+            session.submit_with_reads("test".into(), None, sharing);
             let job = session.receive(reply(
                 &json!({"molt":"shell","command":script,"timeout_s":1}).to_string(),
             ));
-            if script == "pwd" {
+            if native {
                 assert!(matches!(job.unwrap().action, Action::Inspect(_)))
             } else {
                 assert!(job.is_none());
-                assert_eq!(session.review().is_some(), mode == Policy::Inspect);
+                assert_eq!(session.review().is_some(), review);
+                if !review {
+                    assert!(session.approve(1).is_none());
+                }
             }
         }
     }

@@ -189,9 +189,6 @@ impl Molt {
                     && (!locked || picked.provider == old_model.provider)
                 {
                     let session = &mut self.chats[&self.active].session;
-                    if picked.provider != old_model.provider && session.policy == Policy::Inspect {
-                        session.policy = Policy::Ask;
-                    }
                     let toggled =
                         picked.ultracode != old_model.ultracode && picked.id == old_model.id;
                     if self.setup.blocked(picked.provider).is_none() {
@@ -235,6 +232,7 @@ impl Molt {
     pub(super) fn start_turn_check(&mut self, ctx: &Context, delivery: Delivery) {
         let (tx, rx) = mpsc::channel();
         let cwd = self.session().cwd().to_owned();
+        let isolated = self.session().policy == Policy::ChatOnly;
         self.overlay.turn = Some(TurnCheck {
             delivery,
             chat: self.active,
@@ -247,7 +245,14 @@ impl Molt {
             return;
         }
         std::thread::spawn(move || {
-            let _ = tx.send(provider::check_tier(&cwd));
+            let result = if isolated {
+                tempfile::tempdir()
+                    .map_err(|e| e.to_string())
+                    .and_then(|dir| provider::check_tier(dir.path()))
+            } else {
+                provider::check_tier(&cwd)
+            };
+            let _ = tx.send(result);
             ctx.request_repaint();
         });
     }
@@ -426,13 +431,16 @@ impl Molt {
             }
             Dialog::Policy => {
                 ui.weak("Command approvals");
-                for mode in [Policy::Ask, Policy::Plan, Policy::Inspect] {
+                for mode in [Policy::Manual, Policy::Plan, Policy::ChatOnly] {
                     if item(ui, mode.label(), "", self.session().policy == mode).clicked() {
                         self.chats[&self.active].session.policy = mode;
                         self.dirty();
                         ui.close();
                     }
-                    ui.add(Label::new(RichText::new(mode.description()).weak()).wrap());
+                    ui.add(
+                        Label::new(RichText::new(mode.description(self.prefs.share_reads)).weak())
+                            .wrap(),
+                    );
                 }
                 ui.separator();
                 ui.weak("Approval covers the entire script, including child processes. Molt is not a sandbox.");

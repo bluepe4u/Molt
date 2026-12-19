@@ -48,6 +48,8 @@ struct Chat {
     draft: String,
     #[serde(skip)]
     queued: Option<String>,
+    #[serde(default)]
+    chat_only_draft: String,
     elapsed: Duration,
     title: String,
     pinned: bool,
@@ -76,6 +78,7 @@ impl Chat {
             session: Session::new(cwd),
             draft: String::new(),
             queued: None,
+            chat_only_draft: String::new(),
             elapsed: Duration::ZERO,
             title: String::new(),
             pinned: false,
@@ -99,11 +102,11 @@ impl Chat {
         self.session.review().is_some() || self.queue_ready()
     }
     fn restore_draft(&mut self, mut text: String) {
-        if !self.draft.is_empty() {
+        if !self.draft().is_empty() {
             text.push_str("\n\n");
-            text.push_str(&self.draft);
+            text.push_str(self.draft());
         }
-        self.draft = text;
+        *self.draft_mut() = text;
     }
     fn cancel_queue(&mut self) {
         if let Some(text) = self.queued.take() {
@@ -114,6 +117,23 @@ impl Chat {
         if let Some(text) = self.session.cancel_steer() {
             self.restore_draft(text);
         }
+    }
+    fn draft(&self) -> &String {
+        if self.session.policy == Policy::ChatOnly {
+            &self.chat_only_draft
+        } else {
+            &self.draft
+        }
+    }
+    fn draft_mut(&mut self) -> &mut String {
+        if self.session.policy == Policy::ChatOnly {
+            &mut self.chat_only_draft
+        } else {
+            &mut self.draft
+        }
+    }
+    fn has_draft(&self) -> bool {
+        !self.draft.is_empty() || !self.chat_only_draft.is_empty()
     }
     fn title(&self) -> &str {
         if !self.title.is_empty() {
@@ -139,7 +159,13 @@ struct Preferences {
     reduced: bool,
     font: u8,
     model: Model,
-    plan: bool,
+    #[serde(default, alias = "plan")]
+    start_chat_only: bool,
+    #[serde(default)]
+    start_plan: bool,
+    // A missing preference denotes an existing profile, never a new install.
+    #[serde(default)]
+    share_reads: bool,
     budget: u64,
     #[serde(default)]
     gateways: Vec<Model>,
@@ -162,7 +188,9 @@ impl Default for Preferences {
             reduced: false,
             font: 14,
             model: Model::default(),
-            plan: false,
+            start_chat_only: false,
+            start_plan: false,
+            share_reads: true,
             budget: 0,
             gateways: vec![],
             chatgpt: vec![],
@@ -174,6 +202,15 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    fn policy(&self) -> Policy {
+        if self.start_chat_only {
+            Policy::ChatOnly
+        } else if self.start_plan {
+            Policy::Plan
+        } else {
+            Policy::Manual
+        }
+    }
     fn enabled(&self, model: &Model) -> bool {
         if model.provider.retired() {
             return false;
@@ -312,7 +349,10 @@ impl Molt {
                     app.store = Some(store);
                     saved = state;
                 }
-                Err(e) => app.warning = Some(format!("Not saving • {e}")),
+                Err(e) => {
+                    saved.prefs.share_reads = false;
+                    app.warning = Some(format!("Not saving • {e}"));
+                }
             }
         }
         app.prefs = saved.prefs;
@@ -400,7 +440,7 @@ impl Molt {
                 && !c.retired
                 && c.session.cwd() == cwd
                 && c.session.history.is_empty()
-                && c.draft.is_empty()
+                && !c.has_draft()
                 && c.title.is_empty()
         }) {
             chat.id
@@ -413,9 +453,7 @@ impl Molt {
             let mut chat = Chat::new(cwd);
             chat.tree = assigned;
             chat.session.model = self.prefs.model.clone();
-            if self.prefs.plan {
-                chat.session.policy = Policy::Plan;
-            }
+            chat.session.policy = self.prefs.policy();
             self.insert_chat(chat)
         };
         self.select(id);
@@ -518,13 +556,18 @@ impl Molt {
             return false;
         }
         let chat = &mut self.chats[&id];
-        let text = chat.queued.as_mut().unwrap_or(&mut chat.draft);
+        let text = chat.queued.as_ref().unwrap_or_else(|| chat.draft());
         if text.trim().is_empty() {
             return false;
         }
         self.prefs.remember(&chat.session.model);
-        let job = chat.session.submit(std::mem::take(text), consent);
-        chat.queued = None;
+        let text = chat
+            .queued
+            .take()
+            .unwrap_or_else(|| std::mem::take(chat.draft_mut()));
+        let job = chat
+            .session
+            .submit_with_reads(text, consent, self.prefs.share_reads);
         self.launch(ctx, id, job);
         if delivery == Delivery::Background {
             self.new_chat(self.chats[&id].session.cwd().to_owned());
@@ -728,6 +771,7 @@ impl Molt {
         if let Some(text) =
             self.bench
                 .panel(ui, &mut self.chats[&self.active], vault.as_deref(), blocked)
+            && self.session().policy != Policy::ChatOnly
         {
             self.chats[&self.active].draft.push_str(&text);
             self.focus = true;
@@ -779,9 +823,7 @@ impl Molt {
                 chat.title = tree.branch();
                 chat.tree = Some(tree);
                 chat.session.model = self.prefs.model.clone();
-                if self.prefs.plan {
-                    chat.session.policy = Policy::Plan;
-                }
+                chat.session.policy = self.prefs.policy();
                 let id = self.insert_chat(chat);
                 if here && self.dialog.is_none() {
                     self.select(id);
@@ -996,7 +1038,7 @@ mod tests {
         let mut senders = vec![];
         for id in [first, second] {
             let session = &mut app.chats[&id].session;
-            session.policy = Policy::Inspect;
+            session.policy = Policy::Plan;
             session.submit("offline task".into(), None);
             let (tx, inbox) = mpsc::sync_channel(1);
             senders.push(tx);

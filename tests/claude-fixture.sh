@@ -24,6 +24,7 @@ fi
 [[ ${13} == --system-prompt && ${14} == *Molt* && ${14} != *'offline task'* ]] || exit 15
 input=$(cat)
 [[ $input == *'offline task'* ]] || exit 16
+[[ $input == *'"mode":"Manual"'* && $input == *'"native_reads":false'* ]] || exit 20
 result='{\"molt\":\"shell\",\"command\":\"echo offline-output\",\"timeout_s\":10}'
 case $0 in
     failure) status=1 ;;

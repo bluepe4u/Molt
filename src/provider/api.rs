@@ -191,7 +191,7 @@ fn history(protocol: Protocol, model: &Model, input: &Input) -> Vec<Value> {
             messages.push(message(protocol, false, &json!(item).to_string()));
         }
     }
-    let runtime = json!({"mode":input.mode,"shell":input.shell,"cwd":input.cwd,"memory":input.memory,"meter":input.meter,"calls_left":input.calls_left});
+    let runtime = json!({"mode":input.mode,"native_reads":input.native_reads,"shell":input.shell,"cwd":input.cwd,"memory":input.memory,"meter":input.meter,"calls_left":input.calls_left});
     messages.push(message(
         protocol,
         false,
@@ -206,7 +206,7 @@ fn encode(
     streaming: bool,
 ) -> Result<Vec<u8>, String> {
     let messages = history(protocol, model, input);
-    let tools = input.mode != Policy::Plan.label();
+    let tools = input.mode != Policy::ChatOnly.label();
     let mut data = match protocol {
         Protocol::Anthropic => messages::body(&model.id, messages, tools),
         Protocol::OpenAI => responses::body(&model.id, messages, tools),

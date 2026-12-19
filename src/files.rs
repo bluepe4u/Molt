@@ -1,74 +1,310 @@
-//! Read-only workspace access. No shell parsing or symlink traversal.
+//! Host-side answers to exact read requests. Never evaluate a command string.
+mod git;
 use std::{
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
+
+const LIMIT: usize = 32 * 1024;
+const ENTRIES: usize = 1000;
+const TRUNCATED: &str = "\n[output truncated]";
 
 #[derive(Debug)]
 pub enum Inspect {
     Directory,
     List(PathBuf),
     Read(PathBuf),
+    Lines(PathBuf, Lines),
+    Search(String, bool, PathBuf),
+    Git(git::Query),
 }
-impl Inspect {
-    pub fn parse(script: &str) -> Option<Self> {
-        match script {
-            "pwd" => return Some(Self::Directory),
-            "ls" => return Some(Self::List(PathBuf::new())),
-            _ => (),
+
+#[derive(Debug)]
+pub enum Lines {
+    Range(usize, usize),
+    Last(usize),
+}
+
+fn number(s: &str) -> Option<usize> {
+    if s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<u32>().ok().map(|n| n as usize)
+}
+
+fn blocked(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with(".env")
+        || lower.starts_with("id_")
+        || lower.ends_with(".pem")
+        || lower.ends_with(".key")
+        || lower.contains("credentials")
+        || lower.contains("secret")
+}
+
+fn component(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with(['.', '-'])
+        && !s.ends_with('.')
+        && !blocked(s)
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+}
+
+fn text_name(name: &str) -> bool {
+    if matches!(
+        name,
+        ".gitignore" | ".editorconfig" | "Makefile" | "Dockerfile" | "README" | "LICENSE"
+    ) {
+        return true;
+    }
+    component(name)
+        && matches!(
+            name.rsplit_once('.').map(|(_, ext)| ext),
+            Some(
+                "rs" | "py"
+                    | "js"
+                    | "jsx"
+                    | "ts"
+                    | "tsx"
+                    | "css"
+                    | "html"
+                    | "go"
+                    | "java"
+                    | "c"
+                    | "cpp"
+                    | "h"
+                    | "md"
+                    | "rb"
+                    | "swift"
+                    | "toml"
+                    | "json"
+                    | "yaml"
+                    | "yml"
+                    | "txt"
+                    | "sh"
+                    | "sql"
+                    | "lock"
+                    | "ini"
+                    | "cfg"
+                    | "xml"
+            )
+        )
+}
+
+fn path(name: &str, file: bool) -> Option<PathBuf> {
+    let mut parts = name.rsplit('/');
+    let last = parts.next()?;
+    let valid = if file {
+        text_name(last)
+    } else {
+        component(last)
+    };
+    (valid && parts.all(component)).then(|| PathBuf::from(name))
+}
+
+fn build_dir(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "build"
+            | "target"
+            | "dist"
+            | "node_modules"
+            | "vendor"
+            | "__pycache__"
+            | "out"
+            | "coverage"
+    )
+}
+
+fn search(args: &str) -> Option<Inspect> {
+    let (ignore, args) = args
+        .strip_prefix("-i ")
+        .map_or((false, args), |s| (true, s));
+    // A single quoted literal is data, with no escaping or concatenation.
+    let (literal, scope) = if let Some(rest) = args.strip_prefix('\'') {
+        let (literal, tail) = rest.split_once('\'')?;
+        if literal.chars().any(char::is_control) {
+            return None;
         }
-        let (op, name) = script.split_once(' ')?;
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_./-".contains(&c))
-            || name
-                .split('/')
-                .any(|s| s.is_empty() || s.starts_with(['.', '-']))
+        (
+            literal,
+            if tail.is_empty() {
+                None
+            } else {
+                Some(tail.strip_prefix(' ')?)
+            },
+        )
+    } else {
+        let mut parts = args.splitn(2, ' ');
+        let literal = parts.next()?;
+        if !literal
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:/-".contains(&b))
         {
             return None;
         }
-        let path = PathBuf::from(name);
-        match op {
-            "ls" => Some(Self::List(path)),
-            "cat"
-                if matches!(
-                    path.extension()?.to_str()?,
-                    "rs" | "py"
-                        | "js"
-                        | "jsx"
-                        | "ts"
-                        | "tsx"
-                        | "css"
-                        | "html"
-                        | "go"
-                        | "java"
-                        | "c"
-                        | "cpp"
-                        | "h"
-                        | "md"
-                        | "rb"
-                        | "swift"
-                ) =>
-            {
-                Some(Self::Read(path))
-            }
-            _ => None,
+        (literal, parts.next())
+    };
+    if literal.is_empty() || literal.starts_with('-') {
+        return None;
+    }
+    let scope = match scope {
+        None => PathBuf::new(),
+        Some(s) if !s.split('/').any(build_dir) => path(s, false).or_else(|| path(s, true))?,
+        _ => return None,
+    };
+    Some(Inspect::Search(literal.into(), ignore, scope))
+}
+
+impl Inspect {
+    pub fn parse(script: &str) -> Option<Self> {
+        if let Some(args) = script.strip_prefix("grep -rn ") {
+            return search(args);
         }
+        let words = script.split(' ').collect::<Vec<_>>();
+        Some(match words.as_slice() {
+            ["pwd"] => Self::Directory,
+            ["ls"] => Self::List(PathBuf::new()),
+            ["ls", name] => Self::List(path(name, false)?),
+            ["cat", name] => Self::Read(path(name, true)?),
+            ["head", "-n", n, name] => Self::Lines(path(name, true)?, Lines::Range(1, number(n)?)),
+            ["tail", "-n", n, name] => Self::Lines(path(name, true)?, Lines::Last(number(n)?)),
+            ["sed", "-n", expr, name] => {
+                let (a, b) = expr
+                    .strip_prefix('\'')?
+                    .strip_suffix("p'")?
+                    .split_once(',')?;
+                let (a, b) = (number(a)?, number(b)?);
+                if a > b {
+                    return None;
+                }
+                Self::Lines(path(name, true)?, Lines::Range(a, b))
+            }
+            ["git", args @ ..] => Self::Git(git::Query::parse(args)?),
+            _ => return None,
+        })
     }
     pub fn run(self, root: &Path) -> Result<String, String> {
-        match self {
-            Self::Directory => Ok(root.display().to_string()),
-            Self::List(path) => Ok(list(root, &path)?
+        self.run_until(root, &AtomicBool::new(false))
+    }
+    pub(crate) fn run_until(self, root: &Path, stop: &AtomicBool) -> Result<String, String> {
+        let mut output = match self {
+            Self::Directory => root.display().to_string(),
+            Self::List(path) => list(root, &path)?
                 .into_iter()
-                .filter(|(n, _)| !n.starts_with('.'))
+                .filter(|(n, _)| !n.starts_with('.') && !blocked(n))
                 .map(|(n, dir)| if dir { format!("{n}/") } else { n })
                 .collect::<Vec<_>>()
-                .join("\n")),
-            Self::Read(path) => read(root, &path, 32768),
+                .join("\n"),
+            Self::Read(path) => read(root, &path, LIMIT)?,
+            Self::Lines(path, selection) => {
+                let text = read(root, &path, LIMIT)?;
+                let lines = text.split_inclusive('\n');
+                match selection {
+                    Lines::Range(a, b) => lines.take(b).skip(a.saturating_sub(1)).collect(),
+                    Lines::Last(n) => lines
+                        .clone()
+                        .skip(lines.count().saturating_sub(n))
+                        .collect(),
+                }
+            }
+            Self::Search(needle, ignore, path) => grep(root, path, needle, ignore, stop)?,
+            Self::Git(query) => query.run(root, stop)?,
+        };
+        if output.len() > LIMIT {
+            output.truncate(output.floor_char_boundary(LIMIT - TRUNCATED.len()));
+            output.push_str(TRUNCATED);
+        }
+        Ok(output)
+    }
+}
+
+fn grep(
+    root: &Path,
+    start: PathBuf,
+    needle: String,
+    ignore: bool,
+    stop: &AtomicBool,
+) -> Result<String, String> {
+    let needle = if ignore {
+        needle.to_lowercase()
+    } else {
+        needle
+    };
+    let mut todo = vec![start];
+    let mut output = String::new();
+    let mut matches = 0;
+    let mut remaining = ENTRIES;
+    while let Some(path) = todo.pop() {
+        if stop.load(Ordering::Relaxed) {
+            return Err("Stopped".into());
+        }
+        let full = checked(root, &path)?;
+        if full.is_dir() {
+            if path
+                .file_name()
+                .is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))
+            {
+                return Err("Hidden folder".into());
+            }
+            let entries = list(root, &path)?;
+            remaining = remaining
+                .checked_sub(entries.len())
+                .ok_or("Search exceeds 1,000 entries. Choose a subfolder.")?;
+            for (name, dir) in entries.into_iter().rev() {
+                let eligible = if dir {
+                    component(&name) && !build_dir(&name)
+                } else {
+                    text_name(&name)
+                };
+                if eligible {
+                    todo.push(path.join(name));
+                }
+            }
+            continue;
+        }
+        if !path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(text_name)
+        {
+            return Err("Unsupported search target".into());
+        }
+        let Ok(text) = read(root, &path, LIMIT) else {
+            continue;
+        };
+        for (i, line) in text.lines().enumerate() {
+            let found = if ignore {
+                line.to_lowercase().contains(&needle)
+            } else {
+                line.contains(&needle)
+            };
+            if found {
+                let row = format!("{}:{}:{}\n", path.display(), i + 1, line);
+                if matches == 500 || output.len() + row.len() > LIMIT - TRUNCATED.len() {
+                    output.push_str(TRUNCATED);
+                    return Ok(output);
+                }
+                output.push_str(&row);
+                matches += 1;
+            }
         }
     }
+    Ok(output)
+}
+
+fn linked(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    meta.is_symlink()
 }
 fn checked(root: &Path, path: &Path) -> Result<PathBuf, String> {
     if root.canonicalize().as_deref().ok() != Some(root) {
@@ -81,7 +317,7 @@ fn checked(root: &Path, path: &Path) -> Result<PathBuf, String> {
         };
         full.push(name);
         let meta = fs::symlink_metadata(&full).map_err(|e| e.to_string())?;
-        if meta.is_symlink() || !(meta.is_dir() || meta.is_file()) {
+        if linked(&meta) || !(meta.is_dir() || meta.is_file()) {
             return Err("Only regular project files and directories are supported.".into());
         }
     }
@@ -94,20 +330,65 @@ fn checked(root: &Path, path: &Path) -> Result<PathBuf, String> {
     }
     Ok(full)
 }
+// Anchor every lookup at the previous open directory, not a reconstructed
+// absolute path. A parent swapped for a link after validation cannot redirect us.
+#[cfg(unix)]
+fn open_checked(root: &Path, path: &Path) -> Result<fs::File, String> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let mut fd = open(root, flags | OFlags::DIRECTORY, Mode::empty()).map_err(|e| e.to_string())?;
+    for part in path.components() {
+        let Component::Normal(name) = part else {
+            return Err("Not a project path".into());
+        };
+        fd = openat(&fd, name, flags, Mode::empty()).map_err(|e| e.to_string())?;
+    }
+    Ok(fd.into())
+}
+
 pub fn list(root: &Path, path: &Path) -> Result<Vec<(String, bool)>, String> {
+    const TOO_MANY: &str = "Folder has more than 1,000 entries. Open a subfolder instead.";
     let mut entries = Vec::new();
-    for item in fs::read_dir(checked(root, path)?).map_err(|e| e.to_string())? {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Dir, FileType};
+        checked(root, path)?;
+        let dir = Dir::new(open_checked(root, path)?).map_err(|e| e.to_string())?;
+        let mut count = 0;
+        for item in dir {
+            let item = item.map_err(|e| e.to_string())?;
+            let name = item.file_name().to_bytes();
+            if matches!(name, b"." | b"..") {
+                continue;
+            }
+            count += 1;
+            if count > ENTRIES {
+                return Err(TOO_MANY.into());
+            }
+            let Ok(name) = std::str::from_utf8(name) else {
+                continue;
+            };
+            let kind = item.file_type();
+            if name != ".git" && matches!(kind, FileType::Directory | FileType::RegularFile) {
+                entries.push((name.to_string(), kind == FileType::Directory));
+            }
+        }
+    }
+    #[cfg(windows)]
+    for (i, item) in fs::read_dir(checked(root, path)?)
+        .map_err(|e| e.to_string())?
+        .enumerate()
+    {
+        if i == ENTRIES {
+            return Err(TOO_MANY.into());
+        }
         let item = item.map_err(|e| e.to_string())?;
         let Ok(name) = item.file_name().into_string() else {
             continue;
         };
-        let kind = item.file_type().map_err(|e| e.to_string())?;
-        if name == ".git" || (!kind.is_dir() && !kind.is_file()) {
-            continue;
-        }
-        entries.push((name, kind.is_dir()));
-        if entries.len() > 1000 {
-            return Err("Folder has more than 1,000 entries. Open a subfolder instead.".into());
+        let meta = item.metadata().map_err(|e| e.to_string())?;
+        if name != ".git" && !linked(&meta) && (meta.is_dir() || meta.is_file()) {
+            entries.push((name, meta.is_dir()));
         }
     }
     entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -119,9 +400,29 @@ pub fn read(root: &Path, path: &Path, limit: usize) -> Result<String, String> {
         return Err("Not a regular file".into());
     }
     let mut text = String::new();
-    fs::File::open(full)
-        .map_err(|e| e.to_string())?
-        .take(limit as u64 + 1)
+    #[cfg(unix)]
+    let file = open_checked(root, path)?;
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(0x00200000) // FILE_FLAG_OPEN_REPARSE_POINT
+            .open(full)
+            .map_err(|e| e.to_string())?
+    };
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if linked(&meta) || !meta.is_file() {
+        return Err("Not a regular file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() != 1 {
+            return Err("Linked file".into());
+        }
+    }
+    file.take(limit as u64 + 1)
         .read_to_string(&mut text)
         .map_err(|_| "Cannot read as UTF-8 text")?;
     if text.len() > limit || text.contains('\0') {

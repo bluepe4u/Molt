@@ -32,6 +32,10 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 - Turn on desktop notifications in Settings → General to hear about command reviews and failed turns while Molt is unfocused. Finished answers are optional. Click to return to the conversation without acting on it. Titles are hidden by default; automatic titles always stay private.
 
+- **Manual** replaces Ask. In Settings → General, **Share project reads automatically** lets Manual answer supported reads without a click. It’s on for new profiles and off on upgrade. Old Auto inspect chats open in Manual. Every real shell script still requires a fresh decision.
+- **Plan** can read project files and Git information but cannot run shell scripts. **Chat only** uses a separate draft and conversation context without project data or tools. Existing Plan chats and the old Plan startup preference become Chat only.
+- Native reads now support common configuration and text files, line ranges, literal project search, and bounded Git status, diffs, log and commit statistics. Sensitive names are excluded; review the sharing setting before working with private projects.
+
 - Settings Close now works even when the page is scrolled. Tab reaches named controls in order, and dismissing a menu or dialog returns focus to the message, terminal input or Deny during command review.
 
 ### 0.8.0 install and access

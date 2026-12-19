@@ -20,7 +20,7 @@ impl Molt {
             && !self.workspace_locked()
             && self.prefs.enabled(&chat.session.model)
             && self.setup.blocked(chat.session.model.provider).is_none();
-        let has_text = !chat.draft.trim().is_empty();
+        let has_text = !chat.draft().trim().is_empty();
         let can_queue = ready && has_text && queued.is_none();
         let can_steer = ready && has_text && chat.session.can_steer();
         let mut queue = false;
@@ -115,7 +115,7 @@ impl Molt {
             if chat.queued.is_some() {
                 chat.cancel_queue();
             } else if can_queue {
-                chat.queued = Some(std::mem::take(&mut chat.draft));
+                chat.queued = Some(std::mem::take(chat.draft_mut()));
             }
         } else {
             return;

@@ -185,7 +185,7 @@ impl Molt {
         self.setup.first_run
             && self.chats.len() == 1
             && self.session().history.is_empty()
-            && self.chats[&self.active].draft.is_empty()
+            && !self.chats[&self.active].has_draft()
             && !self.running(self.active)
             && self.warning.is_none()
             && self.bench.confirm.is_none()
@@ -211,10 +211,6 @@ impl Molt {
         let welcome = self.blank_welcome_chat() && self.setup.blocked(model.provider).is_none();
         if welcome {
             let session = &mut self.chats[&self.active].session;
-            if session.model.provider != model.provider && session.policy == crate::Policy::Inspect
-            {
-                session.policy = crate::Policy::Ask;
-            }
             session.model = model.clone();
         }
         self.prefs.remember(&model);

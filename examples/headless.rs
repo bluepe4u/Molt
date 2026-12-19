@@ -100,7 +100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     session.model = model;
-    session.policy = Policy::Ask;
+    session.policy = Policy::Manual;
     let stop = AtomicBool::new(false);
     let mut job = session.submit(task.clone(), consent);
     let mut elapsed = std::time::Duration::ZERO;

@@ -50,7 +50,7 @@ impl Chat {
     }
 
     pub fn has_content(&self) -> bool {
-        !self.session.history.is_empty() || !self.title.is_empty() || !self.draft.is_empty()
+        !self.session.history.is_empty() || !self.title.is_empty() || self.has_draft()
     }
 }
 
@@ -119,7 +119,7 @@ impl Molt {
             && chat.in_inbox()
             && !chat.pinned
             && chat.has_content()
-            && chat.draft.is_empty()
+            && !chat.has_draft()
             && chat.attention().is_none()
             && !self.running(chat.id)
             && !self.inbox.selected.contains(&chat.id)
