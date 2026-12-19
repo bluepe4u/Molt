@@ -2,6 +2,7 @@ use super::{
     Action, Tree,
     checkpoints::{Pending, Point},
 };
+use crate::ui::scroll::NamedScroll;
 use crate::{
     Chat,
     art::{self, Icon},
@@ -130,7 +131,7 @@ pub(super) fn review(
                     ScrollArea::vertical()
                         .id_salt(("review", &literal))
                         .max_height((ui.available_height() - 60.).max(48.))
-                        .show(ui, |ui| {
+                        .show_named(ui, "action review", |ui| {
                             ui.add(
                                 Label::new(RichText::new(&literal).font(font))
                                     .selectable(true)
@@ -141,8 +142,14 @@ pub(super) fn review(
             ui.add_space(3.);
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), 30.),
-                Layout::right_to_left(Align::Center),
+                Layout::left_to_right(Align::Center),
                 |ui| {
+                    ui.add_space(
+                        (ui.available_width() - 72. - 92. - ui.spacing().item_spacing.x).max(0.),
+                    );
+                    cancel = ui
+                        .add(Button::new("Cancel").min_size(vec2(72., 30.)))
+                        .clicked();
                     let button = if terminal {
                         Button::new(
                             RichText::new("Run once")
@@ -156,9 +163,6 @@ pub(super) fn review(
                     };
                     apply = ui
                         .add_enabled(enabled, button.min_size(vec2(92., 30.)))
-                        .clicked();
-                    cancel = ui
-                        .add(Button::new("Cancel").min_size(vec2(72., 30.)))
                         .clicked();
                 },
             );
@@ -187,7 +191,7 @@ pub(super) fn write_error(ui: &mut Ui, message: &str) -> bool {
             ScrollArea::vertical()
                 .id_salt(("write_error", message))
                 .max_height(118.)
-                .show(ui, |ui| {
+                .show_named(ui, "workspace error", |ui| {
                     ui.add(Label::new(message).wrap().selectable(true));
                 });
             dismissed
@@ -285,14 +289,18 @@ pub(super) fn worktrees(
     } else {
         ui.strong("Isolate a task");
         ui.weak("New chat and branch from HEAD. Uncommitted edits stay here.");
-        ui.add(
-            TextEdit::singleline(task)
-                .hint_text("Task name, e.g. retry-tests")
-                .char_limit(48)
-                .desired_width(f32::INFINITY),
+        crate::ui::named_input(
+            ui.add(
+                TextEdit::singleline(task)
+                    .hint_text("Task name, e.g. retry-tests")
+                    .char_limit(48)
+                    .desired_width(f32::INFINITY),
+            ),
+            "Task name",
         );
         let tree = Tree {
             parent: chat.session.cwd().into(),
+            origin: None,
             task: task.clone(),
         };
         let target = tree.path();
@@ -379,13 +387,16 @@ pub(super) fn preview(ui: &mut Ui, port: &mut String) -> bool {
                         .monospace()
                         .color(c.muted),
                 );
-                ui.add(
-                    TextEdit::singleline(port)
-                        .font(TextStyle::Monospace)
-                        .frame(false)
-                        .hint_text("3000")
-                        .desired_width(ui.available_width())
-                        .id_salt("preview-port"),
+                crate::ui::named_input(
+                    ui.add(
+                        TextEdit::singleline(port)
+                            .font(TextStyle::Monospace)
+                            .frame(false)
+                            .hint_text("3000")
+                            .desired_width(ui.available_width())
+                            .id_salt("preview-port"),
+                    ),
+                    "Preview port",
                 );
             });
         });

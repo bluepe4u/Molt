@@ -17,6 +17,18 @@ Download the native CI artifact for the right host, extract the outer Actions ar
   }
   ```
 
+## Verify GitHub build provenance
+
+For a **new upstream `main` build after the provenance job is deployed**, require a successful `provenance` job in addition to the native build and installation jobs. Extract only the outer Actions archive. Use a trusted checkout of this repository, Python 3.11+ and a recent [GitHub CLI](https://cli.github.com/). Obtain the full 40-character commit independently from the reviewed commit on `main`, not the downloaded `build.json`.
+
+```sh
+python3 scripts/verify-package.py /path/to/inner-package FULL_COMMIT_SHA
+```
+
+Use the actual `.zip`, `.deb` or `.exe` path. Keep `build.json` and `SHA256SUMS` beside it. The verifier checks the package name, clean source revision and exact checksums, then runs `gh attestation verify` on **each of the three files**. It requires a GitHub-hosted runner, repository `bluepe4u/Molt`, workflow `.github/workflows/ci.yml`, ref `refs/heads/main` and the supplied revision. The verification uses GitHub's attestation service. Branch previews, local builds and older packages do not acquire provenance retroactively. Missing attestations, an unavailable verifier or any mismatch mean **not verified**. Do not run a package that failed verification.
+
+This establishes build origin, not a security audit, Apple notarization, Authenticode identity or a published release. The attesting job has no source checkout and never runs package code. Public distribution still needs platform signing, approved release policy and an end-to-end rehearsal with the final artifacts. If signing changes the bytes, produce checksums and attest the **final** package, not the earlier preview.
+
 ## Install, replace or remove
 
 Quit Molt before replacing or removing it. Stop active work first; closing a job cannot undo writes. Back up the entire private `.molt` directory under your home folder (`%USERPROFILE%` on Windows), including any recovery journals. 0.8 reads the same schema 1 as 0.7. Never downgrade by editing a schema number. Restore a backup with Molt closed. Keep backups private: transcripts and drafts are plaintext.
@@ -25,7 +37,7 @@ Quit Molt before replacing or removing it. Stop active work first; closing a job
 - **Windows x64:** run the inner `.exe` as your normal user. The default location is `%LOCALAPPDATA%\Programs\Molt`. Launch from Start. Run a newer installer over the same location to upgrade. Remove via Installed apps. Windows PowerShell and ConPTY are needed for Terminal; the desktop uses OpenGL.
 - **Linux x86-64:** on the Ubuntu version used for the build, run `sudo apt install ./<package>.deb` with the actual filename. Repeat with the newer package to upgrade. Remove with `sudo apt remove molt-desktop`. This is not a portable Linux binary. Use a graphical session with OpenGL, X11 or Wayland and a working desktop portal backend. `bash` is required for Terminal.
 
-From a GUI launcher, choose a trusted project or cancel to exit. From a terminal pass the project folder as the first argument. Open a diff without any account. Git workbench actions need Git 2.31+. Install Claude Code or Codex separately for subscription routes, or Ollama and `curl` for local models. Direct API use requires the OS credential store, including an unlocked Secret Service on Linux. No provider, credential or model is bundled. Removing the application leaves projects, worktrees, the private profile and OS credentials untouched. Use Molt's settings to remove saved keys before uninstalling if desired. Deleting a profile also deletes its recovery data.
+From a GUI launcher, choose a trusted project or cancel to exit. From a terminal pass the project folder as the first argument. Open a diff without any account. Git workbench actions need Git 2.31+. For ChatGPT install the official Codex CLI and open **Settings → Models → Codex / ChatGPT → Check sign-in**. Install Claude Code separately for a Claude subscription, or Ollama and `curl` for local models. Direct API use requires the OS credential store, including an unlocked Secret Service on Linux. No provider, credential or model is bundled. Removing the application leaves projects, worktrees, the private profile and OS credentials untouched. Use the official CLI to manage subscription sign-in and Molt’s Direct API settings to remove saved API keys if desired. Deleting a profile also deletes its recovery data.
 
 ## Building packages
 

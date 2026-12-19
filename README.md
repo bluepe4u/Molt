@@ -30,9 +30,9 @@ Molt independently implements that approach. Instead of following a prescribed p
 
 [Providers](#connect-a-model) · [Terminal](#run-a-local-command) · [Recovery and worktrees](#recover-a-file-or-isolate-a-task) · [Privacy](#what-leaves-your-machine) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
 
-![Molt showing project sessions, a one-time cargo test approval with checkpointing enabled, and a staged Rust diff](docs/workbench.png)
+![Molt’s New conversation screen with sample Harbor and Compass projects, a pinned release checklist, and Claude Opus 5.5 in Ask mode](docs/desktop.png)
 
-*Molt 0.6 on macOS, using a synthetic project and conversation. Review the staged retry fix on the right while deciding whether to run its test. Opening a diff never sends it to the model.*
+*Molt 0.8 on macOS. The projects, conversations, and account states shown in this README are simulated.*
 
 | I want to… | Where to start | What happens |
 | --- | --- | --- |
@@ -44,8 +44,19 @@ Molt independently implements that approach. Instead of following a prescribed p
 | Preview a development server | **Preview → Open in browser** | Enter the port of an existing local server. Molt opens the loopback address in your default browser without starting a server itself. |
 | Keep a review read-only | **Plan** in the composer | Provide the relevant text yourself. To allow a limited set of native reads instead, use **Auto inspect**. Neither mode grants blanket shell access. |
 | Check what the model will see | **Settings → Context → Inspect input** | Inspect the working conversation and draft locally. The visible history can be longer than the working context. |
-| Check costs and limits | **Settings → Usage** | Compare reported usage, API estimates and the hypothetical API value of subscription calls. **Plan limits** shows provider observations separately. |
+| Check costs and limits | **Settings → Usage** | Compare reported usage, API estimates and the hypothetical API value of CLI calls. **Plan limits** shows provider observations separately. |
 | Keep a local copy | **Settings → Workspaces** | Export one conversation or save a manual backup. Recover chats into Trash without replacing the current workspace. These copies do **not** back up repository files. |
+
+## Your first conversation
+
+Open a trusted folder with **⌘O / Ctrl+O**. On first run, **Explore files** works offline without an account. Choose **Set up models** to open **Settings → Models**, or **Not now** to keep typing. **Use here and for new chats** applies a model to the first empty chat and sets the default. If you’ve started a draft, changing the default leaves it alone.
+
+- **Codex / ChatGPT:** install the official Codex CLI. Use **Check sign-in** in the connection panel. Only **Sign in with Codex** opens a browser through the CLI.
+- **Claude Code:** a detected executable is not proof of sign-in. Use `claude auth login` in a terminal. After installing a tool, choose **Rescan tools**. Restart Molt if the system PATH changed.
+- **Ollama:** start the local server and choose **List models**. Molt uses `curl` to ask `127.0.0.1:11434` for model tags only on request. It never pulls weights.
+- **Direct API:** open the OS credential setup for Anthropic, OpenAI or Gemini. This is separate from subscription access. Configuring a key does not send a test prompt.
+
+If a required tool is missing, **Save preference only** keeps the default without finishing setup. Install it and choose **Rescan tools**, or choose another model. Send stays disabled until the local prerequisite is found. Existing drafts and conversations keep their model. No selection grants permission to run a command.
 
 ## Quick start
 
@@ -94,7 +105,8 @@ Molt owns the loop, not the window or the model provider. It sends the working c
 | **Direct · Ollama** | Molt sends native chat messages and a single `shell` function to the local endpoint. Use a model supporting tools for Ask or Auto inspect. Plan sends no tool definition. Text that looks like JSON is still an answer. |
 | **Native API · [Direct HTTPS](docs/direct-api.md)** | Molt sends Anthropic Messages, OpenAI Responses or Gemini generateContent over verified HTTPS. A separate OS-stored API key and explicit per-turn confirmation are required. |
 | **Native API · [local gateway](docs/api-gateways.md)** | You supply a trusted gateway for upstream access. No subscription fallback; no OS-stored key is sent to a gateway. |
-| **Subscription bridges · Claude Code and Codex** | Molt runs the outer loop and reviews scripts. The official CLIs handle inference and authentication. They use a strict text proposal rather than the direct tool protocol. They are not raw model APIs. |
+| **Subscription bridge · Codex** | The official Codex CLI handles ChatGPT sign-in and inference. Molt checks login type before each request and rejects native tool events. |
+| **Subscription bridge · Claude Code** | Molt runs the outer loop and reviews scripts. The official Claude CLI handles inference and authentication, using a strict text proposal rather than the direct tool protocol. |
 | **Provider-assisted · Ultracode** | After confirmation, Claude Code can also orchestrate its own workflow agents. That inner loop is not the minimal Molt harness. |
 
 **Try it without the desktop.** The [terminal example](examples/headless.rs) uses the same [Rust library](src/lib.rs), not a separate agent. The first command runs offline. The second requires a running local Ollama server, `curl` and the named model already installed. Substitute your own model and trusted folder.
@@ -104,7 +116,7 @@ cargo test --locked --no-default-features
 cargo run --locked --no-default-features --example headless -- qwen3-coder:30b . "List the top-level files and explain the layout."
 ```
 
-The example hosts one task in memory. Read the script, directory and timeout before typing the displayed `run N` confirmation. Each repeat needs another decision. Piped input cannot approve. No Claude Code, Codex, display server or Molt account is needed. For an offline replacement backend see [the harness tests](tests/harness.rs).
+The example hosts one task in memory. Read the script, directory and timeout before typing the displayed `run N` confirmation. Each repeat needs another decision. Piped input cannot approve. No Claude Code, display server or Molt account is needed. For an offline replacement backend see [the harness tests](tests/harness.rs).
 
 ### Working context is not history
 
@@ -114,22 +126,22 @@ The file is private to the job by design, not a sandbox: a script and programs i
 
 ## Connect a model
 
-Choose the provider **before the first message**. Each chat stays with that provider, so changing models doesn't silently forward the conversation to another service. Start a second chat to run a different provider at the same time. Set new-chat defaults under **Settings → Models**.
+Choose the provider **before the first message**. Each chat stays with that provider, so changing models doesn't silently forward the conversation to another service. Start a second chat to run a different provider at the same time. Use **Settings → Models → Change default** to pick a model and effort for future chats. Confirm with **Use for new conversations**.
 
 Click the model name in the composer to search by name, version or provider. Click a result or use **↑ / ↓** and **Enter** to apply it immediately. Pick a reasoning effort the same way by clicking the bar at the bottom. **Esc** closes the list without selecting anything. None of these actions sends the draft.
 
-Hover over a row to star it, or use **⌘D / Ctrl+D** on the highlighted result. The active provider comes first. Each group shows current models, with favorites and recent choices first within each generation. **More models** reveals older versions for that provider alone. Search includes older models even when collapsed; try `Opus 4.6`, `Codex` or `Ollama`.
+Hover over a row to star it, or use **⌘D / Ctrl+D** on the highlighted result. The active provider comes first, then saved API profiles before other built-in choices. Group headings distinguish CLI billing, ChatGPT plan access, separate API billing and local models. Each group shows current models, with favorites and recent choices first within each generation. **More models** reveals older versions for that provider alone. Search includes older models even when collapsed; try `Opus 4.6`, `ChatGPT` or `Ollama`.
 
 | Provider | What to run | What to select in Molt |
 | --- | --- | --- |
 | [Claude Code](https://code.claude.com/docs/en/setup) | Install the current native CLI. Run `claude auth login`, then `claude auth status`. For a subscription, select an eligible Claude account rather than API billing. | Versioned Sonnet, Opus, Haiku and Fable choices, including older releases. Available effort levels vary by model. |
-| [OpenAI / Codex](https://developers.openai.com/codex/cli/) | Install the native Codex CLI. Open **Settings → Models → OpenAI · ChatGPT** and choose **Sign in** if needed. | Select GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.1 Terra or GPT-6 Luna. Availability [depends on your plan and client](https://developers.openai.com/codex/models). |
+| [Codex / ChatGPT](https://developers.openai.com/codex/cli/) | Install the official native Codex CLI. | **Settings → Models → Codex / ChatGPT → Check sign-in**. Choose a supported model. |
 | [Direct HTTPS](docs/direct-api.md) | No CLI or gateway required. Use a provider API account. | **Settings → Models → Direct API**: save a key to the OS store, choose a model and add the profile. **Verify live…** is optional and may incur charges. |
 | [API gateways](docs/api-gateways.md) | Run a trusted loopback gateway with native API support and upstream authentication. | **Settings → Models → API gateways**: add the protocol, port and model ID, then pick the API group in a new chat. |
 | [Ollama](https://ollama.com/) | Start the local server at `127.0.0.1:11434` with an installed chat model. | Use **List models** to replace the example tags with your installed models. |
 
 
-The model lists are offline catalogs, not proof of access. A fresh install starts with Sonnet 5.5 at High. Older chats keep their saved aliases or exact model IDs. If the CLI rejects a version, choose one your account supports; Molt won’t retry with another model.
+Saved and built-in catalogs are not proof of access. A fresh install starts with Sonnet 5.5 at High. Older chats keep their saved aliases or exact model IDs. If the CLI rejects a version, choose one your account supports; Molt won’t retry with another model.
 
 **Fable billing on the Claude Code route.** [Claude Code print mode can spend usage credits without prompting](https://code.claude.com/docs/en/model-config#fable-and-usage-credits). Molt checks `claude auth status --json` before sending. **Max** users review their subscription route. **Pro** users must explicitly choose **Use credits for this turn**. Consent covers that message and its follow-ups (up to 32 Molt requests, excluding internal workflow calls), not the next message or any shell command. Cancel keeps the draft. Molt rechecks the tier before each call and blocks unverified plans, changed tiers and ambiguous API overrides. Claude controls actual limits, extra usage and charges; Molt cannot check a credit balance.
 
@@ -144,9 +156,9 @@ The model lists are offline catalogs, not proof of access. A fresh install start
 
 Workflow agents reason over supplied context without native shell or file tools. Each proposed shell command still requires **Run once**. A workflow can make many internal calls, consume substantial tokens and leave scripts and transcripts under Claude Code’s data directory. Neither the Molt request limit nor its token goal caps that cost. Claude decides when to start a workflow; availability depends on your account and managed policies.
 
-**Connect ChatGPT.** Open **Settings → Models**. Molt detects existing Codex sign-ins. If signed out, click **Sign in** and finish in the browser opened by Codex. Keep Models open until it says **Connected via Codex**. Click **Choose model** and **Use for new conversations** to change the default. Existing chats and drafts stay put. If the browser doesn’t open, cancel, run `codex login` in your terminal and click **Refresh**. If Codex has a different login method, Molt won’t replace it.
+**ChatGPT via Codex.** Use **Check sign-in** in **Settings → Models → Codex / ChatGPT**. If signed out, choose **Sign in with Codex** and keep the page open. The CLI owns the browser flow. Molt does not replace a different login or fall back to API billing. Each request uses an ephemeral, restricted Codex process in a temporary folder with native shell and file tools disabled. Model availability and actual plan use depend on your CLI account.
 
-**Codex.** Molt requires a ChatGPT login in the CLI’s standard file-backed store. It checks the sign-in type, not your plan balance, and does not read the credential file itself. Codex runs ephemeral, read-only requests in a temporary directory with user config, rules, native shell, code host, hooks and plugins disabled. Only a successful, complete text answer can propose a Molt command. Older CLIs that reject these flags must be updated. The CLI protocol was checked with Codex 0.178.0 and a local mock server, not a paid account.
+**Tried the abandoned direct sign-in preview?** Its chats and drafts remain readable, never forwarded to Codex. Replace the default and start a new chat. See [preview cleanup](docs/versioning.md#storage-and-protocol-versions).
 
 Ollama needs `curl` 7.76+ and unauthenticated loopback access. Molt doesn't download models or fall back to another service. Ollama does not use provider API keys. Model listing is on demand and sends no transcript.
 
@@ -159,18 +171,22 @@ Ollama needs `curl` 7.76+ and unauthenticated loopback access. Molt doesn't down
 
 ### Connections through 1.0
 
-**Settings → Models → Add connection** shows four families. Only working routes appear in the composer. A preview card cannot sign in, take a key, send a prompt or change your default.
+Open **Settings → Models**, or choose **Manage models** in the picker or Go anywhere. Select a connection to see setup instructions or edit saved models. **Rescan tools** looks for executable files only. Opening the overview never signs you in, sends a prompt or changes the default.
+
+- **Available to set up** means Molt supports the route but has no saved model for it. A built-in default or example isn’t an account.
+- **Configured** counts saved model IDs, not credentials. **CLI found** means the executable was detected. **Listed** means the local server returned the model name on request.
+- **Unverified** means the overview cannot confirm live model access. Check your account with the provider. Direct API **Check** only checks local storage; **Verify live…** is separate and potentially billable.
 
 | Family | Subscription | API or local route |
 | --- | --- | --- |
 | Claude Code | Official CLI, using its configured account | Messages via direct HTTPS or gateway |
-| Codex / ChatGPT | Official Codex CLI with ChatGPT login | Responses via direct HTTPS or gateway |
+| OpenAI / ChatGPT | Official Codex CLI with ChatGPT sign-in | Responses via direct HTTPS or gateway |
 | Gemini / Antigravity | Planned, subject to supported access | generateContent via direct HTTPS or gateway |
 | Ollama | Not required | Local Ollama server available |
 
 **API billing is separate.** Profiles send nothing when saved. Before each message, confirm the model and destination for that turn and its follow-ups. Shell scripts still need individual approval. The 48 [model profiles](src/provider/api/models.json) specify reasoning controls, context limits and text rates. Unknown model IDs use provider defaults. [Setup and live verification](docs/direct-api.md#verify-live) are separate from offline tests. No live cloud account has been verified for this build.
 
-Subscription access and API billing are separate. Eligibility and promotional credits depend on the provider and account. Old LM Studio history and drafts remain on disk, but that transport is retired. Start a new conversation and explicitly choose a supported provider; Molt does not forward old history.
+Eligibility and promotional credits depend on the provider and account. Old LM Studio history and drafts remain on disk, but that transport is retired. Start a new conversation and explicitly choose a supported provider; Molt does not forward old history.
 
 <details>
 <summary>See the connections in Settings → Models</summary>
@@ -182,14 +198,14 @@ Subscription access and API billing are separate. Eligibility and promotional cr
 <details>
 <summary>How subscription status, plan limits and costs work</summary>
 
-Molt starts a fresh `claude -p` process for each inference. It disables project customizations and built-in tools (except `Workflow` after explicit Ultracode confirmation), and requests no CLI session persistence. Use a CLI supporting `--safe-mode`, `--restricted` and `--permission-prompts none`. Managed organizational policies can still apply.
+On the Claude Code route, Molt starts a fresh `claude -p` process for each inference. It disables project customizations and built-in tools (except `Workflow` after explicit Ultracode confirmation), and requests no CLI session persistence. Use a CLI supporting `--safe-mode`, `--restricted` and `--permission-prompts none`. Managed organizational policies can still apply.
 
 Open **Plan limits** in the sidebar or **Settings → Usage**. Token counts and API-equivalent prices are separate from subscription allowances. Neither a token goal nor a displayed balance is a spending cap.
 
 - **Claude Code → Check account** checks sign-in and subscription tier. It does not refresh quota. The saved rate windows are anonymous observations from past requests and can span accounts. Use `/usage` in Claude Code for current limits. Claude controls eligibility, retention and billing; review [Anthropic’s terms](https://code.claude.com/docs/en/legal-and-compliance).
-- **ChatGPT · Codex → Refresh limits** asks the official Codex CLI for account and online usage data, including model-specific windows, reset times, included usage, credits and reset credits when supplied. Requires an up-to-date CLI signed in with ChatGPT. If unavailable, try `/status` in Codex.
+- **ChatGPT plan → Manage usage** opens ChatGPT settings. Review the account’s limits and credits there.
 
-Neither button sends a prompt or starts a model. No polling. Refresh after switching accounts. Manual checks stay in memory only while this panel is open. Percentages disappear after 15 minutes or at reset. Missing reports mean unknown, not zero.
+Neither action sends a prompt or starts a model. No polling. Refresh after switching accounts. Manual checks stay in memory only while this panel is open. Percentages disappear after 15 minutes or at reset. Missing reports mean unknown, not zero.
 
 </details>
 
@@ -205,12 +221,12 @@ A completed script's status and output go back to the selected provider. Output 
 
 ### Live conversations
 
-The desktop shows **Receiving · Preview only** while an answer is in flight. For normal Claude Code requests this uses public text deltas. Ollama sends streamed chat frames. Codex `exec` exposes completed message items and sometimes reasoning summaries, not token-by-token output. **Direct HTTPS and local gateways** stream public text via Anthropic Messages, OpenAI Responses and Gemini SSE. Ultracode still waits for a validated complete response. Molt never retries a paid call to change its transport.
+The desktop shows **Receiving · Preview only** while an answer is in flight. For normal Claude Code requests this uses public text deltas. Ollama sends streamed chat frames. Codex previews completed assistant messages while waiting for turn completion. **Direct HTTPS and local gateways** stream public text via Anthropic Messages, OpenAI Responses and Gemini SSE. Ultracode still waits for a validated complete response. Molt never retries a paid call to change its transport.
 
 - Scroll up without losing your place. **Jump to latest** or **⌘ / Ctrl + End** resumes following output. Copy fenced code separately from the reply. Colors are lightweight syntax hints, not validation.
 - Only a validated terminal reply can propose a command or update usage. A shell-shaped preview cannot start a review, native inspection or execution. After **Run once**, watch literal stdout and stderr lines. Expand the completed output to inspect and copy it. Timings and summaries stay local to this window.
 - **Stop / Esc** interrupts the job. Any received preview is marked interrupted and stays out of history, exports and future prompts. Starting another job in the chat clears it. Cancellation cannot undo a command or charge.
-- **Settings → Context → Inspect input** shows the next provider-neutral input, including the working transcript, runtime metadata, draft and attached text. This is not the final wire format: the system prompt, provider wrappers and tool declarations are separate. It does not send a request.
+- **Settings → Context** lets you copy the current draft. **Inspect input** shows the next provider-neutral input, including the working transcript, runtime metadata, draft and attached text. This is not the final wire format: the system prompt, provider wrappers and tool declarations are separate. It does not send a request.
 
 ### Keep or remove local data
 
@@ -223,36 +239,47 @@ Under **Settings → Workspaces**, when all jobs and reviews are idle:
 | Recover | Adds copies of backed-up chats to **Trash**. Open a copy to restore it. Current chats and settings are not replaced. No live jobs, approvals, duplicate usage totals or rate windows are imported. |
 | Delete backup | Removes the manual snapshot only. The 0.2 migration backup is separate. |
 
-**Settings → Trash → Empty Trash** permanently removes all trashed conversations from current history after confirmation. It does not securely wipe data or remove exports, backups, CLI artifacts or project files. Local snapshots and exports are **plaintext**; protect them like the original conversations.
+**Settings → Trash → Empty Trash** permanently removes all trashed conversations from current history after confirmation. You can empty Trash while other conversations are running or awaiting review. It does not securely wipe data or remove exports, backups, CLI artifacts or project files. Local snapshots and exports are **plaintext**; protect them like the original conversations.
 
 
 > **Approval is not a sandbox.** A decision covers the whole script, including programs it starts. It runs with your permissions and environment, not just inside the chosen folder. Stop cannot undo changes. Use an isolated environment for untrusted work.
 
 ## What leaves your machine?
 
+- **Subscription CLIs:** Claude Code and Codex manage their own logins. Molt does not import credentials or operate a login service.
 - **Direct API keys:** macOS Keychain, Windows Credential Manager or Linux Secret Service (requires an unlocked session keyring). Molt does not put API keys into chat snapshots, CLI arguments or gateway requests. [Credential storage and limitations](docs/direct-api.md#credential-storage).
 - **Model requests:** the chosen provider receives the task, working directory, shell type, relevant conversation context, usage meter and any text you attach. Approved command results and Auto inspect reads can include secrets. Check local servers’ upstream routing and retention settings, too.
 - **Workbench:** previewing a file or browsing a Git diff doesn't add it to the conversation. Choose **Add text to draft** to include a UTF-8 file up to 64 KiB. Review the draft before sending.
-- **Local history:** Molt stores drafts, settings, conversations and command output as **plaintext** in `~/.molt/sessions.json`. Upgrading from 0.2 also keeps a plaintext `sessions.pre-schema-1.json` backup. Neither archiving nor moving to Trash deletes the underlying data. Only one window writes at a time. Neither running tasks nor approvals resume after restart.
+- **Local history:** Molt stores drafts, settings, conversations and command output as **plaintext** in `~/.molt/sessions.json`. Upgrading from 0.2 also keeps a plaintext `sessions.pre-schema-1.json` backup. Neither settling nor moving to Trash deletes the underlying data. Only one window writes at a time. Neither running tasks nor approvals resume after restart.
 
 ## Around the desktop
 
 Molt is named for the way a crab sheds its old shell. **Pip** splits the shell and carries the wordmark into the sidebar. Click Pip to wave. Skip the intro with a click or key, or use **Settings → Appearance** for dark/light themes, message size, replay and reduced motion. `MOLT_REDUCED_MOTION=1` skips the intro too.
 
-- **Projects and sessions:** use the sidebar **+** to open a folder. Click the conversation title to rename, pin, copy or archive it. Right-click a sidebar conversation to manage it without switching chats. Go anywhere searches sessions, projects and actions, including archived chats. Open an archive to restore it. Use **Settings → Trash** to restore a trashed chat. **Activity** shows running tasks and pending approvals across chats. Use separate folders or worktrees to avoid conflicting edits.
+- **Settings → General:** review the default model, choose whether new conversations start in Plan mode and check command limits. These defaults never change an open chat or approve a script. **Shortcuts** lists the keys for your platform.
+- **Inbox:** **Needs you** puts command reviews first, followed by failures and unread replies. Collapse **Working** to hide running chats without stopping them. Pins stay visible. Other open chats sit under **Projects**; use **+** to open a folder.
+- **Organize chats:** click the title or right-click a sidebar chat. **Settle** removes it from the inbox without deleting history. Undo from the toast or press **⌘ Z** / **Ctrl Z**. **Snooze** returns it to **Needs you** in an hour, four hours, a day or a week. Open a settled or snoozed chat in **Go anywhere** to bring it back immediately. Trash is separate under **Settings → Trash**.
+- **Select several:** click a chat, then Shift-click the other end of the range. Settle, snooze or rename the selection from the sidebar. A group name like `Tests` becomes `Tests 1`, `Tests 2`, … in sidebar order. Finish running tasks and reviews and unpin chats before settling or snoozing them.
+- **Auto-settle:** quiet chats settle after three idle days. Change the number in **Settings → General → Inbox**, or use `0` to turn off idle settlement. The open chat, drafts, pins, running tasks and chats that need you are protected.
+- **Background send:** in a new chat, press **⌘ Enter** / **Ctrl Enter** to send and open an empty composer in the same project. If the model requires confirmation, the chat stays open until you confirm. Find pending commands under **Needs you**.
+- **Queue:** while the chat is busy, type a message and press **Enter** in the composer or click **Queue**. It starts a new turn in that chat only after the final answer. You can hold one message per chat. **Undo queue**, Stop, denial or an error returns it to the draft. If the next turn requires consent, choose **Confirm queued…** under the message before it can start.
+- **Steer:** change direction in the current turn. While a command runs, **Steer** sends your message after its output, before the next model call. **Undo steer** takes it back before then. During review, **Steer** marks the proposal **Not run** and sends your message instead. Only **Run once** approves a script.
 - **Conversation:** use the dots along the left edge to jump between turns. Assistant replies support headings, lists, inline emphasis, simple tables and copyable code fences. Proposals and shell output stay literal.
-- **Workbench:** open project actions in the upper right. Filter the current folder in Files. In completed replies, select a suggested source file to preview it locally. Nothing is attached until you choose **Add text to draft**. MCP servers and Skills are still placeholders.
+- **Workbench:** open project actions in the upper right. Filter the current folder in Files. In completed replies, select a suggested source file to preview it locally. Nothing is attached until you choose **Add text to draft**. MCP servers and Skills are not supported.
 - **Git:** compare working and staged diffs, inspect history, stage or unstage files, commit the index and create or switch branches. Check the folder and arguments before **Apply once**. **Esc** cancels a pending Git confirmation first. Git may use local configuration and hooks.
-- **Usage:** Settings → Usage separates reported list prices from API estimates. The separate **API equivalent** shows the hypothetical API value of Claude Code and Codex activity, not fees, savings or quota. Expand a model for coverage, uncached input, cache reads/writes and reasoning included in output. For a shortcut, click **Plan limits** in the sidebar or the meter under the composer to review totals across saved chats, including archives, grouped by provider and model.
+- **Usage:** Settings → Usage separates reported list prices from API estimates. The separate **API equivalent** shows the hypothetical API value of CLI activity, not fees, savings or quota. Expand a model for coverage, uncached input, cache reads/writes and reasoning included in output. For a shortcut, click **Plan limits** in the sidebar or the meter under the composer to review totals across saved chats, including settled chats, grouped by provider and model.
 
 | Action | macOS | Windows / Linux |
 | --- | --- | --- |
 | New conversation | `⌘ N` | `Ctrl N` |
+| Open project folder | `⌘ O` | `Ctrl O` |
 | Go anywhere | `⌘ K` | `Ctrl K` |
+| Undo settle while the toast is visible | `⌘ Z` | `Ctrl Z` |
 | Toggle sidebar | `⌘ B` | `Ctrl B` |
 | Files / Git / Terminal / Activity | `⌘ 1` … `⌘ 4` | `Ctrl 1` … `Ctrl 4` |
 | Settings | `⌘ ,` | `Ctrl ,` |
-| Send / insert a line | `Enter` / `Shift Enter` | `Enter` / `Shift Enter` |
+| Send in background from a new chat | `⌘ Enter` | `Ctrl Enter` |
+| Send or queue / insert a line | `Enter` / `Shift Enter` | `Enter` / `Shift Enter` |
 | Focus message, or **Deny** during a command review | `F6` | `F6` |
 | Close dialog, stop or deny | `Esc` | `Esc` |
 
@@ -278,7 +305,7 @@ The terminal keeps the current screen and up to 1,000 scrollback rows per folder
 A failed workspace action stays in its folder’s drawer. Read or select the full message, or use **View details** to reopen the drawer. For a refused cleanup, check ignored and untracked files as well as your Git diff. Molt will not force removal.
 
 - **Changes → Recovery:** turn on checkpoints for this chat before clicking **Run once**. Molt takes a private copy just before each approved shell, then lists changed or deleted tracked text files after the process stops. Expand one, compare **− before** and **+ after**, then choose **Restore this file… → Apply once**. The index stays untouched. If the file has changed since the command, Molt refuses the restore. Interrupted copies without a verified end state are copy-only. Checkpoints are off again on restart.
-- **Git → Worktrees:** at a committed repository root, enter a task such as `retry-tests` and review the path and commit. **Apply once** creates a sibling checkout on `molt/retry-tests` and a separate chat. Uncommitted files stay behind. **Activity → All** shows task assignments. In the task chat, **Remove clean worktree…** keeps the branch and archives its chats. Commit or move out changes first, including untracked and ignored files. Removing or archiving a chat alone never removes files.
+- **Git → Worktrees:** at a committed repository root, enter a task such as `retry-tests` and review the path and commit. **Apply once** creates a sibling checkout on `molt/retry-tests` and a separate chat. Uncommitted files stay behind. **Activity → All** shows task assignments. For new tasks on a named branch, Molt checks local Git history on startup, refocus and workspace activity. Once the original parent branch contains the task’s new commits, quiet chats in the clean worktree settle. This never removes files or branches. **Remove clean worktree…** keeps the branch, settles unpinned chats and leaves pinned history available. Commit or move out changes first, including untracked and ignored files. Removing or settling a chat alone never removes files.
 - **Conversation menu → Fork conversation:** copy settled history and accepted context into a new chat in the **same folder**, not a new checkout. Drafts, spending totals, pending commands and consent do not carry over. For simultaneous edits use separate worktrees. Molt blocks overlapping shell writers in this window, not external editors or other programs.
 - **Changes → Working diff / Staged:** stage or unstage one hunk of a modified regular text file. Review the literal patch and confirm it once. Refresh if the diff changes. Unresolved merges are marked in Status; resolve them before committing.
 
@@ -288,9 +315,8 @@ A failed workspace action stays in its folder’s drawer. Read or select the ful
 
 | Symptom | Check |
 | --- | --- |
-| Executable not found | Molt searches absolute directories on `PATH` and `~/.local/bin`. Restart Molt after installing `claude`, `git` or `curl`. |
+| Executable not found | Molt searches absolute directories on `PATH` and `~/.local/bin`. Choose **Rescan tools** after installing `claude`, `codex`, `git` or `curl`. Restart if PATH changed. |
 | Claude Code rejects a flag or sign-in | Update the native CLI and check `claude auth status` in a terminal. Molt won't retry with weaker restrictions. |
-| Codex rejects the request | Update the native CLI. Confirm `codex login status` reports ChatGPT, not an API key. Verify that the selected model is available in Codex. |
 | Local model list is empty | Check the server port, loaded model and `curl --version`. Check `ollama list` and select **List models** again. |
 | Direct HTTPS fails | Check the OS credential store, API account and model ID. [Run an isolated check](docs/direct-api.md#verify-live) only if you accept potential charges. |
 | Gateway request fails | Verify the loopback port, provider-specific POST path, exact model ID and upstream access. A chat-completions-only proxy does not support OpenAI Responses. [Protocol requirements](docs/api-gateways.md#protocol-contract). |

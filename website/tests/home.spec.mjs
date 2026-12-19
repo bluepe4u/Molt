@@ -295,7 +295,7 @@ test('provider guide: keyboard selection shows one setup path and never connects
   await page.goto('/#providers');
   const panel = page.locator('[id^=route-]:visible');
   for (const [label, content, target] of [
-    ['Subscription', 'OpenAI Codex', '#connect-a-model'],
+    ['Subscription', 'Sign in with Codex', '#connect-a-model'],
     ['Local model', '127.0.0.1:11434', '#connect-a-model'],
     ['API key', 'OS credential store', 'direct-api.md#set-up-a-model'],
     ['Gateway', 'never sends saved keys', 'api-gateways.md#configure-a-model'],

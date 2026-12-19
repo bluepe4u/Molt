@@ -2,6 +2,7 @@
 //! use the original text and absolute line offset, never the rendered rows.
 use super::{Action, changes};
 use crate::art;
+use crate::ui::scroll::NamedScroll;
 use eframe::egui::*;
 
 #[derive(Default)]
@@ -156,7 +157,7 @@ fn code(ui: &mut Ui, lines: &[&str]) {
     let width = ui.available_width();
     ScrollArea::horizontal()
         .auto_shrink([false, true])
-        .show(ui, |ui| {
+        .show_named(ui, "diff", |ui| {
             for &line in &lines[1..] {
                 let number = numbers.advance(line);
                 let shade = match line.as_bytes().first() {

@@ -7,6 +7,7 @@ mod changes;
 mod diff_ui;
 mod panels;
 mod projects;
+use crate::ui::scroll::NamedScroll;
 use crate::{
     art::{self, Icon},
     files,
@@ -97,6 +98,7 @@ fn invoke(root: &Path, args: &[String], input: Option<Vec<u8>>) -> Result<String
     cmd.current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
         .args([
             "--no-pager",
             "--literal-pathspecs",
@@ -303,13 +305,13 @@ impl Workbench {
             ctx.request_repaint();
         });
     }
-    pub fn poll(&mut self, ctx: &Context) {
-        let Some(rx) = &self.rx else { return };
+    pub fn poll(&mut self, ctx: &Context) -> bool {
+        let Some(rx) = &self.rx else { return false };
         let data = match rx.try_recv() {
             Ok(d) => d,
             Err(mpsc::TryRecvError::Empty) => {
                 ctx.request_repaint_after(Duration::from_secs(1));
-                return;
+                return false;
             }
             Err(_) => Err("Workspace operation interrupted".into()),
         };
@@ -319,6 +321,10 @@ impl Workbench {
         }
         self.rx = None;
         self.data = Some(data);
+        matches!(
+            self.view,
+            View::Changes | View::Git | View::History | View::Branches | View::Worktrees
+        )
     }
     pub fn reload_points(&mut self, ctx: &Context) {
         if self.open && matches!(self.view, View::Checkpoints(_)) {
@@ -334,6 +340,7 @@ impl Workbench {
     ) -> Option<String> {
         let mut next = None;
         let mut attach = None;
+        let c = art::colors(!ui.visuals().dark_mode);
         ui.spacing_mut().item_spacing = vec2(5., 7.);
         ui.horizontal(|ui| {
             let current = match self.view {
@@ -345,14 +352,8 @@ impl Workbench {
             };
             let tabs = ui
                 .scope(|ui| {
-                    ui.set_max_width(
-                        ui.available_width()
-                            - if matches!(self.view, View::Web | View::Terminal) {
-                                35.
-                            } else {
-                                67.
-                            },
-                    );
+                    // Keep all tabs stationary when Refresh disappears in Preview or Terminal.
+                    ui.set_max_width(ui.available_width() - 67.);
                     segments(
                         ui,
                         &["Changes", "Files", "Git", "Preview", "Terminal"],
@@ -383,6 +384,9 @@ impl Workbench {
                 }
             });
         });
+        if !self.open {
+            return None;
+        }
         ui.separator();
         if self.confirm.is_none()
             && let Some(error) = self.write_errors.get(&self.root)
@@ -402,7 +406,9 @@ impl Workbench {
                     ui,
                     &["Status", "Working diff", "Staged", "Recovery"],
                     views.iter().position(|v| *v == self.view).unwrap_or(0),
-                    if store.is_some() { 4 } else { 3 },
+                    store
+                        .is_none()
+                        .then_some((3, "Recovery requires local storage.")),
                 ) {
                     next = Some(views[i].clone());
                 }
@@ -417,10 +423,13 @@ impl Workbench {
                             Icon::Branch,
                             ui.visuals().weak_text_color(),
                         );
-                        ui.add(
-                            Label::new(RichText::new(&self.branch).font(crate::art::bold(13.)))
-                                .truncate(),
-                        )
+                        ui.label(crate::ui::name_galley(
+                            ui.painter(),
+                            &self.branch,
+                            ui.available_width(),
+                            art::bold(13.),
+                            c.ink,
+                        ))
                         .on_hover_text(&self.branch);
                     });
                 }
@@ -430,11 +439,10 @@ impl Workbench {
                     View::Worktrees => 3,
                     _ => 0,
                 };
-                if let Some(i) = crate::ui::panels::segment_bar(
+                if let Some(i) = crate::ui::panels::segments(
                     ui,
-                    &["Changes", "History", "Branches", "Worktrees", "Remotes"],
+                    &["Changes", "History", "Branches", "Worktrees"],
                     active,
-                    4,
                 ) {
                     next = Some(
                         [View::Git, View::History, View::Branches, View::Worktrees][i].clone(),
@@ -459,31 +467,41 @@ impl Workbench {
             View::Files(p) | View::Preview(p) => {
                 ui.horizontal(|ui| {
                     if let Some(parent) = p.parent()
-                        && ui.small_button("←").clicked()
+                        && ui
+                            .small_button("←")
+                            .on_hover_text("Parent folder")
+                            .clicked()
                     {
                         next = Some(View::Files(parent.to_owned()))
                     }
-                    ui.add(
-                        Label::new(if p.as_os_str().is_empty() {
-                            self.root
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned()
-                        } else {
-                            p.display().to_string()
-                        })
-                        .truncate(),
-                    );
+                    let name = if p.as_os_str().is_empty() {
+                        self.root
+                            .file_name()
+                            .unwrap_or(self.root.as_os_str())
+                            .to_string_lossy()
+                    } else {
+                        p.to_string_lossy()
+                    };
+                    ui.label(crate::ui::name_galley(
+                        ui.painter(),
+                        &name,
+                        ui.available_width(),
+                        art::bold(13.),
+                        c.ink,
+                    ))
+                    .on_hover_text(self.root.join(p).display().to_string());
                 });
             }
         }
         if matches!(self.view, View::Files(_)) {
-            ui.add(
-                TextEdit::singleline(&mut self.filter)
-                    .hint_text("Filter this folder")
-                    .margin(vec2(10., 8.))
-                    .desired_width(f32::INFINITY),
+            crate::ui::named_input(
+                ui.add(
+                    TextEdit::singleline(&mut self.filter)
+                        .hint_text("Filter this folder")
+                        .margin(vec2(10., 8.))
+                        .desired_width(f32::INFINITY),
+                ),
+                "Filter this folder",
             );
         }
         if blocked && self.view != View::Web {
@@ -522,21 +540,35 @@ impl Workbench {
                 );
             }
             let status = format!("{count} change{}", if count == 1 { "" } else { "s" });
-            let title = if self.view == View::Git {
-                status
-            } else {
-                format!("{branch}  ·  {status}")
-            };
-            ui.add(
-                Label::new(RichText::new(title).color(ui.visuals().weak_text_color())).truncate(),
-            )
-            .on_hover_text(branch);
             ui.horizontal(|ui| {
-                ui.add(
-                    TextEdit::singleline(&mut self.message)
-                        .hint_text("Commit message")
-                        .margin(vec2(9., 7.))
-                        .desired_width((ui.available_width() - 101.).max(60.)),
+                if self.view != View::Git {
+                    let count_width = ui
+                        .painter()
+                        .layout_no_wrap(status.clone(), FontId::proportional(13.), c.muted)
+                        .size()
+                        .x;
+                    ui.label(crate::ui::name_galley(
+                        ui.painter(),
+                        branch,
+                        ui.available_width() - count_width - 14.,
+                        art::bold(13.),
+                        c.ink,
+                    ))
+                    .on_hover_text(branch);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.weak(status);
+                });
+            });
+            ui.horizontal(|ui| {
+                crate::ui::named_input(
+                    ui.add(
+                        TextEdit::singleline(&mut self.message)
+                            .hint_text("Commit message")
+                            .margin(vec2(9., 7.))
+                            .desired_width((ui.available_width() - 101.).max(60.)),
+                    ),
+                    "Commit message",
                 );
                 if ui
                     .add_enabled(
@@ -559,11 +591,14 @@ impl Workbench {
         }
         if self.view == View::Branches && matches!(self.data, Some(Ok(_))) {
             ui.horizontal(|ui| {
-                ui.add(
-                    TextEdit::singleline(&mut self.new_branch)
-                        .hint_text("New branch")
-                        .margin(vec2(9., 7.))
-                        .desired_width((ui.available_width() - 101.).max(60.)),
+                crate::ui::named_input(
+                    ui.add(
+                        TextEdit::singleline(&mut self.new_branch)
+                            .hint_text("New branch")
+                            .margin(vec2(9., 7.))
+                            .desired_width((ui.available_width() - 101.).max(60.)),
+                    ),
+                    "New branch",
                 );
                 if ui
                     .add_enabled(
@@ -584,7 +619,7 @@ impl Workbench {
             ScrollArea::vertical()
                 .id_salt(("work", format!("{:?}", self.view)))
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
+                .show_named(ui, "workspace", |ui| {
                     ui.set_max_width(ui.available_width() - 5.);
                     match &self.data {
                         None => {
@@ -624,6 +659,7 @@ impl Workbench {
                             }
                             if let View::Files(base) = &self.view {
                                 let query = self.filter.to_lowercase();
+                                ui.spacing_mut().item_spacing.y = 2.;
                                 let mut matched = false;
                                 for FileRow {
                                     name,
@@ -636,14 +672,12 @@ impl Workbench {
                                     }
                                     matched = true;
                                     let (r, hit) = ui.allocate_exact_size(
-                                        vec2(ui.available_width(), 23.),
+                                        vec2(ui.available_width(), 28.),
                                         Sense::click(),
                                     );
-                                    let c = crate::art::colors(!ui.visuals().dark_mode);
+                                    crate::ui::named_button(ui, &hit, name);
                                     let p = ui.painter();
-                                    if hit.hovered() {
-                                        p.rect_filled(r, 6., c.hover);
-                                    }
+                                    crate::ui::row_fill(ui, &hit, false);
                                     let at = r.left_center() + vec2(11., 0.);
                                     let (glyph, color) = if *dir {
                                         (
@@ -658,19 +692,21 @@ impl Workbench {
                                         (Icon::File, c.muted)
                                     };
                                     art::icon(p, at, glyph, color);
-                                    if let Some(bytes) = bytes {
+                                    let end = bytes.map_or(r.right() - 6., |bytes| {
                                         p.text(
                                             r.right_center() - vec2(6., 0.),
                                             Align2::RIGHT_CENTER,
-                                            panels::file_size(*bytes),
-                                            FontId::proportional(11.5),
+                                            panels::file_size(bytes),
+                                            FontId::proportional(12.),
                                             c.faint,
-                                        );
-                                    }
-                                    crate::ui::line(
+                                        )
+                                        .left()
+                                            - 12.
+                                    });
+                                    crate::ui::name_line(
                                         p,
                                         r.left_center() + vec2(26., 0.),
-                                        r.width() - if bytes.is_some() { 110. } else { 33. },
+                                        end - r.left() - 26.,
                                         name,
                                         FontId::proportional(13.),
                                         c.ink,
@@ -736,14 +772,23 @@ impl Workbench {
                                     Some(format!("\nFile: {}\n```\n{text}\n```\n", path.display()));
                             }
                             if self.view == View::Branches {
+                                ui.spacing_mut().item_spacing.y = 2.;
                                 for line in text.lines() {
                                     let branch = line.trim();
+                                    let active = branch.starts_with('*');
                                     if ui
-                                        .add_enabled(
-                                            !branch.starts_with('*'),
-                                            Button::new(branch).frame(false),
-                                        )
-                                        .clicked()
+                                        .add_enabled_ui(!active, |ui| {
+                                            crate::ui::panels::item(
+                                                ui,
+                                                branch.trim_start_matches("* "),
+                                                "",
+                                                active,
+                                            )
+                                            .on_hover_text(branch)
+                                            .on_disabled_hover_text(branch)
+                                            .clicked()
+                                        })
+                                        .inner
                                     {
                                         self.confirm = Some(Action::Git(vec![
                                             "switch".into(),

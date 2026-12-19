@@ -23,7 +23,7 @@ TEST = r'''
             session.history.push(serde_json::from_value(json!({"role":role,"text":format!("Entry {i}: {}","Repeated fixture text. ".repeat(8))})).unwrap());
         }
         let (tx,inbox)=std::sync::mpsc::channel();
-        app.workers.insert(0,crate::Worker {
+        app.workers.insert(app.active,crate::Worker {
             inbox,handle:std::thread::spawn(||{}),shell:false,start:Instant::now(),
             stop:Default::default(), EXTRA_FIELDS
         });
@@ -62,7 +62,7 @@ def build(tmp, old):
             shutil.copy(ROOT / name, dest / name)
     ui = dest / 'src/ui.rs'
     test = TEST.replace('EXTRA_FIELDS', '' if old else 'mailbox:Default::default(),preview:Default::default(),')
-    test = test.replace(' DELTA ', '' if old else 'app.workers[&0].mailbox.publish(&ctx,crate::agent::Delta::Text("REPLAY_DELTA "));')
+    test = test.replace(' DELTA ', '' if old else 'app.workers[&app.active].mailbox.publish(&ctx,crate::agent::Delta::Text("REPLAY_DELTA "));')
     marker = 'mod tests {'
     ui.write_text(ui.read_text().replace(marker, marker + test, 1))
     output = subprocess.check_output(['cargo', 'test', '--offline', '--locked', '--release', '--bin', 'molt', '--no-run', '--message-format=json', '--target-dir', str(ROOT / 'target')], cwd=dest, text=True)

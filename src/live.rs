@@ -12,22 +12,17 @@ const MAX_PREVIEW: usize = 64 * 1024;
 #[derive(Default, Clone)]
 pub(crate) struct Preview {
     pub text: String,
-    pub summary: String,
     pub stdout: String,
     pub stderr: String,
     pub clipped: bool,
 }
 impl Preview {
     pub fn empty(&self) -> bool {
-        self.text.is_empty()
-            && self.summary.is_empty()
-            && self.stdout.is_empty()
-            && self.stderr.is_empty()
+        self.text.is_empty() && self.stdout.is_empty() && self.stderr.is_empty()
     }
     fn append(&mut self, delta: Delta<'_>) {
         let (target, part) = match delta {
             Delta::Text(s) => (&mut self.text, s),
-            Delta::Summary(s) => (&mut self.summary, s),
             Delta::Stdout(s) => (&mut self.stdout, s),
             Delta::Stderr(s) => (&mut self.stderr, s),
         };

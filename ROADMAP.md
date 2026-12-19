@@ -36,12 +36,16 @@ Keep the [Astro site](website/README.md) independent of the desktop build. Keep 
 
 ## Connection scope through 1.0
 
-Keep the catalog to four families: **Claude Code**, **Codex / ChatGPT**, **Gemini / Antigravity** and **Ollama**. The first three target separate subscription and API routes; Ollama stays local. A visible card is not support for a live connection.
+Keep the catalog to four families: **Claude Code**, **OpenAI / ChatGPT**, **Gemini / Antigravity** and **Ollama**. The first three target separate subscription and API routes; Ollama stays local. A visible card is not support for a live connection.
 
-- **0.2 · Layout and controls:** separate the connection catalog from working model choices. Keep the official Claude and Codex CLIs and Ollama usable. Preserve old LM Studio history without a transport or silent migration.
+- **0.2 · Layout and controls:** separate the connection catalog from working model choices. Keep Claude Code, Codex and Ollama usable. Preserve LM Studio and retired preview history without a transport or silent migration.
 - **0.3–0.4 · Protocol and storage:** bind the chosen family and billing route to a new conversation. Require an explicit decision to change route, never retry on a paid API after a subscription limit, and keep credentials out of Molt’s snapshots. Test streams, failure states and cost reporting offline.
 - **0.5–0.7 · Integrations:** qualify the Anthropic, OpenAI and Google API paths and official subscription integrations independently. Verify supported provider access, billing source, tool restrictions, cancellation, and no implicit project sharing before enabling a route. No scraping subscription tokens or assuming API credits.
 - **0.8–1.0 · Qualification:** publish the tested account, CLI and platform matrix. Keep unsupported routes disabled, including when an official subscription path cannot enforce the one-shell contract. No fifth family before 1.0.
+
+### 0.8 · Subscription access and first run
+
+Qualify official Claude Code and Codex CLI versions independently on each platform. Verify explicit Settings-only Codex sign-in, cancellation and login-type checks without importing credentials or enabling native tools. Keep direct APIs separately billed. Test unavailable and detected executables through both default-selection paths without sending a prompt. Preserve abandoned preview chats without dispatch or migration. Release remains blocked on the [signed native packages and manual accessibility matrix](docs/qualification-08.md).
 
 ## 0.3.0 · Independent harness
 
@@ -65,20 +69,20 @@ All five rows remain release checks. P0 failures interrupt feature development. 
 
 ## 0.4.0 · Direct inference and provider contracts
 
-Add native message, usage and tool-result mapping for hosted APIs only where supported access and credential handling have been agreed. Keep subscription bridges and provider-assisted workflows separate. No credential extraction, billing fallback or new provider families. **Exit test:** swap the adapter without changing the runner, review logic or editable context; verify native call IDs, malformed frames, request counts and cancellation against offline fixtures.
+Add native message, usage and tool-result mapping for hosted APIs only where supported access and credential handling have been agreed. Keep the Claude Code bridge and provider-assisted workflows separate. No credential extraction, billing fallback or new provider families. **Exit test:** swap the adapter without changing the runner, review logic or editable context; verify native call IDs, malformed frames, request counts and cancellation against offline fixtures.
 
 [Direct HTTPS](docs/direct-api.md) uses the OS credential store; [local gateway profiles](docs/api-gateways.md) never receive these credentials. Model-specific effort and text rates are pinned in a 48-profile catalog. Both hosts use the same jobs. The [HTTP fixtures](tests/gateway.rs) exercise Anthropic Messages, OpenAI Responses and Gemini generateContent, including per-turn destination review, denial and tool result correlation. The desktop can remove a profile without moving or deleting its chats.
 
 **Deferred release qualification:** [GitHub issue #1](https://github.com/bluepe4u/Molt/issues/1) tracks live API inference, usage and OS credential testing with explicit account-holder consent. This does not block starting 0.5 development. Verify all three platforms. Test the OS-specific key storage lifecycle, live text and tool calls, usage and stop behavior independently. No automatic subscription-to-API switch.
 
-CLI usage has a separate [API-equivalent comparison](docs/direct-api.md#api-equivalent-for-cli-usage). Manual checks cover Claude sign-in and tier and Codex account, quota windows and reported credits. Claude quota events remain anonymous observations. Verify both CLIs with authorized accounts, including account changes and missing data; this is separate from the native inference exit test.
+CLI usage has a separate [API-equivalent comparison](docs/direct-api.md#api-equivalent-for-cli-usage). Manual checks cover Claude sign-in and tier. Claude quota events remain anonymous observations. Link to ChatGPT settings for plan usage. Verify both CLIs with authorized accounts, including account changes and missing data; this is separate from the native inference exit test.
 
 ## 0.5.0 · Live conversations and context inspection
 
 **User outcome:** see an answer as it arrives, stop it immediately, and copy code without confusing a preview with a command.
 
 1. **Event contract.** Define start, text delta, usage, completion, cancellation and error events keyed to session and request. Bound both the event queue and accumulated output. Retain a complete-response path for providers without streaming; never retry a paid request just to change transport.
-2. **Adapters.** Replay recorded synthetic Claude, Codex and Ollama frames offline. Test split UTF-8, missing terminators, duplicate results, stalled streams and errors after partial text. Count usage once. Show a partial answer as interrupted, never as a successful turn.
+2. **Adapters.** Replay recorded synthetic Claude, ChatGPT and Ollama frames offline. Test split UTF-8, missing terminators, duplicate results, stalled streams and errors after partial text. Count usage once. Show a partial answer as interrupted, never as a successful turn.
 3. **Transcript.** Render assistant Markdown, fenced code, copy controls and a jump-to-latest action. Keep scroll position when reading earlier messages. Do not load remote images. Keep approvals in a distinct, selectable **plain-text** surface.
 4. **Interaction.** Add a short Pip acknowledgement for completion or review, with reduced-motion and keyboard equivalents. Coalesce redraws during output and return to zero scheduled idle redraws.
 
@@ -86,7 +90,7 @@ CLI usage has a separate [API-equivalent comparison](docs/direct-api.md#api-equi
 
 Include a read-only preview of the next model input and attachments. Add recovery, export, permanent deletion and backup retention controls before introducing checkpoints. Test an interrupted 0.2 migration and ensure old readers cannot rewrite new data.
 
-**Implementation status:** the desktop has text deltas for ordinary Claude Code and Ollama, completed items for Codex, SSE for native HTTPS and loopback API routes, and complete replies for Ultracode. No partial output is actionable. Offline checks include the cancellation race, scrollback and restoration, backup replacement and an [810 × 580 replay against 0.2](docs/performance.md#offline-live-conversation-replay). Live-provider and three-platform qualification remain distinct. The replay is not an OS-level CPU/RAM acceptance result.
+**Implementation status:** the desktop has text deltas for ordinary Claude Code and Ollama, completed Codex message items, SSE for native HTTPS and loopback API routes, and complete replies for Ultracode. No partial output is actionable. Offline checks include the cancellation race, scrollback and restoration, backup replacement and an [810 × 580 replay against 0.2](docs/performance.md#offline-live-conversation-replay). Live-provider and three-platform qualification remain distinct. The replay is not an OS-level CPU/RAM acceptance result.
 
 ## 0.6.0 · Recovery and parallel projects
 
@@ -108,9 +112,13 @@ Include a read-only preview of the next model input and attachments. Add recover
 
 [Package instructions](docs/install.md) · [Implementation contract](docs/implementation.md#08--install-and-access)
 
+[Public packaging qualification and open gates](docs/qualification-08.md) · [Windows #2](https://github.com/bluepe4u/Molt/issues/2) · [Linux #3](https://github.com/bluepe4u/Molt/issues/3)
+
+- **Pass 5 · Required before distribution:** review [visual fixtures and interaction results](docs/qualification-08.md#public-packaging-gate-pass-5), run the signed-candidate matrix and record native accessibility, launch and upgrade evidence on macOS, Windows and Linux. Keep the release blocked until all three qualify.
+- Check Pip’s raised claw, face and laptop prompt at tab, launcher and Dock sizes on light and dark backgrounds. Verify that opening the app preserves its installed identity and that subdirectory previews use the same favicon.
 - Native development packages: macOS app archive, Debian amd64 and Windows x64 per-user setup. Test the installed payload and file hashes independently of the build checkout. Same-version reinstall is **not** a cross-version upgrade test.
 - Qualify keyboard setup, command review and cancellation, focus visibility, assistive technology, contrast, scaling and reduced motion. Keep publisher signing, notarization, trusted provenance and a real upgrade rehearsal open until verified.
-- Carry forward manual physical-desktop, provider qualification and matched active inference checks. [0.7 measurements](docs/performance.md) describe those builds only; remeasure after accessibility and packaging changes.
+- [0.8 hosted Mac measurements](docs/performance.md#08-macos-qualification--separate-from-07-results) include matched idle trials and Molt-only synthetic inference. Manual physical-desktop, live provider and matched active inference checks remain open.
 
 ## Exit criteria and next milestone
 

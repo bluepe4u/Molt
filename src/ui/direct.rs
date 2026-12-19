@@ -1,4 +1,6 @@
 //! Transient editor only. Preferences hold model references, never key material.
+use super::controls::{Feedback, back_header, group, setting};
+use super::setup::ModelPage;
 use super::*;
 use crate::provider::{self, KeyAction, Model, Protocol, Provider};
 use std::sync::{
@@ -36,12 +38,6 @@ pub(super) struct DirectForm {
     message: Option<Result<String, String>>,
 }
 impl DirectForm {
-    pub(super) fn new(tab: usize) -> Self {
-        Self {
-            tab,
-            ..Default::default()
-        }
-    }
     fn launch(
         &mut self,
         ctx: &Context,
@@ -78,11 +74,14 @@ impl DirectForm {
             match job.rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {
                     ui.horizontal(|ui| {
-                        ui.label(if job.verify {
-                            "Checking the live API…"
-                        } else {
-                            "Waiting for the OS credential store…"
-                        });
+                        Feedback::Loading.show(
+                            ui,
+                            if job.verify {
+                                "Checking the live API…"
+                            } else {
+                                "Waiting for the OS credential store…"
+                            },
+                        );
                         if job.verify && ui.button("Stop").clicked() {
                             job.stop.store(true, Ordering::Relaxed);
                         }
@@ -116,110 +115,152 @@ impl DirectForm {
             "https://{} · Separate API billing · No subscription fallback",
             service.host()
         ));
-        ui.add_space(5.);
-        ui.label("One API key per service · OS credential store");
-        ui.horizontal(|ui| {
-            let edit = TextEdit::singleline(&mut *self.key)
-                .password(true)
-                .hint_text("New API key")
-                .char_limit(2048)
-                .id_salt(("hosted-key", service))
-                .desired_width((ui.available_width() - 174.).max(90.))
-                .show(ui);
-            ui.ctx()
-                .accesskit_node_builder(edit.response.id, |node| node.set_label("New API key"));
-            // An egui password widget masks rendering, not undo snapshots.
-            let mut state = edit.state;
-            state.clear_undoer();
-            state.store(ui.ctx(), edit.response.id);
-            if edit.response.changed() {
+        group(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong("API key");
+                ui.weak("One per service · Check reads the OS store only");
+            });
+            ui.horizontal(|ui| {
+                let edit = TextEdit::singleline(&mut *self.key)
+                    .password(true)
+                    .hint_text("New API key")
+                    .char_limit(2048)
+                    .id_salt(("hosted-key", service))
+                    .desired_width((ui.available_width() - 156.).max(90.))
+                    .show(ui);
+                ui.ctx()
+                    .accesskit_node_builder(edit.response.id, |node| node.set_label("New API key"));
+                // An egui password widget masks rendering, not undo snapshots.
+                let mut state = edit.state;
+                state.clear_undoer();
+                state.store(ui.ctx(), edit.response.id);
+                if edit.response.changed() {
+                    self.confirm = Confirm::None;
+                    self.message = None;
+                }
+                if ui
+                    .add_enabled(!busy && !self.key.is_empty(), Button::new("Save"))
+                    .on_disabled_hover_text("Enter a key and finish active turns before saving.")
+                    .clicked()
+                {
+                    self.confirm = Confirm::Save;
+                }
+                if ui
+                    .button("Check")
+                    .on_hover_text("Check local storage only")
+                    .clicked()
+                {
+                    self.manage(ui.ctx(), KeyAction::Check);
+                }
+            });
+        });
+        if busy {
+            Feedback::Unavailable.show(
+                ui,
+                "Finish active turns before replacing or deleting a key.",
+            );
+        }
+        let mut add = None;
+        let mut model = None;
+        group(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong("Model ID");
+                ui.weak("Choose a preset or type an ID");
+            });
+            let prior = self.id.clone();
+            ui.horizontal(|ui| {
+                let presets = ComboBox::from_id_salt(("preset", service))
+                    .selected_text("Presets")
+                    .width(98.)
+                    .show_ui(ui, |ui| {
+                        for profile in service.profiles() {
+                            ui.selectable_value(&mut self.id, profile.id.into(), profile.id);
+                        }
+                    });
+                let preset = named_input(presets.response, "Model presets");
+                if presets.inner.is_some() && !ComboBox::is_open(ui.ctx(), preset.id) {
+                    preset.request_focus();
+                }
+                named_input(
+                    ui.add(
+                        TextEdit::singleline(&mut self.id)
+                            .id_salt(("hosted-model", service))
+                            .hint_text("Model ID · never a key")
+                            .char_limit(128)
+                            .desired_width((ui.available_width() - 160.).max(90.)),
+                    ),
+                    "Direct model ID",
+                );
+                model = service.direct(self.id.trim()).ok();
+                let configured = model
+                    .as_ref()
+                    .is_some_and(|m| profiles.iter().any(|v| m.same_route_model(v)));
+                if ui
+                    .add_enabled(
+                        model.is_some() && !configured,
+                        Button::new(if configured {
+                            "Added"
+                        } else {
+                            "Add direct model"
+                        }),
+                    )
+                    .clicked()
+                {
+                    add = model.clone();
+                }
+            });
+            if prior != self.id {
                 self.confirm = Confirm::None;
                 self.message = None;
             }
-            if ui
-                .add_enabled(!busy && !self.key.is_empty(), Button::new("Save"))
-                .clicked()
-            {
-                self.confirm = Confirm::Save;
-            }
-            if ui
-                .button("Check")
-                .on_hover_text("Check local storage only")
-                .clicked()
-            {
-                self.manage(ui.ctx(), KeyAction::Check);
-            }
-            if ui.add_enabled(!busy, Button::new("Delete")).clicked() {
-                self.confirm = Confirm::Delete;
+            if let Some(profile) = model.as_ref().and_then(Model::profile) {
+                ui.weak(format!(
+                    "{} context · {} max output · {}",
+                    profile.context,
+                    profile.output,
+                    profile.rates_label()
+                ));
+            } else if model.is_none() && !self.id.is_empty() {
+                Feedback::Error.show(
+                    ui,
+                    "Choose a preset or enter a valid model ID, not a URL or key.",
+                );
+            } else {
+                ui.weak("Custom IDs use provider defaults. No rate or effort assumptions.");
             }
         });
-        if busy {
-            ui.weak("Finish active turns before replacing or deleting a key.");
+        if busy && matches!(self.confirm, Confirm::Save | Confirm::Delete) {
+            self.confirm = Confirm::None;
         }
-        ui.add_space(6.);
-        ui.label("Model · choose a preset or enter a model ID");
-        let prior = self.id.clone();
-        ui.horizontal(|ui| {
-            ComboBox::from_id_salt(("preset", service))
-                .selected_text("Presets")
-                .width(98.)
-                .show_ui(ui, |ui| {
-                    for profile in service.profiles() {
-                        ui.selectable_value(&mut self.id, profile.id.into(), profile.id);
+        if self.confirm == Confirm::None {
+            group(ui, |ui| {
+                setting(
+                    ui,
+                    "Live verification",
+                    "Optional paid request using the saved key. No chat or files.",
+                    |ui| {
+                        let can_verify = model.is_some() && self.key.is_empty();
+                        if ui
+                            .add_enabled(can_verify, Button::new("Verify live…"))
+                            .on_disabled_hover_text("Choose a model and clear the key field first.")
+                            .on_hover_text("Uses the saved key, not the edit field")
+                            .clicked()
+                        {
+                            self.confirm = Confirm::Verify;
+                        }
+                    },
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.weak("Remove this service’s key from the OS store");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = RichText::new("Delete").color(ui.visuals().error_fg_color);
+                    if ui.add_enabled(!busy, Button::new(label)).clicked() {
+                        self.confirm = Confirm::Delete;
                     }
                 });
-            ui.add(
-                TextEdit::singleline(&mut self.id)
-                    .id_salt(("hosted-model", service))
-                    .hint_text("Model ID · never a key")
-                    .char_limit(128)
-                    .desired_width(f32::INFINITY),
-            );
-        });
-        if prior != self.id {
-            self.confirm = Confirm::None;
-            self.message = None;
+            });
         }
-        let model = service.direct(self.id.trim()).ok();
-        if let Some(profile) = model.as_ref().and_then(Model::profile) {
-            ui.weak(format!(
-                "{} context · {} max output · {}",
-                profile.context,
-                profile.output,
-                profile.rates_label()
-            ));
-        } else {
-            ui.weak("Custom IDs use provider defaults. No rate or effort assumptions.");
-        }
-        let mut add = None;
-        ui.horizontal(|ui| {
-            let configured = model
-                .as_ref()
-                .is_some_and(|m| profiles.iter().any(|v| m.same_route_model(v)));
-            if ui
-                .add_enabled(
-                    model.is_some() && !configured,
-                    Button::new(if configured {
-                        "Added"
-                    } else {
-                        "Add direct model"
-                    }),
-                )
-                .clicked()
-            {
-                add = model.clone();
-            }
-            if ui
-                .add_enabled(
-                    model.is_some() && self.key.is_empty(),
-                    Button::new("Verify live…"),
-                )
-                .on_hover_text("Uses the saved key, not the edit field")
-                .clicked()
-            {
-                self.confirm = Confirm::Verify;
-            }
-        });
         let action = match self.confirm {
             Confirm::Save if !busy => Some((
                 "Save this key? This replaces the key for all direct chats on this service.",
@@ -238,6 +279,10 @@ impl DirectForm {
         if let Some((note, label)) = action {
             ui.label(note);
             ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    self.confirm = Confirm::None;
+                    self.key = Default::default();
+                }
                 if ui.button(label).clicked() {
                     match self.confirm {
                         Confirm::Save => {
@@ -260,75 +305,32 @@ impl DirectForm {
                         Confirm::None => (),
                     }
                 }
-                if ui.button("Cancel").clicked() {
-                    self.confirm = Confirm::None;
-                    self.key = Default::default();
-                }
             });
         } else if let Some(result) = &self.message {
-            match result {
-                Ok(text) => ui.label(text),
-                Err(text) => ui.colored_label(CORAL, text),
-            };
+            Feedback::result(ui, result);
         }
         add
     }
 }
 impl Molt {
     pub(super) fn direct_settings(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Direct API").font(bold(15.)));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Back").clicked() {
-                    self.overlay.direct = None;
-                }
-            });
-        });
-        let Some(form) = &self.overlay.direct else {
+        if back_header(ui, "Direct API") {
+            self.overlay.models = ModelPage::Overview;
+        }
+        let ModelPage::Direct(form) = &self.overlay.models else {
             return;
         };
         let route = Provider::Direct(Protocol::ALL[form.tab]);
         let busy = self
             .chats
-            .iter()
-            .enumerate()
-            .any(|(i, c)| c.session.model.provider == route && self.running(i));
-        if let Some(model) =
-            self.overlay
-                .direct
-                .as_mut()
-                .unwrap()
-                .edit(ui, busy, &self.prefs.gateways)
+            .values()
+            .any(|c| c.session.model.provider == route && self.running(c.id));
+        if let ModelPage::Direct(form) = &mut self.overlay.models
+            && let Some(model) = form.edit(ui, busy, &self.prefs.gateways)
             && !self.prefs.enabled(&model)
         {
             self.prefs.gateways.push(model);
         }
-        ui.add_space(8.);
-        let mut remove = None;
-        for m in self
-            .prefs
-            .gateways
-            .iter()
-            .filter(|m| matches!(m.provider, Provider::Direct(_)))
-        {
-            ui.horizontal(|ui| {
-                let active = self
-                    .chats
-                    .iter()
-                    .enumerate()
-                    .any(|(i, c)| c.session.model.same_route_model(m) && self.running(i));
-                if ui
-                    .add_enabled(!active, Button::new("Remove"))
-                    .on_hover_text("Remove the profile only. Keys and history are unchanged.")
-                    .clicked()
-                {
-                    remove = Some(m.clone());
-                }
-                ui.add(Label::new(format!("{} · {}", m.provider.name(), m.id)).truncate());
-            });
-        }
-        if let Some(model) = remove {
-            self.prefs.forget_gateway(&model);
-        }
+        self.api_profiles(ui, |p| matches!(p, Provider::Direct(_)));
     }
 }

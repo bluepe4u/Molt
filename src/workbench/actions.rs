@@ -81,7 +81,7 @@ impl Action {
                 h.apply(root)?;
                 View::Diff(staged)
             }
-            Self::Create(tree, head) if tree.parent == root => {
+            Self::Create(mut tree, head) if tree.parent == root => {
                 return Ok(Effect::Created(tree.create(&head)?, tree));
             }
             Self::Create(_, _) => return Err("Wrong worktree parent.".into()),

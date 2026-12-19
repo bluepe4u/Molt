@@ -73,8 +73,16 @@ fn inline(line: &str, size: f32, c: Palette) -> LayoutJob {
         job.append(part, 0., format);
         rest = next;
     }
+    for section in &mut job.sections {
+        section.format.line_height = Some(leading(size));
+    }
     job
 }
+
+pub(super) fn leading(size: f32) -> f32 {
+    (size * 1.5).round()
+}
+
 // Lightweight lexical accents, not a parser. All sections reference the
 // original text; copy uses the source, not rendered labels or styling.
 fn code_job(code: &str, language: &str, size: f32, c: Palette) -> LayoutJob {
@@ -205,11 +213,17 @@ pub(super) fn command_row(
     let mut open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
     let (rect, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
     let p = ui.painter();
-    hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
-    if hit.hovered() || hit.has_focus() {
-        p.rect_filled(rect, 6., c.side);
-    }
-    if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+    named_button(ui, &hit, label);
+    row_fill(ui, &hit, open);
+    if hit
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(if open {
+            "Hide command details"
+        } else {
+            "Show command details"
+        })
+        .clicked()
+    {
         open = !open;
         ui.data_mut(|d| d.insert_temp(id, open));
     }
@@ -273,9 +287,13 @@ pub(super) fn show(ui: &mut Ui, body: &str, size: f32, c: Palette) {
     // Keep pathological responses from creating unbounded numbers of widgets.
     if body.len() > 65_536 || body.lines().take(801).count() > 800 {
         ui.add(
-            Label::new(RichText::new(body).size(size))
-                .wrap()
-                .selectable(true),
+            Label::new(
+                RichText::new(body)
+                    .size(size)
+                    .line_height(Some(leading(size))),
+            )
+            .wrap()
+            .selectable(true),
         );
         return;
     }
@@ -310,7 +328,7 @@ pub(super) fn show(ui: &mut Ui, body: &str, size: f32, c: Palette) {
                     ScrollArea::horizontal()
                         .id_salt(("code", line_no))
                         .auto_shrink([false, true])
-                        .show(ui, |ui| {
+                        .show_named(ui, "code", |ui| {
                             ui.add(
                                 Label::new(code_job(&code, language, size - 1.5, c))
                                     .extend()
@@ -382,14 +400,18 @@ pub(super) fn show(ui: &mut Ui, body: &str, size: f32, c: Palette) {
                 current = next;
             }
         } else if line.trim().is_empty() {
-            ui.add_space(4.);
+            // A blank paragraph before a heading should not double its top margin.
+            while lines.next_if(|(_, next)| next.trim().is_empty()).is_some() {}
+            if line_no > 0 && lines.peek().is_some_and(|(_, next)| !next.starts_with('#')) {
+                ui.add_space(ui.spacing().item_spacing.y * 2.);
+            }
         } else if line == "---" {
             ui.separator();
         } else if let Some((marks, label)) = line.split_once(' ')
             && matches!(marks, "#" | "##" | "###" | "####")
         {
             if line_no > 0 {
-                ui.add_space(9.);
+                ui.add_space(ui.spacing().item_spacing.y * 2.);
             }
             ui.add(
                 Label::new(RichText::new(label).font(bold(heading_size(size, marks.len()))))
@@ -415,7 +437,12 @@ pub(super) fn show(ui: &mut Ui, body: &str, size: f32, c: Palette) {
                 .vline(r.left() + 1., r.y_range(), Stroke::new(2_f32, c.edge));
         } else if let Some(bullet) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
             ui.horizontal_top(|ui| {
-                ui.label(" • ");
+                ui.label(
+                    RichText::new(" • ")
+                        .size(size)
+                        .line_height(Some(leading(size)))
+                        .color(c.muted),
+                );
                 ui.add(Label::new(inline(bullet, size, c)).selectable(true).wrap());
             });
         } else {
@@ -445,11 +472,6 @@ pub(super) fn preview(
                 .color(if interrupted { c.accent } else { c.muted })
                 .size(12.),
         );
-        if !view.summary.is_empty() {
-            ui.collapsing("Provider summary", |ui| {
-                ui.add(Label::new(&view.summary).selectable(true).wrap());
-            });
-        }
         if !view.text.is_empty() {
             // Even a complete-looking JSON script in a delta is never a review.
             if interrupted || view.text.trim_start().starts_with('{') {
