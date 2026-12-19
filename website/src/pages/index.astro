@@ -1,0 +1,66 @@
+---
+import Brand from '../components/Brand.astro';
+import Header from '../components/Header.astro';
+import Architecture from '../components/Architecture.astro';
+import Desktop from '../components/Desktop.astro';
+import Demo from '../components/Demo.astro';
+import Providers from '../components/Providers.astro';
+import QuickStart from '../components/QuickStart.astro';
+import Icon from '../components/Icon.astro';
+import '../styles/site.css';
+const repo = 'https://github.com/bluepe4u/Molt';
+const title = 'Molt — Freehand’s loop in Rust';
+const description = 'An independent desktop coding agent inspired by Microsoft Freehand. The model manages its context through one shell. You approve each script.';
+const sharePath = `${import.meta.env.BASE_URL}share.png`;
+const shareImage = Astro.site ? new URL(sharePath, Astro.site) : sharePath;
+---
+<!doctype html>
+<html lang="en" id="top">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <link rel="canonical" href="https://moltharness.dev/" />
+    <meta name="description" content={description} />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:image" content={shareImage} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Molt — Freehand’s loop in Rust. Pip the crab coding by the sea." />
+    {Astro.site && <meta property="og:url" content={Astro.url} />}
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" type="image/png" href={`${import.meta.env.BASE_URL}pip.png`} />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <Header repo={repo} />
+    <main id="main">
+      <section class="hero">
+        <div class="wrap">
+          <p class="label">Open source · In development</p>
+          <h1>Freehand’s<br /><span>loop in Rust.</span></h1>
+          <p class="intro">Molt is a native desktop coding agent built around <a href="https://github.com/microsoft/FreeHand">Microsoft Freehand’s</a> one-shell architecture. The model manages its context. You decide what runs.</p>
+          <div class="actions">
+            <a class="button primary" href="#quick-start">Build from source <Icon name="arrow" size={21} /></a>
+            <a class="button" href="#demo"><Icon name="terminal" size={20} /> Try the demo</a>
+          </div>
+        </div>
+        <img class="coast" src={`${import.meta.env.BASE_URL}coast.png`} alt="Pip the crab coding on a seaside cliff at sunset" width="848" height="232" fetchpriority="high" />
+      </section>
+      <Architecture repo={repo} />
+      <Desktop repo={repo} />
+      <Demo />
+      <Providers repo={repo} />
+      <QuickStart repo={repo} />
+    </main>
+    <footer class="wrap">
+      <Brand />
+      <span>Independent project inspired by <a href="https://github.com/microsoft/FreeHand">Microsoft Freehand</a></span>
+      <a href={`${repo}/blob/main/ROADMAP.md`}>Roadmap</a>
+      <a href={`${repo}/blob/main/CHANGELOG.md`}>Changelog</a>
+      <a href={`${repo}/blob/main/LICENSE`}>MIT license</a>
+    </footer>
+  </body>
+</html>

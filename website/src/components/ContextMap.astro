@@ -1,0 +1,70 @@
+---
+import { earlier } from '../harbor';
+const total = (logs: boolean) => earlier.reduce((n, row) => n + (logs || !row.logs ? row.entries.length : 0), 0);
+---
+<div class="compare" role="group" aria-label="Earlier entries in the Harbor conversation">
+  <div class="snapshots" role="group" aria-label="Compare the edit" hidden>
+    <button aria-pressed="false">Before</button>
+    <button aria-pressed="true">After</button>
+  </div>
+  <div class="columns" aria-live="polite" aria-atomic="true">
+    {['Your chat', 'Model context'].map((label, i) => (
+      <div class:list={['column', { working: i === 1 }]}>
+        <strong>{label}</strong>
+        <span class="count"><span class="original">{total(true)}</span>{i === 1 && <span class="trimmed">{total(false)}</span>} entries</span>
+        <ol aria-label={label}>
+          {earlier.map(({ label, entries, logs }) => (
+            <li class:list={[{ logs }]}>
+              <span>{label}</span>
+              {logs && <small>×{entries.length}</small>}
+            </li>
+          ))}
+        </ol>
+      </div>
+    ))}
+  </div>
+  <details>
+    <summary>Inspect the {total(true)} earlier chat entries</summary>
+    {earlier.map(({ label, entries }) => (
+      <div class="group">
+        <strong>{label}</strong>
+        {entries.map(text => <pre>{text}</pre>)}
+      </div>
+    ))}
+  </details>
+  <p>Counts exclude this request. If approved, the edit command and its result stay in both views.</p>
+</div>
+<style>
+  .compare { margin-top: 18px; font: 15px/1.4 'Geist Variable', sans-serif; }
+  .snapshots:not([hidden]) { display: flex; width: fit-content; margin: 0 auto 14px; padding: 3px; background: #101824; border-radius: 8px; }
+  button { padding: 8px 18px; border-radius: 6px; color: #d6dae2; font-weight: 600; }
+  button[aria-pressed=true] { background: #ff9979; color: var(--ink); }
+  .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .column { padding: 14px; border-radius: 10px; border: 1px solid #465368; background: var(--ink); }
+  strong { font-weight: 620; }
+  .count { display: block; margin-top: 3px; font: 13px/1.4 var(--mono); color: #cdd0d6; }
+  ol { margin: 12px 0 0; padding: 0; list-style: none; }
+  li { display: flex; align-items: center; justify-content: space-between; padding: 5px 9px; border-radius: 4px; background: #253247; border-left: 3px solid #a9bbd7; }
+  li + li { margin-top: 5px; }
+  .logs { color: #ffd0bc; border-color: #ff9874; background: #402f33; }
+  .working :is(strong, .count) { color: #a4dfc9; }
+  .working li:not(.logs) { border-color: #85dbb9; background: #1f393a; }
+  .trimmed, [data-after] .working .original { display: none; }
+  [data-after] .working .logs { visibility: hidden; max-height: 0; margin: 0; padding-block: 0; overflow: hidden; }
+  [data-after] .trimmed { display: inline; }
+  @media (prefers-reduced-motion: no-preference) {
+    .working .logs { max-height: 34px; transition: max-height .3s ease, margin .3s ease, padding .3s ease, opacity .22s ease; }
+    [data-after] .working .logs { opacity: 0; transition: opacity .15s, visibility 0s .15s, max-height .28s .12s, margin .28s .12s, padding .28s .12s; }
+  }
+  details { margin-top: 8px; }
+  summary { cursor: pointer; color: #ffb098; padding: 7px 0; }
+  .group { padding: 10px 0; border-top: 1px solid #465368; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 5px 0 0; font: 13px/1.5 var(--mono); color: #d6dae2; }
+  p { color: #bfcada; font-size: 14px; }
+  @media(max-width: 520px) {
+    .columns { gap: 6px; }
+    .column { padding: 9px 6px; }
+    .compare { font-size: 14px; }
+    li { font-size: 13px; padding-inline: 5px; }
+  }
+</style>

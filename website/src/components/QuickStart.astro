@@ -1,0 +1,101 @@
+---
+import Icon from './Icon.astro';
+const { repo } = Astro.props;
+const commands = [`git clone ${repo}.git`, 'cd Molt', 'cargo run --release --locked'];
+const platforms = [
+  ['macOS', 'Install Xcode Command Line Tools. Molt uses /bin/bash.'],
+  ['Windows', 'Use the Rust MSVC toolchain, Visual Studio C++ Build Tools and Windows PowerShell.'],
+  ['Linux', 'Use X11 or Wayland, OpenGL, /bin/bash and a desktop file portal with a backend for your desktop.'],
+];
+---
+<section id="quick-start">
+  <div class="wrap split">
+    <div>
+      <p class="label">Quick start</p>
+      <h2>Build from source.</h2>
+      <p>No installer yet. Start with Git 2.31+ and <a href="https://rustup.rs/">stable Rust</a>, then check your platform.</p>
+      <div class="platforms" role="group" aria-label="Platform requirements" hidden>
+        {platforms.map(([name], i) => <button aria-controls={`platform-${i}`} aria-pressed="false">{name}</button>)}
+      </div>
+      {platforms.map(([name, requirements], i) => (
+        <p id={`platform-${i}`}>
+          <noscript><strong>{name}: </strong></noscript>{requirements}
+          {name === 'Linux' && <a href={`${repo}#quick-start`}> Ubuntu packages</a>}
+        </p>
+      ))}
+      <a class="more" href={`${repo}#the-independent-harness`}>Use Molt without the desktop <Icon name="external" size={16} /></a>
+    </div>
+    <div class="steps">
+      <h3>1. Launch from your terminal</h3>
+      <p>These commands build the default branch. Its layout may differ from the <a href="#desktop">0.7 preview</a>.</p>
+      <div class="install">
+        <div class="tools">
+          <span><Icon name="terminal" /> Terminal</span>
+          <button hidden aria-label="Copy all commands"><Icon name="copy" size={16} /> <span>Copy all</span></button>
+        </div>
+        {commands.map((cmd, i) => (
+          <div class="row">
+            <pre><code>{cmd}</code></pre>
+            <button hidden aria-label={`Copy command ${i}: ${cmd}`}><Icon name="copy" size={16} /></button>
+          </div>
+        ))}
+      </div>
+      <div role="status"></div>
+      <h3>2. Inspect a change offline</h3>
+      <p>Choose <strong>Work in</strong> and open a trusted Git repository with local changes. Select the branch icon to inspect a diff. No account or model required.</p>
+      <p>Ready to chat? <a href="#providers">Choose a connection</a>.</p>
+    </div>
+  </div>
+  <img class="harbor" src={`${import.meta.env.BASE_URL}harbor-coast.png`} width="848" height="100" alt="Pip sails past the lighthouse in a red boat." loading="lazy" />
+</section>
+<script>
+  import { setupPanels } from '../panels';
+  setupPanels('.platforms');
+  const status = document.querySelector<HTMLElement>('.steps [role=status]')!;
+  const lines = Array.from(document.querySelectorAll<HTMLElement>('.install code'));
+  let timer: number;
+  document.querySelectorAll<HTMLButtonElement>('.install button').forEach((button, i) => {
+    if (!navigator.clipboard) return;
+    button.hidden = false;
+    button.onclick = async () => {
+      const selected = i ? [lines[i - 1]] : lines;
+      try {
+        await navigator.clipboard.writeText(selected.map(line => line.textContent).join('\n'));
+        status.textContent = i ? `Command ${i} copied.` : 'All commands copied.';
+      } catch {
+        status.textContent = 'Copy unavailable. Select the command text manually.';
+      }
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => status.textContent = '', 3000);
+    };
+  });
+</script>
+<style>
+  section { background: #ffebca; }
+  .split { padding-bottom: clamp(12px, 2vw, 32px); }
+  .harbor { width: 100%; height: clamp(126px, 12vw, 196px); display: block; image-rendering: pixelated; object-fit: cover; object-position: 50% bottom; }
+  @media (max-width: 420px) { .harbor { height: 99px; } }
+  p a { text-decoration: underline; text-underline-offset: 3px; }
+  .platforms:not([hidden]) { display: flex; gap: 4px; margin-top: 24px; }
+  .platforms button { padding: 12px clamp(10px, 2vw, 18px); border-radius: 8px; font-weight: 600; }
+  .platforms button:hover { background: var(--paper); }
+  .platforms button[aria-pressed=true] { color: var(--paper); background: var(--ink); }
+  .steps { min-width: 0; line-height: 1.55; }
+  h3 { margin: 0; font-size: 21px; letter-spacing: -.025em; }
+  .steps p { margin: 9px 0 16px; }
+  .install { border-radius: 14px; overflow: hidden; color: var(--paper); background: var(--ink); padding-bottom: 8px; }
+  .tools, .tools span, .row, .install button:not([hidden]) { display: flex; align-items: center; gap: 8px; }
+  .tools, .row { padding: 0 12px 0 20px; justify-content: space-between; }
+  .tools { background: #263041; min-height: 48px; margin-bottom: 8px; font-size: 14px; }
+  .install button { color: #ff9874; padding: 12px; }
+  .install button:hover { color: white; }
+  .install button:focus-visible { outline-offset: -3px; }
+  pre { margin: 0; padding-block: 7px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  code { font: 14px/1.6 var(--mono); }
+  [role=status] { min-height: 30px; font-size: 14px; }
+  @media(max-width: 540px) {
+    .tools, .row { padding: 0 5px 0 13px; }
+    code { font-size: 13px; }
+    .platforms button { font-size: 15px; }
+  }
+</style>

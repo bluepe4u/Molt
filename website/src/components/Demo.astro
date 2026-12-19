@@ -1,0 +1,212 @@
+---
+import Icon from './Icon.astro';
+import ContextMap from './ContextMap.astro';
+import { scenarios } from '../harbor';
+---
+<section id="how-it-works" class="night">
+  <div class="wrap split">
+    <div class="intro-demo">
+      <div class="demo-title">
+        <p class="label">Harbor demo</p>
+        <img src={`${import.meta.env.BASE_URL}pip-notes.png`} alt="" width="203" height="144" loading="lazy" />
+      </div>
+      <div id="story">
+        <h2>One shell. Your call.</h2>
+        <p>Inspect Harbor’s fix, run the test twice and decide which logs the model still needs.</p>
+        <p><strong>Run once</strong> sends the result to the model. <strong>Deny</strong> ends the request.</p>
+        <a class="more" href="#context">Try the context edit <Icon name="arrow" size={16} /></a>
+      </div>
+      <div id="context-intro" hidden>
+        <h2>Keep the chat.<br />Trim the context.</h2>
+        <p>The test passed twice. Can the model keep the findings and drop the raw logs?</p>
+      </div>
+    </div>
+    <div class="terminal" id="demo" tabindex="-1" aria-label="Interactive demo" role="region">
+      <div class="bar"><Icon name="terminal" /> Simulation · No commands run</div>
+      <div class="scenarios" role="group" aria-label="Choose a demo task" hidden>
+        {scenarios.map(({title}, index) => <button id={title.toLowerCase()} aria-pressed={index === 0 ? 'true' : 'false'} aria-controls={`task-${index}`}>{title}</button>)}
+      </div>
+      <noscript>Enable JavaScript to try the simulation.</noscript>
+      {scenarios.map(({task, steps, answer}, index) => (
+        <div class="session" id={`task-${index}`} hidden={index !== 0}>
+          <p><b>You</b> {task}</p>
+          {steps.map(({reason, script, output}, i) => (
+            <div class="step" hidden={i !== 0}>
+              <p><b>Model</b> {reason}</p>
+              <div class="command">
+                <pre>{script}</pre>
+                <small>/Projects/harbor · /bin/bash · 60 s</small>
+              </div>
+              <pre class="output" hidden>{output}</pre>
+            </div>
+          ))}
+          <div class="answer" hidden>
+            <p><b>Model</b> {answer}</p>
+          </div>
+        </div>
+      ))}
+      <p class="status" role="status" tabindex="-1"></p>
+      <div class="choices" hidden>
+        <button id="deny">Deny</button>
+        <button id="run">Run once <Icon name="arrow" size={16} /></button>
+        <button id="next" hidden><span></span><Icon name="arrow" size={16} /></button>
+        <button id="reset"><Icon name="reset" size={16} /> Reset</button>
+      </div>
+    </div>
+    <div class="support">
+      <div id="map" hidden><ContextMap /></div>
+      <aside>Approval covers the whole script. It runs with your permissions, as do the programs it starts. Molt is not a sandbox.</aside>
+    </div>
+  </div>
+</section>
+<script>
+  const stacked = matchMedia('(max-width: 1000px)');
+  const tasks = document.querySelector<HTMLElement>('.scenarios')!;
+  const choices = document.querySelector<HTMLElement>('.choices')!;
+  const deny = document.querySelector<HTMLButtonElement>('#deny')!;
+  const run = document.querySelector<HTMLButtonElement>('#run')!;
+  const reset = document.querySelector<HTMLButtonElement>('#reset')!;
+  const status = document.querySelector<HTMLElement>('.status')!;
+  const sessions = document.querySelectorAll<HTMLElement>('.session');
+  const buttons = tasks.querySelectorAll('button');
+  const next = document.querySelector<HTMLButtonElement>('#next')!;
+  const story = document.querySelector<HTMLElement>('#story')!;
+  const contextIntro = document.querySelector<HTMLElement>('#context-intro')!;
+  const map = document.querySelector<HTMLElement>('#map')!;
+  const comparison = map.querySelector<HTMLElement>('.compare')!;
+  const snapshots = map.querySelector<HTMLElement>('.snapshots')!;
+  const views = snapshots.querySelectorAll('button');
+  function snapshot(after: boolean) {
+    comparison.toggleAttribute('data-after', after);
+    views[0].setAttribute('aria-pressed', String(!after));
+    views[1].setAttribute('aria-pressed', String(after));
+  }
+  views[0].onclick = () => snapshot(false);
+  views[1].onclick = () => snapshot(true);
+
+  let selected = 0;
+  let approved = 0;
+
+  function render(denied = false) {
+    const session = sessions[selected];
+    const steps = session.querySelectorAll<HTMLElement>('.step');
+    const done = approved === steps.length;
+    steps.forEach((step, i) => {
+      step.hidden = i > approved;
+      step.querySelector<HTMLElement>('.output')!.hidden = i >= approved;
+    });
+    session.querySelector<HTMLElement>('.answer')!.hidden = !done;
+    run.hidden = deny.hidden = denied || done;
+    const editing = buttons[selected].id === 'context';
+    story.hidden = editing;
+    contextIntro.hidden = map.hidden = !editing;
+    snapshots.hidden = !editing || !done;
+    snapshot(editing && done);
+    next.hidden = !done || selected === buttons.length - 1;
+    if (!next.hidden) next.querySelector('span')!.textContent = `Next: ${buttons[selected + 1].textContent}`;
+    if (denied) status.textContent = editing ? 'Denied. Both views keep all earlier entries.' : 'Denied. Request ended.';
+    else if (done) status.textContent = editing ? 'Edit complete. Only the model’s context changed.' : 'Task complete.';
+    else status.textContent = `Review ${approved + 1} of ${steps.length}`;
+  }
+
+  function start(index: number) {
+    selected = index;
+    approved = 0;
+    map.querySelector('details')!.open = false;
+    sessions.forEach((session, i) => {
+      session.hidden = i !== index;
+      buttons[i].setAttribute('aria-pressed', String(i === index));
+    });
+    render();
+  }
+
+  function decide(allow: boolean) {
+    if (allow) approved++;
+    render(!allow);
+    status.focus({preventScroll: true});
+    if (!map.hidden && stacked.matches) {
+      status.scrollIntoView({block: 'start'});
+    } else choices.scrollIntoView({block: 'nearest'});
+  }
+  function select(index: number) {
+    start(index);
+    history.replaceState(null, '', `#${buttons[index].id}`);
+  }
+  function fromLink() {
+    const index = Array.from(buttons).findIndex(button => location.hash === `#${button.id}`);
+    if (index === -1 && location.hash !== '#demo') return;
+    start(Math.max(0, index));
+    // The anchor may have been hidden until the chapter buttons were enabled.
+    tasks.scrollIntoView({block: 'start'});
+  }
+  buttons.forEach((button, i) => button.onclick = () => {
+    select(i);
+    if (stacked.matches) tasks.scrollIntoView({block: 'start'});
+  });
+  next.onclick = () => {
+    select(selected + 1);
+    buttons[selected].focus({preventScroll: true});
+    tasks.scrollIntoView({block: 'start'});
+  };
+  run.onclick = () => decide(true);
+  deny.onclick = () => decide(false);
+  reset.onclick = () => {
+    start(selected);
+    buttons[selected].focus({preventScroll: true});
+    tasks.scrollIntoView({block: 'nearest'});
+  };
+  tasks.hidden = choices.hidden = false;
+  start(0);
+  fromLink();
+  window.addEventListener('hashchange', fromLink);
+</script>
+<style>
+  .split { grid-template-columns: minmax(0, 42fr) minmax(0, 53fr); row-gap: 0; grid-template-rows: auto 1fr; }
+  .demo-title { display: flex; align-items: center; gap: 18px; }
+  .demo-title img { width: 90px; height: auto; image-rendering: pixelated; }
+  .intro-demo p:not(.label) { color: #cdd0d6; font-size: 17px; line-height: 1.6; margin-top: 14px; }
+  .more { margin-top: 20px; color: #ffad90; }
+  .support { grid-column: 1; }
+  .scenarios, .scenarios button { scroll-margin-top: 80px; }
+  .status { scroll-margin-top: clamp(18px, 100vh - 550px, 154px); }
+  strong { color: var(--paper); font-weight: 620; }
+  aside { margin: 25px 0; padding-left: 18px; border-left: 3px solid #ff8862; font-size: 15px; line-height: 1.55; color: #cdd0d6; }
+  .terminal { grid-column: 2; grid-row: 1 / span 2; scroll-margin-top: 16px; align-self: start; border-radius: 15px; background: #1c2535; border: 1px solid #424b5c; font: 14px/1.55 var(--mono); box-shadow: 0 8px #0e1421; padding-bottom: 22px; }
+  .terminal [hidden] { display: none; }
+  .bar, .scenarios, .choices, button { display: flex; align-items: center; gap: 10px; }
+  .bar { padding: 16px 5%; color: #ffad90; font-size: 13px; background: #263041; border-radius: 14px 14px 0 0; }
+  .scenarios, .session, .status, .choices, noscript { margin: 0 5%; }
+  .scenarios { gap: 18px; border-bottom: 1px solid #485265; }
+  .scenarios button { padding: 12px 0; font-weight: 550; border-bottom: 2px solid transparent; }
+  button[aria-pressed=true] { color: #ff9979; border-color: currentColor; }
+  .scenarios button:hover, #reset:hover { color: #ffc7aa; }
+  .session p, .terminal .status { font-size: 14px; color: var(--paper); margin-block: 14px; }
+  .terminal .status { color: #b3bdce; }
+  b { color: #ff9874; margin-right: 6px; }
+  .command { padding: 13px 15px; background: var(--ink); border-radius: 7px; }
+  pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+  small { font-size: 13px; color: #b3bdce; display: block; margin-top: 6px; }
+  .output { border-left: 2px solid #7ec6a5; padding-left: 12px; color: #a4dfc9; margin-top: 12px; }
+  .choices { flex-wrap: wrap; }
+  .choices button { justify-content: center; padding: 9px 16px; min-height: 44px; border: 1px solid #788397; font-weight: 560; border-radius: 6px; }
+  #deny:hover { border-color: var(--paper); }
+  #run, #next { color: var(--ink); background: #ff8862; border-color: transparent; }
+  #run:hover, #next:hover { background: #ffa589; }
+  #reset { padding-inline: 0; border-color: transparent; margin-left: auto; }
+  @media(max-width: 1000px) {
+    .split { grid-template-columns: minmax(0,1fr); grid-template-rows: auto; }
+    .terminal { grid-row: auto; grid-column: 1; margin-top: 28px; }
+    .support { margin-top: 10px; }
+    .intro-demo p:not(.label) { font-size: 16px; }
+  }
+  @media(max-width: 420px) {
+    .scenarios, .scenarios button { scroll-margin-top: 58px; }
+    .command { padding: 10px; font-size: 13px; }
+    .bar { padding-block: 12px; gap: 6px; }
+    .bar :global(svg) { display: none; }
+    .scenarios { justify-content: space-between; gap: 0; }
+    .choices, .choices button { gap: 6px; font-size: 13px; }
+    .choices button { padding-inline: 10px; }
+    .choices :global(svg) { display: none; }
+  }
+</style>

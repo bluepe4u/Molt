@@ -1,0 +1,61 @@
+---
+import Icon from './Icon.astro';
+const { repo } = Astro.props;
+const options = ['Subscription', 'Local model', 'API key', 'Gateway'];
+---
+<section id="providers" class="wrap split">
+  <div>
+    <p class="label">Provider guide</p>
+    <h2>Connect a model.</h2>
+    <p>Choose a provider before your first message. Use separate chats to work with different providers side by side.</p>
+    <a class="more" href={`${repo}#what-leaves-your-machine`}>What leaves your machine? <Icon name="external" size={16} /></a>
+  </div>
+  <div class="guide">
+    <div class="routes" role="group" aria-label="How do you want to connect?" hidden>
+      {options.map((label, i) => <button aria-pressed="false" aria-controls={`route-${i}`}>{label}</button>)}
+    </div>
+    <div aria-live="polite">
+      <div id="route-0">
+        <h3>Claude Code or OpenAI Codex</h3>
+        <p>Use the official CLI for your plan. Already signed in? Select a supported model in a new chat.</p>
+        <p><strong>Claude Code:</strong> Sign in through the CLI with an eligible account.</p>
+        <p><strong>Codex:</strong> In Molt, open <strong>Settings → Models → OpenAI · ChatGPT</strong> and choose <strong>Sign in</strong>.</p>
+        <a class="more" href={`${repo}#connect-a-model`}>CLI setup and plan limits <Icon name="external" size={16} /></a>
+      </div>
+      <div id="route-1">
+        <h3>Ollama on your machine</h3>
+        <p>Start Ollama at <code>127.0.0.1:11434</code> and install a local model. For script proposals, choose one with tool support.</p>
+        <p>Select <strong>List models</strong> in Molt, then choose your model in a new chat. Requests go to your local Ollama server.</p>
+        <a class="more" href={`${repo}#connect-a-model`}>Ollama setup <Icon name="external" size={16} /></a>
+      </div>
+      <div id="route-2">
+        <h3>Anthropic, OpenAI or Gemini</h3>
+        <p>In <strong>Settings → Models → Direct API</strong>, save your provider key to the OS credential store and add a model. Only the provider’s official HTTPS endpoint receives the key.</p>
+        <p>API billing is separate from subscriptions. Each confirmation covers one message and its follow-up calls, never shell scripts.</p>
+        <a class="more" href={`${repo}/blob/main/docs/direct-api.md#set-up-a-model`}>Direct API setup <Icon name="external" size={16} /></a>
+      </div>
+      <div id="route-3">
+        <h3>Your own local gateway</h3>
+        <p>Your trusted loopback gateway handles provider authentication and billing. In <strong>Settings → Models → API gateways</strong>, add the protocol, port and model ID.</p>
+        <p>Molt never sends saved keys to a gateway. Confirm each message and its follow-up calls separately from scripts.</p>
+        <a class="more" href={`${repo}/blob/main/docs/api-gateways.md#configure-a-model`}>Gateway setup <Icon name="external" size={16} /></a>
+      </div>
+    </div>
+  </div>
+</section>
+<script>
+  import { setupPanels } from '../panels';
+  setupPanels('.routes');
+</script>
+<style>
+  .guide { min-width: 0; }
+  .routes:not([hidden]) { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 4px; border-radius: 12px; background: #ffebca; }
+  button { padding: 12px 4px; font-size: 15px; font-weight: 620; border-radius: 8px; }
+  button:hover { background: var(--paper); }
+  button[aria-pressed=true] { background: var(--ink); color: var(--paper); }
+  h3 { font-size: 24px; line-height: 1.2; letter-spacing: -.035em; margin: 26px 0 12px; text-wrap: balance; }
+  .guide p { line-height: 1.55; margin: 10px 0; }
+  code { font: .93em var(--mono); }
+  .guide .more { color: var(--rust); }
+  @media (max-width: 530px) { .routes:not([hidden]) { grid-template-columns: 1fr 1fr; } }
+</style>

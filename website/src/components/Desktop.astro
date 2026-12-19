@@ -1,0 +1,97 @@
+---
+import overview from '../assets/overview.webp';
+import projects from '../assets/projects.webp';
+import review from '../assets/review.webp';
+import staged from '../assets/staged.webp';
+import Walkthrough from './Walkthrough.astro';
+import Icon from './Icon.astro';
+const { repo } = Astro.props;
+const revision = '4e833cc096c4ef01ed313d646051406bba6c6727';
+const views = [
+  {
+    label: 'Overview', image: overview, maxWidth: 1152,
+    alt: 'Molt shows the harbor project, a chat about a retry limit, a test awaiting approval and the staged Rust diff.',
+    caption: 'Inspect the staged diff without sending it to the model.',
+  },
+  {
+    label: 'Projects', image: projects, maxWidth: 352,
+    alt: 'Three projects in the sidebar. The Retry limit chat in harbor is waiting for a decision.',
+    caption: 'The Retry limit chat is waiting for you. Switch projects without interrupting another task.',
+  },
+  {
+    label: 'Review', image: review, maxWidth: 672,
+    alt: 'Run cargo test stops_at_limit in /Projects/harbor using /bin/bash, with a 60-second limit. Deny or run once.',
+    caption: 'Check the test command, folder, shell and time limit before you decide.',
+  },
+  {
+    label: 'Git diff', image: staged, maxWidth: 720,
+    alt: 'Staged changes in src/retry.rs tighten the retry limit and add two tests. Each hunk has its own Unstage button.',
+    caption: 'The first change tightens the retry limit. The second adds two tests. Git writes pause during review.',
+  },
+];
+---
+<section id="desktop" class="wrap">
+  <p class="label">Native desktop</p>
+  <h2>Chat and Git, side by side.</h2>
+  <p class="lead">Harbor, our sample Rust project, retries once too often. Review the fix in <code>src/retry.rs</code>, then <a href="#repeat">decide whether to run the test</a>.</p>
+  <Walkthrough poster={overview.src} />
+  <div id="gallery">
+    <div class="views" role="group" aria-label="Workbench screenshot details" hidden>
+      {views.map(({label}, i) => <button aria-controls={`shot-${i}`} aria-pressed={i === 0 ? 'true' : 'false'}>{label}</button>)}
+    </div>
+    <div class="showcase" aria-live="polite">
+      {views.map(({label, image, maxWidth, alt, caption}, i) => (
+        <figure id={`shot-${i}`} hidden={i !== 0}>
+          <a class="shot" href={image.src} target="_blank" rel="noopener" aria-label={`Open full-size screenshot: ${label}`} style={`max-width:${maxWidth}px`}>
+            <img src={image.src} width={image.width} height={image.height} alt={alt} loading="lazy" />
+          </a>
+          <figcaption>{caption}</figcaption>
+          <a class="more" href={image.src} target="_blank" rel="noopener">View at full resolution <Icon name="external" size={16} /></a>
+        </figure>
+      ))}
+    </div>
+  </div>
+  <p class="credit"><a href={`${repo}/tree/${revision}`}>Molt 0.7 development preview</a> · 4e833cc</p>
+  <div class="size">
+    <strong>8.53 MiB</strong>
+    <div>
+      <p>Stripped macOS arm64 binary for this preview. No Electron or Python service. Excludes provider CLIs, local servers and model weights.</p>
+      <details>
+        <summary>How we measured it</summary>
+        <p>We built a clean <a href={`${repo}/tree/${revision}`}>4e833cc</a> source tree on macOS 26.3.1 with Rust 1.99.0 and <code>cargo build --release --locked --offline</code>. The executable was 8,943,856 bytes. This measures file size, not memory use.</p>
+      </details>
+    </div>
+  </div>
+</section>
+<script>
+  import { setupPanels } from '../panels';
+  setupPanels('.views', matchMedia('(max-width: 600px)').matches ? 2 : 0);
+</script>
+<style>
+  section { padding-top: clamp(68px, 7vw, 110px); text-align: center; }
+  .label { justify-content: center; }
+  code { font: .9em var(--mono); }
+  .lead { font-size: 18px; max-width: 38em; margin: auto; line-height: 1.55; text-wrap: balance; }
+  p a { text-decoration: underline; text-underline-offset: 3px; }
+  .views:not([hidden]) { display: flex; justify-content: center; margin: 28px auto 0; gap: 6px; }
+  button { padding: 11px 17px; border-radius: 8px; font-weight: 560; }
+  button:hover { background: #ffe7c6; }
+  button[aria-pressed=true] { background: var(--ink); color: var(--paper); }
+  figure { margin: 26px auto 0; }
+  .shot { display: block; margin: auto; border-radius: 14px; box-shadow: 0 5px #ec4c20, 0 14px 44px #502d1926; cursor: zoom-in; }
+  img { display: block; width: 100%; height: auto; border-radius: inherit; }
+  .credit { margin-top: 12px; font-size: 14px; text-wrap: balance; }
+  figcaption { margin-top: 31px; line-height: 1.5; text-wrap: balance; }
+  .size { margin-top: clamp(44px, 5vw, 75px); padding: 36px 0; border-top: 1px solid #cfc6b6; display: flex; align-items: center; justify-content: center; gap: 36px; }
+  .size strong { font-size: 39px; white-space: nowrap; letter-spacing: -.05em; }
+  .size div { max-width: 44em; text-align: left; font-size: 15px; line-height: 1.55; }
+  summary { cursor: pointer; font-weight: 620; margin-block: 8px; }
+  @media(max-width: 680px) {
+    .lead { font-size: 16px; }
+    .views:not([hidden]) { gap: 0; justify-content: space-around; }
+    button { font-size: 14px; padding: 11px 5px; }
+    .size { display: grid; gap: 12px; }
+    .size div { text-align: center; }
+  }
+  @media(max-width: 355px) { button { font-size: 13px; } }
+</style>

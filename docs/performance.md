@@ -1,5 +1,9 @@
 # Performance checks
 
+## Website preview — desktop file length
+
+The [0.7 workbench preview at 4e833cc](https://github.com/bluepe4u/Molt/tree/4e833cc096c4ef01ed313d646051406bba6c6727) is separate from this branch and is not a published release. On 2026-12-19, macOS 26.3.1 arm64, Rust 1.99.0, a clean source export built with `cargo build --release --locked --offline` produced a stripped `target/release/molt` of **8,943,856 bytes (8.53 MiB)** (`stat -f %z`). This is the native desktop file alone, without the capture fixture, provider CLIs, local servers or model weights. It does not measure download size, memory or CPU.
+
 ## Release size — measured
 
 macOS 26.3.1, arm64, Rust 1.99.0, `cargo build --release --locked`, Freehand Desktop 0.1.5. File lengths, **not** compressed downloads:

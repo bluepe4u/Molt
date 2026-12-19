@@ -1,0 +1,88 @@
+---
+import Icon from './Icon.astro';
+import task from '../assets/loop-0.png?url&inline';
+import model from '../assets/loop-1.png?url&inline';
+import review from '../assets/loop-2.png?url&inline';
+import shell from '../assets/loop-3.png?url&inline';
+const { repo } = Astro.props;
+const upstream = 'https://github.com/microsoft/FreeHand/tree/f0e2395f46d07c3b55b51c285fd200db9df9979c';
+const steps = [
+  [task, 'Your task', 'Molt sends your request to the model along with its working context, a description of the runtime and a usage meter.', 'explore', 'Explore a sample retry fix'],
+  [model, 'Model', 'The model can answer or propose a script. For example, it can drop old test logs from its context without deleting them from your chat.', 'context', 'Try a context edit'],
+  [review, 'Your review', 'Check the exact script, folder, shell and time limit. Even an identical script needs a new decision.', 'repeat', 'Review the same test twice'],
+  [shell, 'One shell', 'Molt runs the approved script and returns its output and exit status to the model. The model can then answer or propose another script.', 'explore', 'Follow the Git output'],
+];
+---
+<section id="architecture" class="night">
+  <div class="wrap">
+    <p class="label">Architecture</p>
+    <h2>How the loop works.</h2>
+    <p class="lead">Freehand and Molt give the model one shell tool. It can inspect code, run tests and even edit its own working context. Molt asks before each script.</p>
+    <div class="loop" role="group" aria-label="Explore the steps in Molt’s agent loop">
+      {steps.map(([icon, name], i) => (
+        <button aria-label={name} aria-pressed={i === 0 ? 'true' : 'false'} aria-controls={`detail-${i}`}>
+          <img src={icon} alt="" width="48" height="48" />{name}
+        </button>
+      ))}
+    </div>
+    <div class="return"><span>Output returns to the model</span></div>
+    <div class="details" aria-live="polite">
+      {steps.map(([, name, text, target, action], i) => <p id={`detail-${i}`}><b>{name}.</b> {text} <a href={`#${target}`}>{action}&nbsp;→</a></p>)}
+    </div>
+    <table>
+      <caption>How the implementations differ</caption>
+      <thead><tr><td></td><th scope="col"><a href={upstream}>Freehand <Icon name="external" size={14} /></a></th><th scope="col">Molt</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Agent runtime</th><td>Python</td><td>Rust</td></tr>
+        <tr><th scope="row">Desktop</th><td>Electron</td><td>Native Rust</td></tr>
+        <tr><th scope="row">Shell scripts</th><td>No approval prompt</td><td>Review each script</td></tr>
+      </tbody>
+    </table>
+    <p class="source">Based on <a href={upstream}>Freehand f0e2395</a> and <a href={`${repo}/blob/main/docs/implementation.md`}>Molt’s implementation notes</a>.</p>
+  </div>
+</section>
+<script>
+  import { setupPanels } from '../panels';
+  setupPanels('.loop');
+</script>
+<style>
+  .wrap { padding-block: clamp(58px, 5vw, 84px) clamp(64px, 7vw, 105px); }
+  .lead { max-width: 44em; font-size: 18px; line-height: 1.6; color: #d6dae2; }
+  .loop { display: grid; gap: 6%; grid-template-columns: repeat(4, 1fr); margin: 42px 0 0; }
+  .loop button { position: relative; display: flex; justify-content: center; align-items: center; gap: 13px; background: #202c3f; border: 1px solid #536073; box-shadow: 0 4px #0a101b; border-radius: 10px; font-weight: 600; padding: 20px 4px; }
+  .loop button:hover { border-color: var(--paper); }
+  .loop button[aria-pressed=true] { border-color: #ff8862; box-shadow: 0 4px #ff8059; }
+  .loop img { image-rendering: pixelated; }
+  .loop button:not(:last-child)::after { content: '→'; color: #ff9874; font: 28px var(--mono); position: absolute; left: 115%; transform: translateX(-50%); pointer-events: none; }
+  .return { position: relative; margin-left: 36.75%; width: 53%; height: 29px; border: 1px dashed #a2acbd; border-top: 0; text-align: center; color: #cdd0d6; font: 13px var(--mono); }
+  .return::before { content: '↑'; position: absolute; left: -6px; top: 0; font-size: 18px; line-height: 1; background: var(--ink); }
+  .return span { position: relative; top: 19px; background: var(--ink); padding: 0 10px; }
+  .details { margin: 35px 0 32px; min-height: 3.2em; line-height: 1.6; color: #cdd0d6; max-width: 55em; }
+  .details a { display: inline-block; color: #ffad90; text-decoration: underline; text-underline-offset: 3px; }
+  b, thead th:last-child { color: #ff9874; }
+  table { width: 100%; border-collapse: collapse; text-align: left; table-layout: fixed; }
+  caption { text-align: left; font-weight: 620; font-size: 22px; letter-spacing: -.035em; margin-bottom: 12px; }
+  td, th { padding: 13px 6px 13px 0; border-bottom: 1px solid #364153; font-weight: 450; }
+  td { color: #d6dae2; }
+  thead th { font-weight: 650; }
+  .source { margin-top: 18px; font-size: 14px; color: #b3bdce; }
+  .source a, a:hover { text-decoration: underline; text-underline-offset: 3px; }
+  @media(max-width: 960px) {
+    .loop button { flex-direction: column; font-size: 14px; }
+  }
+  @media(max-width: 600px) {
+    .lead { font-size: 16px; }
+    .loop { margin-top: 25px; gap: 20px 12%; grid-template-columns: 1fr 1fr; }
+    .loop button { padding: 10px 2px; gap: 4px; }
+    .loop button:not(:last-child)::after { font-size: 19px; left: 114%; }
+    .loop button:nth-child(2)::after { content: '↓'; left: 50%; top: 99%; }
+    .loop button:nth-child(3) { grid-column: 2; }
+    .loop button:nth-child(3)::after { content: '←'; left: -14%; }
+    .loop button:last-child { grid-column: 1; grid-row: 2; }
+    .return { border: 0; margin: 14px 0 0; width: 100%; height: auto; }
+    .return span { top: 0; padding: 0; }
+    .return::before { content: '↺ '; position: static; }
+    .details { margin-top: 14px; min-height: 8em; font-size: 15px; }
+    td, th { font-size: 14px; }
+  }
+</style>

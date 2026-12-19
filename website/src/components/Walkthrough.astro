@@ -1,0 +1,128 @@
+---
+import Icon from './Icon.astro';
+import captions from '../assets/harbor.vtt?url&no-inline';
+import text from '../assets/harbor.vtt?raw';
+const { poster } = Astro.props;
+const base = import.meta.env.BASE_URL;
+// One source for the timed captions and the always-available text alternative.
+const steps = text.trim().split(/\r?\n\r?\n/).slice(1).map(cue => ({
+  start: cue.slice(0, 12).split(':').reduce((seconds, part) => seconds * 60 + Number(part), 0),
+  time: cue.slice(3, 8), description: cue.slice(cue.indexOf('\n') + 1),
+}));
+---
+<div id="walkthrough">
+  <button hidden aria-expanded="false" aria-controls="film">
+    <Icon name="play" /><span>Watch Harbor · 0:40</span>
+  </button>
+  <noscript><a href={`${base}harbor.mp4`}>Watch Harbor (MP4, 0:40)</a></noscript>
+  <details>
+    <summary>Transcript</summary>
+    <ol>
+      {steps.map(step => <li data-start={step.start}><span>{step.time}</span> <span>{step.description}</span></li>)}
+    </ol>
+  </details>
+</div>
+<p>Native desktop with simulated replies and test output. Captions only.</p>
+<div id="film" hidden>
+  <div class="player">
+    <video controls muted playsinline preload="none" poster={poster} width="1600" height="1000" aria-label="Harbor: review a test and inspect the next model input">
+      <source src={`${base}harbor.mp4`} type="video/mp4" />
+      <source src={`${base}harbor.webm`} type="video/webm" />
+      <track kind="captions" src={captions} srclang="en" label="English" default />
+    </video>
+    <div class="caption">{steps[0].description}</div>
+  </div>
+  <p role="alert" hidden>Video unavailable. Read the transcript above or return to the screenshots.</p>
+  <a class="more" href="#context">Try editing the model’s context <Icon name="arrow" /></a>
+</div>
+<script>
+  const toggle = document.querySelector<HTMLButtonElement>('#walkthrough button')!;
+  const film = document.getElementById('film')!;
+  const video = film.querySelector('video')!;
+  // Safari can disable the native track. Inline captions use the transcript
+  // already in the HTML, even if the separate WebVTT request fails.
+  const caption = film.querySelector<HTMLElement>('.caption')!;
+  const cues = Array.from(document.querySelectorAll<HTMLElement>('#walkthrough li[data-start]'), item => ({
+    start: Number(item.dataset.start), text: item.lastElementChild!.textContent!,
+  }));
+  function showCue() {
+    const cue = cues.findLast(item => item.start <= video.currentTime);
+    if (cue && caption.textContent !== cue.text) caption.textContent = cue.text;
+  }
+  for (const event of ['timeupdate', 'seeking', 'seeked', 'play']) video.addEventListener(event, showCue);
+
+  // Fullscreen video cannot display its HTML siblings. Use native captions there.
+  const track = video.querySelector('track')!.track;
+  track.mode = 'hidden';
+  function fullscreen(active: boolean) {
+    track.mode = active ? 'showing' : 'hidden';
+    if (!active) showCue();
+  }
+  document.addEventListener('fullscreenchange', () => fullscreen(document.fullscreenElement === video));
+  video.addEventListener('webkitbeginfullscreen', () => fullscreen(true));
+  video.addEventListener('webkitendfullscreen', () => fullscreen(false));
+  const gallery = document.getElementById('gallery')!;
+  video.addEventListener('error', () => { film.querySelector('p')!.hidden = false; });
+  // Pages can return 200 instead of 206 for range requests. Buffer the small
+  // silent clip once on demand so all browsers can seek locally.
+  async function bufferClip() {
+    const source = Array.from(video.querySelectorAll('source')).find(s => video.canPlayType(s.type));
+    if (!source) return;
+    try {
+      const response = await fetch(source.src);
+      if (response.ok) video.src = URL.createObjectURL(await response.blob());
+    } catch {
+      // Leave the native source list available for direct playback.
+    }
+  }
+  let clip: Promise<void> | undefined;
+  toggle.hidden = false;
+  toggle.onclick = () => {
+    const show = film.hidden;
+    film.hidden = !show;
+    gallery.hidden = show;
+    toggle.setAttribute('aria-expanded', String(show));
+    toggle.querySelector('span')!.textContent = show ? 'Back to screenshots' : 'Watch Harbor · 0:40';
+    if (show) {
+      document.querySelector<HTMLDetailsElement>('#walkthrough details')!.open = false;
+      clip ??= bufferClip();
+      clip.then(() => {
+        if (!film.hidden) video.play().catch(() => {});
+      });
+      document.getElementById('walkthrough')!.scrollIntoView({ block: 'start' });
+    } else {
+      video.pause();
+    }
+  };
+</script>
+<style>
+  #walkthrough { margin: 22px auto 0; display: flex; justify-content: center; align-items: center; gap: 14px; flex-wrap: wrap; scroll-margin: 16px; }
+  button:not([hidden]) { display: inline-flex; gap: 7px; align-items: center; padding: 12px 17px; border-radius: 9px; background: var(--accent); font-weight: 640; }
+  button:hover { background: #ff8764; }
+  button[aria-expanded=true] :global(svg) { display: none; }
+  p { font-size: 14px; line-height: 1.5; text-wrap: balance; margin: 12px auto; }
+  details[open] { flex-basis: 100%; }
+  summary { cursor: pointer; font-size: 15px; padding: 10px 0; }
+  ol { list-style: none; max-width: 640px; text-align: left; margin: auto; padding: 0; }
+  li { display: flex; align-items: baseline; gap: 1em; font-size: 15px; padding-block: 8px; line-height: 1.5; }
+  li span:first-child { font: 14px var(--mono); color: var(--rust); }
+  .player { width: min(100%, 1152px, max(520px, (100svh - 242px) * 1.6)); margin: 18px auto 12px; overflow: hidden; border-radius: 14px; background: var(--ink); }
+  video { display: block; width: 100%; height: auto; background: #111; }
+  .caption {
+    display: grid;
+    align-content: center;
+    background: var(--ink);
+    border-top: 3px solid var(--accent);
+    color: white;
+    font-size: clamp(18px, 1.8vw, 25px);
+    line-height: 1.38;
+    font-weight: 560;
+    text-wrap: balance;
+    padding: 14px 16px;
+    min-height: calc(2lh + 31px);
+  }
+  @media (min-width: 610px) { .caption { white-space: pre-line; } }
+  @media (max-width: 470px) { .caption { min-height: calc(3lh + 31px); } }
+  @media (max-width: 360px) { .caption { min-height: calc(4lh + 31px); } }
+  @media (max-width: 420px) { button:not([hidden]) { font-size: 14px; padding-inline: 10px; } }
+</style>
