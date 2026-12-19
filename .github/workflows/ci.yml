@@ -53,9 +53,10 @@ jobs:
         run: Write-Output $PSVersionTable.PSVersion
       - run: cargo test --locked --no-default-features
       - name: Test harness, desktop interactions and visual baselines
+        id: desktop_tests
         run: cargo test --locked
       - name: Retain actual synthetic frames for comparison
-        if: always()
+        if: ${{ !cancelled() && steps.desktop_tests.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
           name: molt-visual-${{ runner.os }}
