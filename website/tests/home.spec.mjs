@@ -10,7 +10,7 @@ test('tab and home screen icons decode under the site base path', async ({ page 
   await page.goto(base);
   for (const region of ['header', 'footer']) {
     const logo = page.locator(region).getByRole('link', { name: 'Molt home' }).locator('img');
-    await expect(logo).toHaveAttribute('src', `${base}molt.svg`);
+    await expect(logo).toHaveAttribute('src', `${base}molt.png`);
     await logo.evaluate(img => img.decode());
     await expect(logo).toBeVisible();
   }

@@ -10,7 +10,7 @@ Static Astro site for the [Molt harness](../README.md), separate from the Rust b
 
 ## Tab and home-screen icons
 
-Use the [desktop icon source and export instructions](../assets/icons/README.md) for the favicon and Apple touch icon. The generator also copies the vector master to `public/molt.svg` for the header and footer. After building with `BASE_PATH=/Molt/`, run `BASE_PATH=/Molt/ npx playwright test -g 'tab and home screen'` to check the subdirectory links.
+Use the [desktop icon source and export instructions](../assets/icons/README.md) for the favicon and Apple touch icon. The generator also copies the 128 px tile to `public/molt.png` for the header and footer. After building with `BASE_PATH=/Molt/`, run `BASE_PATH=/Molt/ npx playwright test -g 'tab and home screen'` to check the subdirectory links.
 
 ## Desktop captures
 

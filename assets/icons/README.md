@@ -1,20 +1,20 @@
-# Pip at dusk
+# Laptop Pip
 
-![Pip waving](128.png) ![48 px](48.png) ![32 px](32.png) ![24 px](24.png) ![16 px](16.png)
+![Pip at sunrise](128.png) ![48 px](48.png) ![32 px](32.png) ![24 px](24.png) ![16 px](16.png)
 
-[Pip’s vector master](pip.svg) uses the desktop mascot’s coral shell, split claws and raised right claw. One glint balances the wave. At 24–32 pixels, omit the glint, reflections and third leg pair; at 16, draw the face and open pincers on the pixel grid in [the generator](../../scripts/icons.py). Check both light and dark backgrounds at actual size before accepting changes.
+The [transparent master](../pip.png) is a 192 × 144 cutout from Molt’s [coastal illustration](../../website/public/coast.png), with the original eyes, laptop prompt and motion lines. Keep its padding: the sprite generator turns the raised claw inward for the seated pose and uses the original gesture for the review cue. Adjust the eye and shoulder coordinates in [the generator](../../scripts/icons.py) if the drawing moves.
 
 ## Regenerate from the repository root
 
-On macOS with Python 3 and `iconutil`, in a disposable virtual environment:
+On macOS with `iconutil` and a Python virtual environment:
 
 ```sh
-python -m pip install Pillow==12.1.1 resvg-py==0.5.0
+python -m pip install Pillow==12.1.1
 python scripts/icons.py
 ```
 
-Commit the generated resources here and in `website/public` together. Neither Rust nor Astro runs the generator.
+Commit `assets/pip-poses.png`, the generated icons here and the matching files in `website/public` together. Neither Rust nor Astro runs the generator.
 
-- The standalone window, sidebar, setup guide and About panel share `128.png`. Linux installs the numbered PNGs into the `hicolor` theme; Windows embeds `Molt.ico` (16–256 px) into the executable and installer.
-- `Molt.icns` includes inset 1× and 2× Finder and Dock images. Let the installed Mac app use its bundle icon instead of replacing it at launch.
-- The [website](../../website/README.md#tab-and-home-screen-icons) uses the vector master as `molt.svg` in the header and footer, matching 16/32 px PNGs, a 16–48 px `favicon.ico`, and an opaque, square 180 px touch icon. The system applies its own corner mask.
+- The [sprite sheet](../pip-poses.png) has four columns. Row one contains rest, left, right and blink. Rows two and three show Pip opening the laptop at startup, from closed to upright in reading order. The lid pivots around the base at y=130. Row four lifts the claw from the keyboard to the review pose. The last row contains the intact scallop, the first crack and two halves. The native UI rotates the halves independently and moves between cells of a cached texture. Check the welcome wave on both backgrounds and with reduced motion enabled.
+- The standalone window, sidebar, setup guide and About panel use `128.png`. Linux installs numbered PNGs into `hicolor`. Windows embeds `Molt.ico` (16–256 px) in the executable and installer. `Molt.icns` includes inset 1× and 2× Finder and Dock images.
+- The [website](../../website/README.md#tab-and-home-screen-icons) uses the 128 px tile as `molt.png`, matching 16/32 px PNGs, a 16–48 px `favicon.ico` and an opaque 180 px touch icon. Inspect the hand-drawn 16 px version and the corrected prompt at 24–32 px at actual size.

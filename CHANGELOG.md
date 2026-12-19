@@ -7,7 +7,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 ### Project website
 
 - The production Pages address redirects to [moltharness.dev](https://moltharness.dev/), keeping paths and query parameters. Branch previews remain separate.
-- Look for the desktop icon in the website header and footer, browser tabs and saved home-screen shortcuts.
+- Look for pixel-art Pip at the laptop in the website header and footer, browser tabs and saved home-screen shortcuts.
 - Explore [Molt’s website](https://moltharness.dev/) to compare the agent loop with Microsoft Freehand, inspect full-resolution views of the 0.7 development workbench and follow Harbor’s retry fix from the staged diff to two test runs. Compare the model’s working context before and after a simulated edit without losing the original chat.
 - Watch a captioned 40-second Harbor walkthrough with offline sample replies, check the size of the pictured macOS build and follow platform-specific setup instructions to inspect a diff without a model.
 - Read walkthrough captions below the player, compare four model connection options and follow Pip from review notes to the harbor. On phones, diagram icons and inline captions load with the page even if the browser disables subtitles.
