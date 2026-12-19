@@ -6,7 +6,7 @@
 
 **An independent one-shell Rust harness with a native desktop.** Run conversations in parallel, inspect Git changes beside the chat and decide exactly which scripts can run.
 
-[Quick start](#quick-start) · [Features](#what-you-can-do) · [Recovery and worktrees](#recover-a-file-or-isolate-a-task) · [Harness](#the-independent-harness) · [Providers](#connect-a-model) · [Command approvals](#command-approvals) · [Privacy](#what-leaves-your-machine) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
+[Quick start](#quick-start) · [Features](#what-you-can-do) · [Terminal](#run-a-local-command) · [Recovery and worktrees](#recover-a-file-or-isolate-a-task) · [Harness](#the-independent-harness) · [Providers](#connect-a-model) · [Command approvals](#command-approvals) · [Privacy](#what-leaves-your-machine) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
 
 ![Molt showing project sessions, a one-time cargo test approval with checkpointing enabled, and a staged Rust diff](docs/workbench.png)
 
@@ -14,7 +14,7 @@
 
 Molt takes the one-shell idea from [Microsoft Freehand](https://github.com/microsoft/FreeHand) and builds it into a native desktop. Rust manages the transcript, model context and command execution. There’s no Electron runtime, Python service, Molt account or background agent to keep running.
 
-> **0.6.0 · In development.** Build from source. The macOS arm64 build has been tested locally. [CI](https://github.com/bluepe4u/Molt/actions) targets macOS, Windows and Linux. Live provider compatibility, cross-platform desktop testing and matched CPU/RAM comparisons are still being verified. There are no official installers yet.
+> **0.7.0 · In development.** Build from source. The macOS arm64 build has been tested locally. [CI](https://github.com/bluepe4u/Molt/actions) targets macOS, Windows and Linux. Live provider compatibility, cross-platform desktop testing and matched CPU/RAM comparisons are still being verified. There are no official installers yet.
 
 ## What you can do
 
@@ -24,6 +24,8 @@ Molt takes the one-shell idea from [Microsoft Freehand](https://github.com/micro
 | Make changes in parallel | **Git → Worktrees** | Create a separate chat, branch and sibling checkout from a reviewed commit. Track approvals and running tasks across projects in **Activity**. |
 | Understand a proposed edit | **Changes → Working diff** | Compare a file with the index. Review one hunk and stage it without staging unrelated edits. **Staged** shows what would go into a commit. |
 | Undo one file, not a whole task | **Changes → Recovery** | Opt in before approving a script. Compare tracked text before and after, then restore a single file if it still matches the recorded result. |
+| Run a command myself | **Terminal** · `⌘ 3` / `Ctrl 3` | Review the exact command and directory, run it once and answer prompts. Return to a running process from **Activity**. Terminal output stays out of the chat. |
+| Preview a development server | **Preview → Open in browser** | Enter the port of an existing local server. Molt opens the loopback address in your default browser without starting a server itself. |
 | Keep a review read-only | **Plan** in the composer | Provide the relevant text yourself. To allow a limited set of native reads instead, use **Auto inspect**. Neither mode grants blanket shell access. |
 | Check what the model will see | **Settings → Context → Inspect input** | Inspect the working conversation and draft locally. The visible history can be longer than the working context. |
 | Check costs and limits | **Settings → Usage** | Compare reported usage, API estimates and the hypothetical API value of subscription calls. **Plan limits** shows provider observations separately. |
@@ -47,7 +49,7 @@ To open a specific trusted folder, use `cargo run --release --locked -- "/path/t
 | Platform | Requirements |
 | --- | --- |
 | macOS | Xcode Command Line Tools and `/bin/bash`. |
-| Windows | Rust MSVC toolchain, Visual Studio C++ Build Tools and Windows PowerShell. For Claude Code, check its [Windows prerequisites](https://code.claude.com/docs/en/setup). |
+| Windows | Rust MSVC toolchain, Visual Studio C++ Build Tools and Windows PowerShell and a ConPTY-capable Windows version for Terminal. For Claude Code, check its [Windows prerequisites](https://code.claude.com/docs/en/setup). |
 | Linux | X11 or Wayland, OpenGL, `/bin/bash`, a desktop file portal and a portal backend for your desktop. |
 
 On Ubuntu, install the build and desktop dependencies:
@@ -225,7 +227,7 @@ Molt is named for the way a crab sheds its old shell. **Pip** splits the shell a
 
 - **Projects and sessions:** use the sidebar **+** to open a folder. Click the conversation title to rename, pin, copy or archive it. Right-click a sidebar conversation to manage it without switching chats. Go anywhere searches sessions, projects and actions, including archived chats. Open an archive to restore it. Use **Settings → Trash** to restore a trashed chat. **Activity** shows running tasks and pending approvals across chats. Use separate folders or worktrees to avoid conflicting edits.
 - **Conversation:** use the dots along the left edge to jump between turns. Assistant replies support headings, lists, inline emphasis, simple tables and copyable code fences. Proposals and shell output stay literal.
-- **Workbench:** open project actions in the upper right. Filter the current folder in Files. Terminal and web preview show the intended layout but do not launch anything. MCP servers, Skills and controls marked **Preview** are also inactive.
+- **Workbench:** open project actions in the upper right. Filter the current folder in Files. In completed replies, select a suggested source file to preview it locally. Nothing is attached until you choose **Add text to draft**. MCP servers and Skills are still placeholders.
 - **Git:** compare working and staged diffs, inspect history, stage or unstage files, commit the index and create or switch branches. Check the folder and arguments before **Apply once**. **Esc** cancels a pending Git confirmation first. Git may use local configuration and hooks.
 - **Usage:** Settings → Usage separates reported list prices from API estimates. The separate **API equivalent** shows the hypothetical API value of Claude Code and Codex activity, not fees, savings or quota. Expand a model for coverage, uncached input, cache reads/writes and reasoning included in output. For a shortcut, click **Plan limits** in the sidebar or the meter under the composer to review totals across saved chats, including archives, grouped by provider and model.
 
@@ -234,10 +236,21 @@ Molt is named for the way a crab sheds its old shell. **Pip** splits the shell a
 | New conversation | `⌘ N` | `Ctrl N` |
 | Go anywhere | `⌘ K` | `Ctrl K` |
 | Toggle sidebar | `⌘ B` | `Ctrl B` |
-| Files / Git / Terminal preview / Activity | `⌘ 1` … `⌘ 4` | `Ctrl 1` … `Ctrl 4` |
+| Files / Git / Terminal / Activity | `⌘ 1` … `⌘ 4` | `Ctrl 1` … `Ctrl 4` |
 | Settings | `⌘ ,` | `Ctrl ,` |
 | Send / insert a line | `Enter` / `Shift Enter` | `Enter` / `Shift Enter` |
 | Close dialog, stop or deny | `Esc` | `Esc` |
+
+### Run a local command
+
+Use **Terminal** when you want to run a test, answer a prompt or start a development server **without sending the result to a model**. This is a line-oriented terminal, not a second tool for the agent.
+
+1. Open a trusted project and press **⌘ 3** or **Ctrl 3**. Opening the panel starts nothing. Type a command such as `cargo test` in the local field, not the chat composer.
+2. Choose **Review command…**. Check the complete script, shell and project path, then choose **Run once** or **Cancel**. Enter alone never runs the draft. Every run, including a repeat, starts a fresh `/bin/bash` or Windows PowerShell process in the reviewed folder. A previous `cd` or `export` does not carry over.
+3. Use **Send line** to answer a running program. Input may be echoed; don’t enter secrets. **Interrupt** sends Ctrl+C. **Stop** ends the supervised job. Closing the drawer leaves it running; use **Activity → Running** to return. A running terminal blocks overlapping shell and workbench writes in this window. Use a separate worktree for independent edits.
+4. For a local server, switch to **Preview**, enter its port (for example `3000`) and choose **Open in browser**. Only `http://127.0.0.1:<port>/` is opened. Your browser handles cookies and redirects. Stop the server from Terminal when done.
+
+The terminal keeps the current screen and up to 1,000 scrollback rows per folder in memory. Chats in that folder share the panel. **Clear** discards the idle panel; restarting Molt does not restore it. There’s no raw keyboard forwarding, persistent interactive shell, timeout or automatic checkpoint. Commands run with your permissions and can affect files, use the network or start detached processes. Neither Stop nor quitting can undo those effects.
 
 ### Recover a file or isolate a task
 
@@ -269,7 +282,7 @@ A failed workspace action stays in its folder’s drawer. Read or select the ful
 
 The stripped macOS arm64 **0.5.0 client measured 8.10 MiB**, including the UI, fonts and harness. This excludes Claude Code, Codex, `curl`, gateways, local model servers and weights. See [measurements and methodology](docs/performance.md) for two matched macOS idle trials against Freehand and remaining qualification work.
 
-Recovery and parallel projects are in the current source. The [roadmap](ROADMAP.md) describes the upcoming developer workbench. This build does not include an embedded terminal, remote Git operations or installers. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
+The [roadmap](ROADMAP.md) tracks developer workbench qualification, packaging and compatibility. Remote Git operations and installers are not included. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
 
 ```sh
 cargo fmt --check

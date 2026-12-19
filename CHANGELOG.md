@@ -4,6 +4,12 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+### 0.7.0 developer workbench
+
+- Run a personally reviewed command in a project terminal with bounded scrollback, line input, resize, interrupt and Stop. Return to running terminals from Activity. Commands and output are separate from chat, checkpoints and session storage.
+- Open a chosen local server port in your system browser from Preview. Molt does not start a server or scan ports.
+- Open supported relative source paths mentioned in completed replies in the read-only Files panel. Attaching text remains a separate action.
+
 ### 0.6.0 recovery and parallel projects
 
 - Read full workspace errors in the drawer, even at minimum window size. Restore, checkpoint deletion and interrupted-copy reviews now describe the actual operation instead of a generic Git action.
