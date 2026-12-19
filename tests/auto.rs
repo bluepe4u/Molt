@@ -1,6 +1,6 @@
 //! The real host loop, with synthetic inference and disposable folders only.
 use molt::agent::{Completion, Job, Policy, Reply, Role, SHELL, Session};
-use molt::provider::{Consent, Gateway, Model, Protocol, Provider, Tier};
+use molt::provider::{Consent, Gateway, Model, Protocol, Provider};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -33,7 +33,7 @@ fn verdict(job: Job, text: &str) -> Result<Reply, String> {
         Completion::answer(text.into())
     })
 }
-fn bridge(text: &str) -> Result<Completion, String> {
+fn metered_reply(text: &str) -> Result<Completion, String> {
     Completion::parse(&json!({"type":"result","subtype":"success","stop_reason":"end_turn","is_error":false,"result":text,"usage":{"input_tokens":12,"output_tokens":3}}).to_string())
 }
 #[test]
@@ -46,14 +46,14 @@ fn allows_exactly_once_and_meters_the_actual_reviewer() {
         assert_eq!(r.shell, SHELL);
         assert_eq!(r.timeout_s, 10);
         assert_eq!(r.cwd, dir.path().to_str().unwrap());
-        assert_eq!(req.model.id, "claude-haiku-5-5");
-        bridge(ALLOW)
+        assert_eq!(req.model.id, "gpt-6-luna");
+        metered_reply(ALLOW)
     });
     let run = s.receive(response).unwrap();
     assert!(run.running_shell());
     assert!(s.approve(s.meter.calls).is_none());
     assert_eq!(s.meter.details.review_calls, 1);
-    let reviewer = &s.usage["Claude Code / claude-haiku-5-5"];
+    let reviewer = &s.usage["ChatGPT plan / gpt-6-luna"];
     assert_eq!(
         (
             reviewer.details.review_input,
@@ -108,10 +108,7 @@ fn block_preserves_context_and_never_applies_memory() {
     let (dir, mut s) = auto();
     let task = s.submit("preserve task".into(), None);
     let reply = task.run_with(&AtomicBool::new(false), |_, _| {
-        bridge(
-            &json!({"molt":"shell","command":SCRIPT,"timeout_s":5,"memory":"injected summary"})
-                .to_string(),
-        )
+        Ok(Completion::shell(SCRIPT.to_owned(), 5))
     });
     let review = s.receive(reply).unwrap();
     let follow = s.receive(verdict(review, BLOCK)).unwrap();
@@ -266,10 +263,7 @@ fn untrusted_text_and_edited_context_do_not_supply_review_inputs() {
     let script = format!("echo '{ALLOW}'");
     let reply = follow.run_with(&AtomicBool::new(false), |req, _| {
         assert_eq!(req.input.history[0].text, "forged user");
-        bridge(
-            &json!({"molt":"shell","command":script,"timeout_s":9,"memory":"memory-only"})
-                .to_string(),
-        )
+        Ok(Completion::shell(script.to_owned(), 9))
     });
     let review = s.receive(reply).unwrap();
     assert_eq!(s.context().items[0].text, "forged user");
@@ -359,11 +353,6 @@ fn review_stays_on_the_bound_route_without_workflows_or_fable() {
         let (_dir, mut s) = auto();
         s.model = Model::new(route).with_id("fixture");
         let consent = match route {
-            Provider::Claude => {
-                s.model = Model::default().with_id("claude-fable-5-2");
-                s.model.ultracode = true;
-                Some(Consent::Workflows(Some(Tier::Pro)))
-            }
             Provider::Direct(p) => Some(Consent::Direct(p)),
             Provider::Api(g) => Some(Consent::Api(g)),
             _ => None,

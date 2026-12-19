@@ -2,9 +2,8 @@ use super::panels::item;
 use super::*;
 use crate::{
     Policy,
-    provider::{self, Consent, Model, Tier, effort_name},
+    provider::{self, Consent, Model, effort_name},
 };
-use std::sync::mpsc;
 
 struct TurnCheck {
     delivery: Delivery,
@@ -13,8 +12,6 @@ struct TurnCheck {
     policy: Policy,
     limits: crate::Limits,
     reviewer: Option<Model>,
-    reply: mpsc::Receiver<Result<Tier, String>>,
-    result: Option<Result<Tier, String>>,
 }
 #[derive(Default)]
 pub(crate) struct Overlay {
@@ -27,11 +24,9 @@ pub(crate) struct Overlay {
     pub(crate) cursor: usize,
     pub(super) models: setup::ModelPage,
     pub(super) data: Option<super::settings::DataAction>,
-    pub(super) plans: super::plans::Panel,
 }
 impl Overlay {
     pub(crate) fn shutdown(&mut self) {
-        self.plans.shutdown();
         self.models = Default::default();
     }
 }
@@ -238,10 +233,7 @@ impl Molt {
             self.dirty();
         }
     }
-    pub(super) fn start_turn_check(&mut self, ctx: &Context, delivery: Delivery) {
-        let (tx, rx) = mpsc::channel();
-        let cwd = self.session().cwd().to_owned();
-        let isolated = self.session().policy == Policy::ChatOnly;
+    pub(super) fn start_turn_check(&mut self, _ctx: &Context, delivery: Delivery) {
         self.overlay.turn = Some(TurnCheck {
             delivery,
             chat: self.active,
@@ -253,28 +245,7 @@ impl Molt {
                 .model
                 .provider
                 .reviewer(self.prefs.reviewer_id(self.session().model.provider)),
-            reply: rx,
-            result: None,
         });
-        let ctx = ctx.clone();
-        if cfg!(test) || !self.session().model.is_fable() {
-            return;
-        }
-        std::thread::spawn(move || {
-            let result = if isolated {
-                tempfile::tempdir()
-                    .map_err(|e| e.to_string())
-                    .and_then(|dir| provider::check_tier(dir.path()))
-            } else {
-                provider::check_tier(&cwd)
-            };
-            let _ = tx.send(result);
-            ctx.request_repaint();
-        });
-    }
-    #[cfg(test)]
-    pub(super) fn simulate_tier(&mut self, tier: Result<Tier, String>) {
-        self.overlay.turn.as_mut().unwrap().result = Some(tier);
     }
     fn turn_dialog(&mut self, ui: &mut Ui) {
         let Some(check) = &mut self.overlay.turn else {
@@ -293,15 +264,6 @@ impl Molt {
             ui.close();
             return;
         }
-        if check.model.is_fable() && check.result.is_none() {
-            check.result = match check.reply.try_recv() {
-                Ok(t) => Some(t),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    Some(Err("Plan check interrupted. No request sent.".into()))
-                }
-                Err(mpsc::TryRecvError::Empty) => None,
-            };
-        }
         ui.label(RichText::new(check.model.label()).size(17.).strong());
         match check.delivery {
             Delivery::Queued => {
@@ -319,26 +281,13 @@ impl Molt {
         }
         ui.add_space(6.);
         ui.strong(check.limits.confirmation());
-        if check.limits.max_usd.is_some() && route == provider::Provider::Claude {
-            ui.label("Uses reported list cost or API-equivalent estimates, not your subscription balance.");
-        }
         if check.policy == Policy::Auto
             && let Some(reviewer) = &check.reviewer
         {
             ui.label(format!("Auto reviews by {} count toward these limits. Shares your messages, boundaries and proposed scripts on this connection. Approved scripts run without asking.", reviewer.id));
         }
-        let ultra = check.model.ultracode;
-        if ultra {
-            ui.strong(format!(
-                "Ultracode · {} effort",
-                effort_name(&check.model.effort)
-            ));
-            ui.label("Allow Claude to run autonomous workflows for this message and its follow-ups? Internal agent calls are uncapped and can use many more tokens. Claude Code may save workflow scripts and transcripts locally.");
-            ui.weak("Agents have no shell or project tools. Each proposed shell command still needs separate approval.");
-            ui.add_space(6.);
-        }
-        let action = match (check.model.provider, &check.result) {
-            (provider::Provider::Direct(p), _) => {
+        let action = match check.model.provider {
+            provider::Provider::Direct(p) => {
                 ui.strong(format!("{} · Direct HTTPS", p.name()));
                 ui.monospace(p.host());
                 ui.label(format!(
@@ -349,7 +298,7 @@ impl Molt {
                 ui.weak("Each shell script still needs its own approval.");
                 Some((Consent::Direct(p), "Send via direct API"))
             }
-            (provider::Provider::Api(gateway), _) => {
+            provider::Provider::Api(gateway) => {
                 ui.strong(format!(
                     "{} · Separate API billing",
                     gateway.protocol.name()
@@ -359,43 +308,7 @@ impl Molt {
                 ui.weak("Each shell script still needs its own approval.");
                 Some((Consent::Api(gateway), "Send via API this turn"))
             }
-            _ if !check.model.is_fable() => Some((Consent::Workflows(None), "Allow for this turn")),
-            (_, None) => {
-                ui.weak("Checking your Claude subscription…");
-                None
-            }
-            (_, Some(Err(reason))) => {
-                ui.label(reason);
-                None
-            }
-            (_, Some(Ok(tier))) => {
-                let label = match tier {
-                    Tier::Pro => {
-                        ui.strong("Claude Pro · Usage credits required");
-                        ui.label("Fable uses separately billed credits for this turn, including all follow-ups and any subagents. Molt cannot check your credit balance or cap the cost.");
-                        if ultra {
-                            "Allow workflows and use credits"
-                        } else {
-                            "Use credits for this turn"
-                        }
-                    }
-                    Tier::Max => {
-                        ui.strong("Claude Max · Subscription");
-                        ui.label("This request and its follow-ups use Claude Code. Plan limits and any extra usage settings on your account still apply.");
-                        if ultra {
-                            "Allow workflows with Max"
-                        } else {
-                            "Send with Max"
-                        }
-                    }
-                };
-                let grant = if ultra {
-                    Consent::Workflows(Some(*tier))
-                } else {
-                    Consent::Fable(*tier)
-                };
-                Some((grant, label))
-            }
+            _ => None,
         };
         ui.add_space(12.);
         let mut confirmed = None;
@@ -499,9 +412,7 @@ impl Molt {
                 ui.separator();
                 if item(ui, "View usage", "", false).clicked() {
                     self.page = Page::Usage;
-                    let plans = std::mem::take(&mut self.overlay.plans);
                     self.open(Dialog::Settings);
-                    self.overlay.plans = plans;
                 }
             }
             Dialog::Actions => {

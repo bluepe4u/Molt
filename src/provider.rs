@@ -1,40 +1,24 @@
 //! One inference per request. Only the harness can turn a proposal into a reviewed job.
 mod api;
-mod codex;
 pub use api::{Gateway, KeyAction, Profile, Protocol, verify};
-pub use codex::{CodexStatus, codex_connection};
-mod fable;
+pub use api::{PlanAction, PlanStatus, plan_connection};
 mod ollama;
-pub mod plans;
-mod workflow;
 use crate::{
     agent::{Delta, Limits, Sink},
     process::{Watch, capture, capture_live},
 };
-pub use fable::{Tier, check_tier};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-    sync::atomic::AtomicBool,
-    time::Duration,
-};
+use std::{path::PathBuf, process::Command, sync::atomic::AtomicBool, time::Duration};
 
 pub const RUNTIME: &str = include_str!("prompt.txt");
 pub(crate) const REVIEW: &str = include_str!("review.txt");
-pub(crate) const PROMPT: &str = concat!(
-    include_str!("prompt.txt"),
-    r#"
-To request the shell, reply with ONLY this JSON object (no fences):
-{"molt":"shell","command":"your script","timeout_s":60}
-Any other text is a final answer."#
-);
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Provider {
-    #[default]
+    // The CLI connection is history-only. Keyed Anthropic models use Direct or Api.
     Claude,
+    // Preserves the existing ChatGPT conversation tag. Requires new plan authorization.
+    #[default]
     OpenAI,
     // History-only selector from the abandoned direct sign-in preview.
     ChatGPT(u64),
@@ -45,11 +29,11 @@ pub enum Provider {
     Studio,
 }
 impl Provider {
-    /// Never change the billing route (including gateway port), enable Workflow,
+    /// Never change the billing route (including gateway port)
     /// or silently substitute another model after a failed review.
     pub fn reviewer(self, id: Option<&str>) -> Option<Model> {
         let default = match self {
-            Self::Claude => "claude-haiku-5-5",
+            Self::Claude => return None,
             Self::OpenAI => "gpt-6-luna",
             Self::Ollama => "qwen2.5-coder:7b",
             Self::Api(g) => g.protocol.default_reviewer(),
@@ -71,14 +55,14 @@ impl Provider {
             _ => None,
         }
     }
-    pub const ACTIVE: [Self; 3] = [Self::Claude, Self::OpenAI, Self::Ollama];
+    pub const ACTIVE: [Self; 2] = [Self::OpenAI, Self::Ollama];
     pub fn retired(self) -> bool {
-        matches!(self, Self::ChatGPT(_) | Self::Studio)
+        matches!(self, Self::Claude | Self::ChatGPT(_) | Self::Studio)
     }
     pub fn name(self) -> &'static str {
         match self {
             Self::Claude => "Claude Code",
-            Self::OpenAI => "OpenAI",
+            Self::OpenAI => "ChatGPT plan",
             Self::ChatGPT(_) => "ChatGPT preview (retired)",
             Self::Ollama => "Ollama",
             Self::Studio => "LM Studio",
@@ -118,14 +102,12 @@ impl Provider {
     pub fn instructions(self) -> &'static str {
         match self {
             Self::Claude => {
-                "Use the official Claude Code CLI. Run claude auth login and claude auth status in your terminal. Usage is billed by your CLI account."
+                "Claude Code text bridge retired. Choose an Anthropic API model with your own key."
             }
             Self::ChatGPT(_) => {
                 "Preview history only. Start a new chat with a supported connection."
             }
-            Self::OpenAI => {
-                "Open Settings → Models → Codex / ChatGPT to sign in with the official Codex CLI."
-            }
+            Self::OpenAI => "Open Settings → Models → ChatGPT plan and continue with ChatGPT.",
             Self::Ollama => {
                 "Start Ollama on 127.0.0.1:11434. Use List models to find installed tags. No models are downloaded by Molt."
             }
@@ -174,7 +156,7 @@ const CLAUDE: &[Pin] = &[
     ),
     ("claude-haiku-4-5", "Claude Haiku 4.5", &[], Earlier),
 ];
-// Codex CLI catalog, not evidence of plan access.
+// ChatGPT plan suggestions, not evidence of plan access.
 const OPENAI: &[Pin] = &[
     ("gpt-6.2-sol", "GPT-6.2 Sol", FULL, Current),
     ("gpt-6.3-astra", "GPT-6.3 Astra", FULL, Current),
@@ -208,7 +190,7 @@ pub struct Model {
 }
 impl Default for Model {
     fn default() -> Self {
-        Self::new(Provider::Claude)
+        Self::new(Provider::OpenAI)
     }
 }
 impl Model {
@@ -234,7 +216,7 @@ impl Model {
                 .all(|c| c.is_ascii_alphanumeric() || "_.-:/@".contains(c))
     }
     pub fn valid(&self) -> bool {
-        if matches!(self.provider, Provider::ChatGPT(_)) {
+        if matches!(self.provider, Provider::ChatGPT(_) | Provider::OpenAI) {
             return api::valid_id(&self.id)
                 && !self.ultracode
                 && (self.effort == "auto" || self.efforts().contains(&self.effort.as_str()));
@@ -406,7 +388,6 @@ pub(crate) enum NativeCall {
 #[derive(Debug, Default)]
 pub(crate) enum Intent {
     #[default]
-    Bridge,
     Answer,
     Shell {
         command: String,
@@ -516,10 +497,6 @@ pub fn executable(tool: &str) -> Result<PathBuf, String> {
     ]);
     if let Some(home) = std::env::home_dir() {
         paths.push(home.join(".local/bin"));
-        #[cfg(unix)]
-        if matches!(tool, "claude" | "codex") {
-            paths.push(home.join(".npm-global/bin"));
-        }
         #[cfg(windows)]
         if tool == "ollama" {
             paths.push(home.join("AppData/Local/Programs/Ollama"));
@@ -614,8 +591,6 @@ pub fn discover_ollama() -> Result<Vec<String>, String> {
 pub enum Consent {
     Api(Gateway),
     Direct(Protocol),
-    Fable(Tier),
-    Workflows(Option<Tier>),
 }
 impl Model {
     pub fn authorized(&self, grant: Option<Consent>) -> bool {
@@ -628,12 +603,7 @@ impl Model {
         if let Provider::Direct(p) = self.provider {
             return grant == Some(Consent::Direct(p));
         }
-        match grant {
-            Some(Consent::Api(_) | Consent::Direct(_)) => false,
-            None => !self.ultracode && !self.is_fable(),
-            Some(Consent::Fable(_)) => !self.ultracode && self.is_fable(),
-            Some(Consent::Workflows(tier)) => self.ultracode && self.is_fable() == tier.is_some(),
-        }
+        grant.is_none() && !self.ultracode
     }
 }
 
@@ -643,25 +613,12 @@ fn watch(provider: Provider, sink: Option<Sink>) -> Watch {
     let Some(emit) = sink else {
         return Watch::default();
     };
-    if provider == Provider::OpenAI {
-        return codex::preview(emit);
-    }
     Watch {
         stdout: Some(Box::new(move |line| {
             let Ok(frame) = serde_json::from_str::<Value>(line) else {
                 return;
             };
-            let kind = frame["type"].as_str();
-            let event = &frame["event"];
             let text = match provider {
-                Provider::Claude
-                    if kind == Some("stream_event")
-                        && frame["parent_tool_use_id"].is_null()
-                        && event["type"] == "content_block_delta"
-                        && event["delta"]["type"] == "text_delta" =>
-                {
-                    event["delta"]["text"].as_str()
-                }
                 Provider::Ollama
                     if frame["message"]["role"] == "assistant" && frame["error"].is_null() =>
                 {
@@ -707,131 +664,16 @@ pub(crate) fn ask(
 ) -> Result<Completion, String> {
     let reviewing = request.review.is_some();
     let sink = if reviewing { None } else { sink };
-    let prompt = if reviewing { REVIEW } else { PROMPT };
     let model = request.model;
-    let cwd = request.cwd;
-    let consent = request.consent;
     if cfg!(test) {
         return Err("Live providers disabled during tests".into());
     }
     match model.provider {
-        Provider::Claude => {
-            let cli = executable("claude")?;
-            if model.ultracode {
-                workflow::check_version(&cli, stop)?;
-            }
-            if let Some(Consent::Fable(tier) | Consent::Workflows(Some(tier))) = consent {
-                fable::verify(Some(tier), fable::status(&cli, cwd, stop)?)?;
-            }
-            ask_claude(
-                Command::new(cli),
-                model,
-                cwd,
-                CliInput {
-                    bytes: request.encoded,
-                    limits: request.limits,
-                },
-                stop,
-                sink,
-                prompt,
-            )
-        }
         Provider::Ollama => ollama::ask(request, stop, sink),
-        Provider::OpenAI => codex::ask(
-            model,
-            CliInput {
-                bytes: request.encoded,
-                limits: request.limits,
-            },
-            stop,
-            sink,
-            prompt,
-        ),
-        Provider::Api(_) | Provider::Direct(_) => api::ask(request, stop, sink),
-        Provider::ChatGPT(_) | Provider::Studio => Err(model.provider.instructions().into()),
-    }
-}
-
-pub(crate) fn ask_claude(
-    mut cmd: Command,
-    model: &Model,
-    cwd: &Path,
-    input: CliInput,
-    stop: &AtomicBool,
-    sink: Option<Sink>,
-    prompt: &str,
-) -> Result<Completion, String> {
-    // Legacy aliases must not be redirected to a billable Fable model by an environment override.
-    for var in [
-        "ANTHROPIC_DEFAULT_SONNET_MODEL",
-        "ANTHROPIC_DEFAULT_OPUS_MODEL",
-        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-    ] {
-        cmd.env_remove(var);
-    }
-    cmd.args(["--model", &model.id]);
-    if model.effort != "auto" {
-        cmd.args(["--effort", &model.effort]);
-    }
-    let workspace;
-    if model.ultracode {
-        workspace = tempfile::tempdir().map_err(|e| format!("Workflow workspace: {e}"))?;
-        cmd.current_dir(workspace.path())
-            .env("CLAUDE_CODE_SUBAGENT_MODEL", &model.id)
-            .env_remove("CLAUDE_CODE_EFFORT_LEVEL")
-            .arg("--settings")
-            .arg(json!({"ultracode":true,"availableModels":[model.id]}).to_string())
-            .args(["--allowedTools", "Workflow"]);
-    } else if prompt == REVIEW {
-        workspace = tempfile::tempdir().map_err(|e| format!("Reviewer workspace: {e}"))?;
-        cmd.current_dir(workspace.path());
-    } else {
-        cmd.current_dir(cwd);
-    }
-    cmd.args([
-        "-p",
-        "--output-format",
-        "stream-json",
-        "--tools",
-        if model.ultracode { "Workflow" } else { "" },
-        "--strict-mcp-config",
-        "--safe-mode",
-        "--restricted",
-        "--permission-prompts",
-        "none",
-        "--disable-slash-commands",
-        "--no-session-persistence",
-        "--system-prompt",
-        prompt,
-        "--verbose",
-    ]);
-    let watch = if !model.ultracode && sink.is_some() {
-        cmd.arg("--include-partial-messages");
-        watch(Provider::Claude, sink)
-    } else {
-        Watch::default()
-    };
-    let out = input
-        .capture(cmd, stop, watch)
-        .map_err(|e| format!("Claude Code: {e}"))?;
-    if !out.status.success() {
-        let detail = out
-            .stdout
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Completion>(line).ok())
-            .next_back()
-            .map(|c| c.result)
-            .unwrap_or(out.stderr);
-        return Err(format!(
-            "Claude Code ({}). Check `claude auth status`.\n{}",
-            out.status,
-            detail.trim()
-        ));
-    }
-    if model.ultracode {
-        workflow::parse(&out.stdout)
-    } else {
-        Completion::parse(&out.stdout)
+        Provider::OpenAI | Provider::Api(_) | Provider::Direct(_) => api::ask(request, stop, sink),
+        Provider::Claude | Provider::ChatGPT(_) | Provider::Studio => {
+            Err(model.provider.instructions().into())
+        }
     }
 }
 
@@ -869,22 +711,11 @@ mod tests {
             Delta::Text(text) => tx.send(text.to_string()).unwrap(),
             _ => panic!(),
         });
-        let mut claude = watch(Provider::Claude, Some(sink.clone())).stdout.unwrap();
-        for kind in ["thinking_delta", "input_json_delta", "text_delta"] {
-            claude(&json!({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":kind,"text":kind}}}).to_string());
-        }
-        let mut codex = watch(Provider::OpenAI, Some(sink.clone())).stdout.unwrap();
-        for line in include_str!("../tests/codex.jsonl").lines() {
-            codex(line);
-        }
         let mut ollama = watch(Provider::Ollama, Some(sink)).stdout.unwrap();
         ollama(
             r#"{"done":false,"message":{"role":"assistant","content":"part","thinking":"private"}}"#,
         );
-        assert_eq!(
-            rx.try_iter().collect::<Vec<_>>(),
-            ["text_delta", "ok", "part"]
-        );
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["part"]);
     }
     #[test]
     fn lists_only_valid_local_model_ids() {

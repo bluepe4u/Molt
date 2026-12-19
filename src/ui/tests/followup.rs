@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     Worker,
-    provider::{Consent, Tier},
+    provider::{Consent, Protocol},
 };
 use std::sync::{Arc, atomic::AtomicBool, mpsc};
 
@@ -25,7 +25,6 @@ fn reply(text: &str) -> Result<Reply, String> {
     let body = json!({"type":"result", "subtype":"success", "is_error":false, "stop_reason":"end_turn", "result":text});
     Completion::parse(&body.to_string()).map(Reply::Model)
 }
-const PROPOSAL: &str = r#"{"molt":"shell","command":"echo fixture","timeout_s":2}"#;
 
 #[test]
 fn three_background_sends_keep_independent_reviews_and_focus() {
@@ -48,7 +47,11 @@ fn three_background_sends_keep_independent_reviews_and_focus() {
     }
     let fresh = app.active;
     for (id, tx) in sends.into_iter().rev() {
-        tx.send(reply(PROPOSAL)).unwrap();
+        tx.send(Ok(Reply::Model(Completion::shell(
+            "echo fixture".into(),
+            2,
+        ))))
+        .unwrap();
         app.poll(&ctx);
         assert!(matches!(
             app.chats[&id].attention(),
@@ -64,7 +67,8 @@ fn three_background_sends_keep_independent_reviews_and_focus() {
 fn background_send_waits_for_confirmation_and_ignores_started_chats() {
     let (ctx, mut app) = fixture();
     let id = app.active;
-    app.chats[0].session.model = crate::Model::default().with_id("fable");
+    app.chats[0].session.model = Protocol::Anthropic.direct("fixture").unwrap();
+    app.prefs.gateways.push(app.chats[0].session.model.clone());
     app.chats[0].draft = "paid task".into();
     enter_with(&mut app, &ctx, Modifiers::COMMAND);
     assert!(app.dialog == Some(Dialog::ConfirmTurn));
@@ -74,8 +78,7 @@ fn background_send_waits_for_confirmation_and_ignores_started_chats() {
     assert!(app.workers.is_empty());
     frame(&mut app, &ctx, vec![]);
     enter_with(&mut app, &ctx, Modifiers::COMMAND);
-    app.simulate_tier(Ok(Tier::Pro));
-    click(&mut app, &ctx, "Use credits for this turn");
+    click(&mut app, &ctx, "Send via direct API");
     assert_ne!(app.active, id);
     assert_eq!(app.chats[&id].session.history[0].text, "paid task");
     let current = app.active;
@@ -104,7 +107,11 @@ fn queued_turn_waits_for_final_answer_in_its_own_chat() {
             .unwrap()
             .contains("next turn")
     );
-    tx.send(reply(PROPOSAL)).unwrap();
+    tx.send(Ok(Reply::Model(Completion::shell(
+        "echo fixture".into(),
+        2,
+    ))))
+    .unwrap();
     app.poll(&ctx);
     assert!(app.session().review().is_some());
     assert_eq!(app.session().history.len(), 1);
@@ -134,9 +141,12 @@ fn queued_turn_waits_for_final_answer_in_its_own_chat() {
 fn queue_does_not_reuse_turn_consent() {
     let (ctx, mut app) = fixture();
     let chat = &mut app.chats[0];
-    chat.session.model = crate::Model::default().with_id("fable");
-    chat.session
-        .submit("original".into(), Some(Consent::Fable(Tier::Max)));
+    chat.session.model = Protocol::Anthropic.direct("fixture").unwrap();
+    app.prefs.gateways.push(chat.session.model.clone());
+    chat.session.submit(
+        "original".into(),
+        Some(Consent::Direct(Protocol::Anthropic)),
+    );
     chat.draft = "needs confirmation".into();
     let tx = worker(&mut app, false);
     click(&mut app, &ctx, "Queue");
@@ -145,13 +155,11 @@ fn queue_does_not_reuse_turn_consent() {
     assert!(app.chats[0].needs_review() && app.workers.is_empty());
     app.chats[0].draft = "different draft".into();
     click(&mut app, &ctx, "Confirm queued…");
-    app.simulate_tier(Ok(Tier::Pro));
     click(&mut app, &ctx, "Cancel");
     assert!(app.workers.is_empty());
     assert_eq!(app.session().history.len(), 2);
     click(&mut app, &ctx, "Confirm queued…");
-    app.simulate_tier(Ok(Tier::Pro));
-    click(&mut app, &ctx, "Use credits for this turn");
+    click(&mut app, &ctx, "Send via direct API");
     assert_eq!(app.session().history[2].text, "needs confirmation");
     assert_eq!(app.chats[0].draft, "different draft");
     assert!(app.chats[0].queued.is_none());
@@ -170,12 +178,17 @@ fn queue_is_cancelable_and_never_released_by_denial_stop_or_bad_replies() {
                 click(&mut app, &ctx, "Undo queue");
                 tx.send(reply("done")).unwrap();
             }
-            "deny" => tx.send(reply(PROPOSAL)).unwrap(),
+            "deny" => tx
+                .send(Ok(Reply::Model(Completion::shell(
+                    "echo fixture".into(),
+                    2,
+                ))))
+                .unwrap(),
             "stop" => {
                 tx.send(reply("done")).unwrap();
                 app.stop();
             }
-            "malformed" => tx.send(reply(r#"{"molt":"shell"}"#)).unwrap(),
+            "malformed" => tx.send(Err("Invalid native function call".into())).unwrap(),
             _ => tx.send(Err("failed".into())).unwrap(),
         }
         app.poll(&ctx);
@@ -195,7 +208,10 @@ fn steering_during_execution_does_not_race_the_worker() {
     let (ctx, mut app) = fixture();
     let chat = &mut app.chats[0];
     chat.session.submit("first".into(), None);
-    chat.session.receive(reply(PROPOSAL));
+    chat.session.receive(Ok(Reply::Model(Completion::shell(
+        "echo fixture".into(),
+        2,
+    ))));
     chat.session.approve(1).unwrap();
     chat.draft = "after output".into();
     let tx = worker(&mut app, true);

@@ -47,15 +47,14 @@ Molt independently implements that approach. Instead of following a prescribed p
 | Preview a development server | **Preview → Open in browser** | Enter the port of an existing local server. Molt opens the loopback address in your default browser without starting a server itself. |
 | Keep a review read-only | **Plan** in the composer | Allow supported native project reads without shell execution. Choose **Chat only** to send no project data. |
 | Check what the model will see | **Settings → Context → Inspect input** | Inspect the working conversation and draft locally. The visible history can be longer than the working context. |
-| Check costs and limits | **Settings → Usage** | Compare reported usage, API estimates and the hypothetical API value of CLI calls. **Plan limits** shows provider observations separately. |
+| Check costs and limits | **Settings → Usage** | Compare reported usage, API estimates and the hypothetical API value of subscription calls. **Plan limits** shows provider observations separately. |
 | Keep a local copy | **Settings → Workspaces** | Export one conversation or save a manual backup. Recover chats into Trash without replacing the current workspace. These copies do **not** back up repository files. |
 
 ## Your first conversation
 
 Open a trusted folder with **⌘O / Ctrl+O**. On first run, **Explore files** works offline without an account. Choose **Set up models** to open **Settings → Models**, or **Not now** to keep typing. **Use here and for new chats** applies a model to the first empty chat and sets the default. If you’ve started a draft, changing the default leaves it alone.
 
-- **Codex / ChatGPT:** install the official Codex CLI. Use **Check sign-in** in the connection panel. Only **Sign in with Codex** opens a browser through the CLI.
-- **Claude Code:** a detected executable is not proof of sign-in. Use `claude auth login` in a terminal. After installing a tool, choose **Rescan tools**. Restart Molt if the system PATH changed.
+- **ChatGPT plan:** open **Settings → Models → ChatGPT plan → Check sign-in**, then **Continue with ChatGPT**. Finish in your browser and return to Molt. Choose **List plan models** to check available models, then **Choose model**. This is a new connection, not your Codex login.
 - **Ollama:** start the local server and choose **List models**. Molt uses `curl` to ask `127.0.0.1:11434` for model tags only on request. It never pulls weights.
 - **Direct API:** open the OS credential setup for Anthropic, OpenAI or Gemini. This is separate from subscription access. Configuring a key does not send a test prompt.
 
@@ -79,7 +78,7 @@ To open a specific trusted folder, use `cargo run --release --locked -- "/path/t
 | Platform | Requirements |
 | --- | --- |
 | macOS | Xcode Command Line Tools and `/bin/bash`. |
-| Windows | Rust MSVC toolchain, Visual Studio C++ Build Tools and Windows PowerShell and a ConPTY-capable Windows version for Terminal. For Claude Code, check its [Windows prerequisites](https://code.claude.com/docs/en/setup). |
+| Windows | Rust MSVC toolchain, Visual Studio C++ Build Tools and Windows PowerShell and a ConPTY-capable Windows version for Terminal. |
 | Linux | X11 or Wayland, OpenGL, `/bin/bash`, a desktop file portal and a portal backend for your desktop. |
 
 On Ubuntu, install the build and desktop dependencies:
@@ -109,9 +108,7 @@ Molt owns the loop, not the window or the model provider. It sends the working c
 | **Direct · Ollama** | Molt sends native chat messages and a single `shell` function to the local endpoint. Use a model supporting tools for Manual, Auto or Plan. Chat only sends no tool definition. Text that looks like JSON is still an answer. |
 | **Native API · [Direct HTTPS](docs/direct-api.md)** | Molt sends Anthropic Messages, OpenAI Responses or Gemini generateContent over verified HTTPS. A separate OS-stored API key and explicit per-turn confirmation are required. |
 | **Native API · [local gateway](docs/api-gateways.md)** | You supply a trusted gateway for upstream access. No subscription fallback; no OS-stored key is sent to a gateway. |
-| **Subscription bridge · Codex** | The official Codex CLI handles ChatGPT sign-in and inference. Molt checks login type before each request and rejects native tool events. |
-| **Subscription bridge · Claude Code** | Molt runs the outer loop and reviews scripts. The official Claude CLI handles inference and authentication, using a strict text proposal rather than the direct tool protocol. |
-| **Provider-assisted · Ultracode** | After confirmation, Claude Code can also orchestrate its own workflow agents. That inner loop is not the minimal Molt harness. |
+| **Native subscription · ChatGPT** | Molt sends OpenAI Responses directly using your authorized plan and credits. It offers one native shell function, never a CLI or a text-to-command parser. |
 
 **Try it without the desktop.** The [terminal example](examples/headless.rs) uses the same [Rust library](src/lib.rs), not a separate agent. The first command runs offline. The second requires a running local Ollama server, `curl` and the named model already installed. Substitute your own model and trusted folder.
 
@@ -120,7 +117,7 @@ cargo test --locked --no-default-features
 cargo run --locked --no-default-features --example headless -- qwen3-coder:30b . "List the top-level files and explain the layout."
 ```
 
-The example hosts one task in memory. Read the script, directory and timeout before typing the displayed `run N` confirmation. Each repeat needs another decision. Piped input cannot approve. No Claude Code, display server or Molt account is needed. For an offline replacement backend see [the harness tests](tests/harness.rs).
+The example hosts one task in memory. Read the script, directory and timeout before typing the displayed `run N` confirmation. Each repeat needs another decision. Piped input cannot approve. No display server or Molt account is needed. For an offline replacement backend see [the harness tests](tests/harness.rs).
 
 For compatibility the example defaults to 32 calls, no dollar threshold, 600 seconds per script, five minutes per inference and 2 MB input. To change a limit, put its flag and value before the route or model, for example `--max-calls 80 --command-timeout-max-s 3600`. Other flags: `--max-usd`, `--inference-idle-s`, `--inference-total-s`, `--max-input-bytes`.
 
@@ -136,43 +133,20 @@ Choose the provider **before the first message**. Each chat stays with that prov
 
 Click the model name in the composer to search by name, version or provider. Click a result or use **↑ / ↓** and **Enter** to apply it immediately. Pick a reasoning effort the same way by clicking the bar at the bottom. **Esc** closes the list without selecting anything. None of these actions sends the draft.
 
-Hover over a row to star it, or use **⌘D / Ctrl+D** on the highlighted result. The active provider comes first, then saved API profiles before other built-in choices. Group headings distinguish CLI billing, ChatGPT plan access, separate API billing and local models. Each group shows current models, with favorites and recent choices first within each generation. **More models** reveals older versions for that provider alone. Search includes older models even when collapsed; try `Opus 4.6`, `ChatGPT` or `Ollama`.
+Hover over a row to star it, or use **⌘D / Ctrl+D** on the highlighted result. The active provider comes first, then saved API profiles before other built-in choices. Group headings distinguish ChatGPT plan access, separate API billing and local models. Each group shows current models, with favorites and recent choices first within each generation. **More models** reveals older versions for that provider alone. Search includes older models even when collapsed; try `Opus 4.6`, `ChatGPT` or `Ollama`.
 
 | Provider | What to run | What to select in Molt |
 | --- | --- | --- |
-| [Claude Code](https://code.claude.com/docs/en/setup) | Install the current native CLI. Run `claude auth login`, then `claude auth status`. For a subscription, select an eligible Claude account rather than API billing. | Versioned Sonnet, Opus, Haiku and Fable choices, including older releases. Available effort levels vary by model. |
-| [Codex / ChatGPT](https://developers.openai.com/codex/cli/) | Install the official native Codex CLI. | **Settings → Models → Codex / ChatGPT → Check sign-in**. Choose a supported model. |
+| [ChatGPT plan](https://developers.openai.com/siwc/token-sharing-open-source) | No CLI or API key. Requires an eligible account and OS credential store. | **Settings → Models → ChatGPT plan**. Sign in and list the models offered to your account. |
 | [Direct HTTPS](docs/direct-api.md) | No CLI or gateway required. Use a provider API account. | **Settings → Models → Direct API**: save a key to the OS store, choose a model and add the profile. **Verify live…** is optional and may incur charges. |
 | [API gateways](docs/api-gateways.md) | Run a trusted loopback gateway with native API support and upstream authentication. | **Settings → Models → API gateways**: add the protocol, port and model ID, then pick the API group in a new chat. |
 | [Ollama](https://ollama.com/) | Start the local server at `127.0.0.1:11434` with an installed chat model. | Use **List models** to replace the example tags with your installed models. |
 
-Saved and built-in catalogs are not proof of access. A fresh install starts with Sonnet 5.5 at High. Older chats keep their saved aliases or exact model IDs. If the CLI rejects a version, choose one your account supports; Molt won’t retry with another model.
+A fresh profile starts with GPT-6.2 Sol at High. Built-in suggestions are not proof of access. Listing plan models requests only the catalog for your connected account. Your plan and credits can be consumed by replies, follow-ups and Auto review calls. Molt never retries through an API key. **Sign out** removes the renewable credentials locally and requests revocation. A single saved registration is supported; reauthorization checks the same identity.
 
-**Fable billing on the Claude Code route.** [Claude Code print mode can spend usage credits without prompting](https://code.claude.com/docs/en/model-config#fable-and-usage-credits). Molt checks `claude auth status --json` before sending. **Max** users review their subscription route. **Pro** users must explicitly choose **Use credits for this turn**. Consent covers that message and its follow-ups (within the displayed [message budget](#message-budgets), including non-Fable Auto reviews but excluding internal workflow calls), not the next message or any shell command. Cancel keeps the draft. Molt rechecks the tier before each call and blocks unverified plans, changed tiers and ambiguous API overrides. Claude controls actual limits, extra usage and charges; Molt cannot check a credit balance.
-
-<details>
-<summary>See the Pro confirmation with a simulated account</summary>
-
-<img src="docs/fable-review.png" width="450" alt="Claude Fable 5.2 asking a Pro user to confirm credit use for one turn">
-
-</details>
-
-**Ultracode.** On Claude Code 2.1.284+ and models supporting Extra high, toggle [Ultracode](https://code.claude.com/docs/en/model-config#adjust-effort-level) independently of effort. All displayed levels, including **Max**, remain selectable. Molt remembers the setting, not permission. Confirm each message to let Claude run [autonomous workflows](https://code.claude.com/docs/en/workflows) during that turn and its follow-ups. On Fable Pro, the same prompt also asks for credit consent. Cancel keeps your draft.
-
-Workflow agents reason over supplied context without native shell or file tools. Workflow consent does not approve shell commands. The chat’s [approval mode](#command-approvals) still applies. A workflow can make many internal calls, consume substantial tokens and leave scripts and transcripts under Claude Code’s data directory. Neither the Molt request limit nor its token goal caps that cost. Claude decides when to start a workflow; availability depends on your account and managed policies.
-
-**ChatGPT via Codex.** Use **Check sign-in** in **Settings → Models → Codex / ChatGPT**. If signed out, choose **Sign in with Codex** and keep the page open. The CLI owns the browser flow. Molt does not replace a different login or fall back to API billing. Each request uses an ephemeral, restricted Codex process in a temporary folder with native shell and file tools disabled. Model availability and actual plan use depend on your CLI account.
-
-**Tried the abandoned direct sign-in preview?** Its chats and drafts remain readable, never forwarded to Codex. Replace the default and start a new chat. See [preview cleanup](docs/versioning.md#storage-and-protocol-versions).
+**Upgrading:** Codex chats keep their model and history. To continue one, first connect ChatGPT in Molt. Claude Code, Ultracode, Studio and the earlier experimental ChatGPT slots are history only. Choose a supported default and start a new chat for a different connection. To use Claude, supply an Anthropic API key or a trusted API gateway. Molt does not use Claude.ai credentials. See [migration notes](docs/versioning.md#storage-and-protocol-versions).
 
 Ollama needs `curl` 7.76+ and unauthenticated loopback access. Molt doesn't download models or fall back to another service. Ollama does not use provider API keys. Model listing is on demand and sends no transcript.
-
-<details>
-<summary>See the model and effort picker</summary>
-
-<img src="docs/model-picker.png" width="384" alt="Claude Code and Codex models with Claude Opus 5.5 selected, Ultracode on, and effort set to Max">
-
-</details>
 
 ### Connections through 1.0
 
@@ -184,8 +158,8 @@ Open **Settings → Models**, or choose **Manage models** in the picker or Go an
 
 | Family | Subscription | API or local route |
 | --- | --- | --- |
-| Claude Code | Official CLI, using its configured account | Messages via direct HTTPS or gateway |
-| OpenAI / ChatGPT | Official Codex CLI with ChatGPT sign-in | Responses via direct HTTPS or gateway |
+| Anthropic | Not available | Messages via direct HTTPS or gateway |
+| OpenAI / ChatGPT | Native ChatGPT sign-in | Responses via direct HTTPS or gateway |
 | Gemini / Antigravity | Planned, subject to supported access | generateContent via direct HTTPS or gateway |
 | Ollama | Not required | Local Ollama server available |
 
@@ -196,21 +170,14 @@ Eligibility and promotional credits depend on the provider and account. Old LM S
 <details>
 <summary>See the connections in Settings → Models</summary>
 
-![Models settings with a default model, subscription and local connections, separate API billing, and Auto reviewer selectors](docs/connections.png)
+![Models settings with ChatGPT plan access, Ollama and separately billed API connections](tests/visual/missing-dark.png)
 
 </details>
 
 <details>
 <summary>How subscription status, plan limits and costs work</summary>
 
-On the Claude Code route, Molt starts a fresh `claude -p` process for each inference. It disables project customizations and built-in tools (except `Workflow` after explicit Ultracode confirmation), and requests no CLI session persistence. Use a CLI supporting `--safe-mode`, `--restricted` and `--permission-prompts none`. Managed organizational policies can still apply.
-
-Open **Plan limits** in the sidebar or **Settings → Usage**. Token counts and API-equivalent prices are separate from subscription allowances. Neither a token goal nor a displayed balance is a spending cap.
-
-- **Claude Code → Check account** checks sign-in and subscription tier. It does not refresh quota. The saved rate windows are anonymous observations from past requests and can span accounts. Use `/usage` in Claude Code for current limits. Claude controls eligibility, retention and billing; review [Anthropic’s terms](https://code.claude.com/docs/en/legal-and-compliance).
-- **ChatGPT plan → Manage usage** opens ChatGPT settings. Review the account’s limits and credits there.
-
-Neither action sends a prompt or starts a model. No polling. Refresh after switching accounts. Manual checks stay in memory only while this panel is open. Percentages disappear after 15 minutes or at reset. Missing reports mean unknown, not zero.
+Open **Plan limits** or **Settings → Usage**. The API-equivalent comparison is not a charge or remaining balance. **ChatGPT plan → Manage usage** opens ChatGPT settings. No status polling, automatic inference or subscription-to-API fallback.
 
 </details>
 
@@ -231,9 +198,9 @@ Automatic sharing in Manual is **on for new desktop profiles, off on upgrade**. 
 
 ### Message budgets
 
-In **Settings → General**, choose a call cap for each mode (1–1,000) and optionally an estimated dollar cap per message. Defaults are **32 calls** in Manual, Plan and Chat only, **200** in Auto. Auto reviews count toward the same total. Changes apply to new turns only. API, Fable and Workflow confirmations show the caps for that message and its follow-ups. A limit never approves spending or scripts.
+In **Settings → General**, choose a call cap for each mode (1–1,000) and optionally an estimated dollar cap per message. Defaults are **32 calls** in Manual, Plan and Chat only, **200** in Auto. Auto reviews count toward the same total. Changes apply to new turns only. API confirmations show the caps for that message and its follow-ups. A limit never approves spending or scripts.
 
-Molt stops with a notice at the first cap, before another command or call. It checks reported list costs or estimated API prices **after** each call. If you set a dollar cap and a price is unavailable, Molt stops rather than assuming a free call. CLI comparisons aren't subscription charges. A single call can exceed the estimate; use provider controls for hard spending limits.
+Molt stops with a notice at the first cap, before another command or call. It checks reported list costs or estimated API prices **after** each call. If you set a dollar cap and a price is unavailable, Molt stops rather than assuming a free call. Plan comparisons aren't subscription charges. A single call can exceed the estimate; use provider controls for hard spending limits.
 
 The model chooses **1–86,400 seconds** per proposed script. Review flags timeouts over 30 minutes. Each inference has **120 seconds idle** and **30 minutes total**. The [encoded input limit](docs/implementation.md#per-message-budgets) uses the catalog window with a safety margin (3 MB for a million tokens, 2 MB for unknown models).
 
@@ -255,7 +222,7 @@ Reviewers can make mistakes. Use **Manual** for sensitive work. A completed scri
 
 ### Live conversations
 
-The desktop shows **Receiving · Preview only** while an answer is in flight. For normal Claude Code requests this uses public text deltas. Ollama sends streamed chat frames. Codex previews completed assistant messages while waiting for turn completion. **Direct HTTPS and local gateways** stream public text via Anthropic Messages, OpenAI Responses and Gemini SSE. Ultracode still waits for a validated complete response. Molt never retries a paid call to change its transport.
+ChatGPT plan and keyed APIs stream visible text over HTTPS. Ollama streams local chat frames. OpenAI commentary appears in a separate preview card; only the completed native response can supply a call. Completion never treats JSON in assistant text as executable.
 
 - Scroll up without losing your place. **Jump to latest** or **⌘ / Ctrl + End** resumes following output. Copy fenced code separately from the reply. Colors are lightweight syntax hints, not validation.
 - Only a validated terminal reply can propose a command or update usage. A shell-shaped preview cannot start a review, native inspection or execution. Once a command starts, watch literal stdout and stderr lines. Expand the completed output to inspect and copy it. Timings and summaries stay local to this window.
@@ -279,7 +246,7 @@ Under **Settings → Workspaces**, when all jobs and reviews are idle:
 
 ## What leaves your machine?
 
-- **Subscription CLIs:** Claude Code and Codex manage their own logins. Molt does not import credentials or operate a login service.
+- **ChatGPT plan:** only **Continue with ChatGPT** starts sign-in. Molt opens OpenAI in your browser, listens briefly on `127.0.0.1` for the authorization callback, validates the signed identity and saves the connection in the OS credential store. Sign-in and renewal use `auth.openai.com`; catalog and inference use `api.openai.com`. No Codex files or accounts are imported.
 - **Direct API keys:** macOS Keychain, Windows Credential Manager or Linux Secret Service (requires an unlocked session keyring). Molt does not put API keys into chat snapshots, CLI arguments or gateway requests. [Credential storage and limitations](docs/direct-api.md#credential-storage).
 - **Model requests:** outside Chat only, the chosen provider receives the task, working directory, shell type, relevant conversation context, usage meter and any text you attach. Approved command results and native reads can include secrets. Check local servers’ upstream routing and retention settings, too.
 - **Workbench:** previewing a file or browsing a Git diff doesn't add it to the conversation. Choose **Add text to draft** to include a UTF-8 file up to 64 KiB. Review the draft before sending.
@@ -301,7 +268,7 @@ Molt is named for the way a crab sheds its old shell. **Pip** splits the shell a
 - **Conversation:** use the dots along the left edge to jump between turns. Assistant replies support headings, lists, inline emphasis, simple tables and copyable code fences. Proposals and shell output stay literal.
 - **Workbench:** open project actions in the upper right. Filter the current folder in Files. In completed replies, select a suggested source file to preview it locally. Nothing is attached until you choose **Add text to draft**. MCP servers and Skills are not supported.
 - **Git:** compare working and staged diffs, inspect history, stage or unstage files, commit the index and create or switch branches. Check the folder and arguments before **Apply once**. **Esc** cancels a pending Git confirmation first. Git may use local configuration and hooks.
-- **Usage:** Settings → Usage separates reported list prices from API estimates. The separate **API equivalent** shows the hypothetical API value of CLI activity, not fees, savings or quota. Expand a model for coverage, uncached input, cache reads/writes and reasoning included in output. For a shortcut, click **Plan limits** in the sidebar or the meter under the composer to review totals across saved chats, including settled chats, grouped by provider and model.
+- **Usage:** Settings → Usage separates reported list prices from API estimates. The separate **API equivalent** shows the hypothetical API value of subscription activity, not fees, savings or quota. Expand a model for coverage, uncached input, cache reads/writes and reasoning included in output. For a shortcut, click **Plan limits** in the sidebar or the meter under the composer to review totals across saved chats, including settled chats, grouped by provider and model.
 
 | Action | macOS | Windows / Linux |
 | --- | --- | --- |
@@ -349,9 +316,9 @@ A failed workspace action stays in its folder’s drawer. Read or select the ful
 
 | Symptom | Check |
 | --- | --- |
-| Executable not found | Molt searches absolute directories on `PATH` and `~/.local/bin`. Choose **Rescan tools** after installing `claude`, `codex`, `git` or `curl`. Restart if PATH changed. |
+| Executable not found | Molt searches absolute directories on `PATH` and `~/.local/bin`. Choose **Rescan tools** after installing `git` or `curl`. Restart if PATH changed. |
 | Auto keeps asking me to review | Check the reason above the script, the reviewer selected in **Settings → Models**, and whether another task is writing to the folder. Flagged scripts always require personal review. |
-| Claude Code rejects a flag or sign-in | Update the native CLI and check `claude auth status` in a terminal. Molt won't retry with weaker restrictions. |
+| ChatGPT plan unavailable | In **Settings → Models → ChatGPT plan**, check the connection and plan model list. Unlock your OS credential store. Sign in again if requested. No API fallback. |
 | Local model list is empty | Check the server port, loaded model and `curl --version`. Check `ollama list` and select **List models** again. |
 | Direct HTTPS fails | Check the OS credential store, API account and model ID. [Run an isolated check](docs/direct-api.md#verify-live) only if you accept potential charges. |
 | Gateway request fails | Verify the loopback port, provider-specific POST path, exact model ID and upstream access. A chat-completions-only proxy does not support OpenAI Responses. [Protocol requirements](docs/api-gateways.md#protocol-contract). |

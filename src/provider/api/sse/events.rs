@@ -130,6 +130,7 @@ pub(super) struct Responses {
     sequence: Option<u64>,
     text: bool,
     tool: bool,
+    commentary: bool,
 }
 impl Responses {
     fn event(&mut self, mut v: Value, out: &mut Preview<'_>) -> Event {
@@ -145,13 +146,34 @@ impl Responses {
                 self.id = Some(v["response"]["id"].as_str().ok_or(INVALID)?.to_owned());
             }
             "response.output_text.delta" => {
-                self.text = true;
-                out.text(v["delta"].as_str().ok_or(INVALID)?)?;
+                if !self.commentary {
+                    self.text = true;
+                    out.text(v["delta"].as_str().ok_or(INVALID)?)?;
+                }
             }
             "response.output_item.added" | "response.output_item.done" => {
                 match v["item"]["type"].as_str() {
                     Some("function_call") => self.tool = true,
-                    Some("message") => self.text = true,
+                    Some("message") if v["item"]["phase"] == "commentary" => {
+                        if self.text || self.tool {
+                            return Err(INVALID.into());
+                        }
+                        self.commentary = v["type"] == "response.output_item.added";
+                        if !self.commentary {
+                            let parts = v["item"]["content"].as_array().ok_or(INVALID)?;
+                            let text = parts
+                                .iter()
+                                .filter(|part| part["type"] == "output_text")
+                                .filter_map(|part| part["text"].as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            if out.key.is_some_and(|k| text.contains(k)) {
+                                return Err(INVALID.into());
+                            }
+                            (out.emit)(Delta::Progress(&text));
+                        }
+                    }
+                    Some("message") if !self.commentary => self.text = true,
                     Some("reasoning") => (),
                     _ => return Err(INVALID.into()),
                 }
@@ -178,7 +200,8 @@ impl Responses {
                     .as_array()
                     .and_then(|items| items.last())
                     .ok_or(INVALID)?;
-                if (self.text && last["type"] != "message")
+                if self.commentary
+                    || (self.text && last["type"] != "message")
                     || (self.tool && last["type"] != "function_call")
                 {
                     return Err(INVALID.into());

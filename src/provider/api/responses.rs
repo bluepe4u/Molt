@@ -14,9 +14,14 @@ pub(super) fn replay(
     reasoning: &[Value],
     args: &Args,
     result: &str,
+    plan: bool,
 ) {
     messages.extend_from_slice(reasoning);
-    messages.push(json!({"type":"function_call","call_id":id,"name":"shell","arguments":json!(args).to_string()}));
+    let mut call = json!({"type":"function_call","call_id":id,"name":"shell","arguments":json!(args).to_string()});
+    if plan {
+        call["namespace"] = "molt".into();
+    }
+    messages.push(call);
     messages.push(json!({"type":"function_call_output","call_id":id,"output":result}));
 }
 #[derive(Deserialize)]
@@ -57,6 +62,7 @@ enum Item {
         status: Option<String>,
     },
     Message {
+        phase: Option<String>,
         role: String,
         status: String,
         content: Vec<Part>,
@@ -90,7 +96,8 @@ pub(super) fn parse(model: &Model, text: &str) -> Result<Completion, String> {
                 arguments,
                 status,
             } if name == "shell"
-                && namespace.is_none()
+                && namespace.as_deref()
+                    == (model.provider == Provider::OpenAI).then_some("molt")
                 && status.as_deref().is_none_or(|s| s == "completed") =>
             {
                 check_id(&call_id)?;
@@ -98,12 +105,23 @@ pub(super) fn parse(model: &Model, text: &str) -> Result<Completion, String> {
                 break shell(model, args, Correlation::Responses { call_id, reasoning });
             }
             Item::Message {
+                phase,
                 role,
                 status,
                 content,
             } if role == "assistant" && status == "completed" => {
                 if content.iter().any(|p| p.kind != "output_text") {
                     return Err(INVALID.into());
+                }
+                match phase.as_deref() {
+                    Some("commentary")
+                        if !content.is_empty()
+                            && content.iter().any(|p| !p.text.trim().is_empty()) =>
+                    {
+                        continue;
+                    }
+                    Some("final_answer") | None => (),
+                    _ => return Err(INVALID.into()),
                 }
                 break Completion::answer(
                     content

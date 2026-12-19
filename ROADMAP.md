@@ -36,16 +36,11 @@ Keep the [Astro site](website/README.md) independent of the desktop build. Keep 
 
 ## Connection scope through 1.0
 
-Keep the catalog to four families: **Claude Code**, **OpenAI / ChatGPT**, **Gemini / Antigravity** and **Ollama**. The first three target separate subscription and API routes; Ollama stays local. A visible card is not support for a live connection.
-
-- **0.2 · Layout and controls:** separate the connection catalog from working model choices. Keep Claude Code, Codex and Ollama usable. Preserve LM Studio and retired preview history without a transport or silent migration.
-- **0.3–0.4 · Protocol and storage:** bind the chosen family and billing route to a new conversation. Require an explicit decision to change route, never retry on a paid API after a subscription limit, and keep credentials out of Molt’s snapshots. Test streams, failure states and cost reporting offline.
-- **0.5–0.7 · Integrations:** qualify the Anthropic, OpenAI and Google API paths and official subscription integrations independently. Verify supported provider access, billing source, tool restrictions, cancellation, and no implicit project sharing before enabling a route. No scraping subscription tokens or assuming API credits.
-- **0.8–1.0 · Qualification:** publish the tested account, CLI and platform matrix. Keep unsupported routes disabled, including when an official subscription path cannot enforce the one-shell contract. No fifth family before 1.0.
+Two hosted billing choices: a provider API key (including an explicitly configured native API gateway) or provider-authorized native subscription access. Ollama stays local. No subscription CLI fallback. Keep Claude Code, Studio and abandoned preview slots readable without dispatch. Do not add another subscription path without provider permission and an enforceable one-shell contract.
 
 ### 0.8 · Subscription access and first run
 
-Qualify official Claude Code and Codex CLI versions independently on each platform. Verify explicit Settings-only Codex sign-in, cancellation and login-type checks without importing credentials or enabling native tools. Keep direct APIs separately billed. Test unavailable and detected executables through both default-selection paths without sending a prompt. Preserve abandoned preview chats without dispatch or migration. Release remains blocked on the [signed native packages and manual accessibility matrix](docs/qualification-08.md).
+Qualify OpenAI’s local open-source plan sign-in independently on all three targets: cancellation, key-store failures, reauthorization, renewal, plan model selection, native Responses and sign-out. Verify plan and keyed billing never cross. One identity per installation for now; switching workspaces needs explicit per-chat binding before enabling multiple accounts. Retain the [signed native packages and manual accessibility matrix](docs/qualification-08.md) as release gates.
 
 ## 0.3.0 · Independent harness
 
@@ -69,13 +64,13 @@ All five rows remain release checks. P0 failures interrupt feature development. 
 
 ## 0.4.0 · Direct inference and provider contracts
 
-Add native message, usage and tool-result mapping for hosted APIs only where supported access and credential handling have been agreed. Keep the Claude Code bridge and provider-assisted workflows separate. No credential extraction, billing fallback or new provider families. **Exit test:** swap the adapter without changing the runner, review logic or editable context; verify native call IDs, malformed frames, request counts and cancellation against offline fixtures.
+Add native message, usage and tool-result mapping for hosted APIs only where supported access and credential handling have been agreed. Use native tool calls for both billing routes. No credential extraction, billing fallback or new provider families. **Exit test:** swap the adapter without changing the runner, review logic or editable context; verify native call IDs, malformed frames, request counts and cancellation against offline fixtures.
 
 [Direct HTTPS](docs/direct-api.md) uses the OS credential store; [local gateway profiles](docs/api-gateways.md) never receive these credentials. Model-specific effort and text rates are pinned in a 48-profile catalog. Both hosts use the same jobs. The [HTTP fixtures](tests/gateway.rs) exercise Anthropic Messages, OpenAI Responses and Gemini generateContent, including per-turn destination review, denial and tool result correlation. The desktop can remove a profile without moving or deleting its chats.
 
 **Deferred release qualification:** [GitHub issue #1](https://github.com/bluepe4u/Molt/issues/1) tracks live API inference, usage and OS credential testing with explicit account-holder consent. This does not block starting 0.5 development. Verify all three platforms. Test the OS-specific key storage lifecycle, live text and tool calls, usage and stop behavior independently. No automatic subscription-to-API switch.
 
-CLI usage has a separate [API-equivalent comparison](docs/direct-api.md#api-equivalent-for-cli-usage). Manual checks cover Claude sign-in and tier. Claude quota events remain anonymous observations. Link to ChatGPT settings for plan usage. Verify both CLIs with authorized accounts, including account changes and missing data; this is separate from the native inference exit test.
+Plan usage and historical CLI usage have a separate [API-equivalent comparison](docs/direct-api.md#api-equivalent-for-cli-usage). Link to ChatGPT settings for actual plan limits.
 
 ## 0.5.0 · Live conversations and context inspection
 
@@ -90,7 +85,7 @@ CLI usage has a separate [API-equivalent comparison](docs/direct-api.md#api-equi
 
 Include a read-only preview of the next model input and attachments. Add recovery, export, permanent deletion and backup retention controls before introducing checkpoints. Test an interrupted 0.2 migration and ensure old readers cannot rewrite new data.
 
-**Implementation status:** the desktop has text deltas for ordinary Claude Code and Ollama, completed Codex message items, SSE for native HTTPS and loopback API routes, and complete replies for Ultracode. No partial output is actionable. Offline checks include the cancellation race, scrollback and restoration, backup replacement and an [810 × 580 replay against 0.2](docs/performance.md#offline-live-conversation-replay). Live-provider and three-platform qualification remain distinct. The replay is not an OS-level CPU/RAM acceptance result.
+**Implementation status:** native Responses, Messages, Gemini and Ollama text previews, with separate progress for Responses commentary. No preview grants execution authority.
 
 ## 0.6.0 · Recovery and parallel projects
 

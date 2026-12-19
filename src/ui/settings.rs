@@ -61,11 +61,11 @@ fn comparison(ui: &mut Ui, d: &Details) {
         ui.strong("API equivalent");
         ui.label(RichText::new(equivalent_label(d)).strong());
         ui.weak(format!(
-            "{} of {} CLI calls",
+            "{} of {} plan / legacy calls",
             d.equivalent_calls, d.cli_calls
         ));
     });
-    ui.weak("CLI activity at API rates · Not a charge or plan limit");
+    ui.weak("Subscription activity at API rates · Not a charge or plan limit");
 }
 fn estimate_label(d: &Details) -> String {
     if d.estimated_calls > 0 {

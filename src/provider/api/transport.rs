@@ -36,12 +36,42 @@ pub(super) fn gateway(
     if g.protocol == Protocol::Anthropic {
         request = request.header("anthropic-version", "2023-06-01");
     }
-    execute(request, g.protocol, stop, sink, None, limits)
+    execute(request, Route::Api(g.protocol), stop, sink, None, limits)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Route {
+    Api(Protocol),
+    ChatGPT,
+}
+impl Route {
+    fn error(self, status: u16) -> String {
+        match self {
+            Self::ChatGPT => {
+                let hint = match status {
+                    401 => "Sign out and reconnect in Settings → Models → ChatGPT plan.",
+                    403 => "Check plan permissions and list the models available to this account.",
+                    429 => "Check your ChatGPT usage limits and credits.",
+                    300..=399 => "Redirect refused.",
+                    _ => "Check plan model availability and request limits.",
+                };
+                format!("ChatGPT plan returned HTTP {status}. {hint} No retry or API-key fallback.")
+            }
+            Self::Api(_) => {
+                let hint = match status {
+                    401 | 403 => "Check authentication and model access.",
+                    429 => "Check API quota or rate limits.",
+                    300..=399 => "Redirect refused.",
+                    _ => "Check the model, request limits and provider availability.",
+                };
+                format!("API returned HTTP {status}. {hint} No retry made.")
+            }
+        }
+    }
+}
 pub(super) fn execute(
     request: RequestBuilder,
-    p: Protocol,
+    route: Route,
     stop: &AtomicBool,
     sink: Option<Sink>,
     key: Option<&str>,
@@ -63,7 +93,7 @@ pub(super) fn execute(
             biased;
             _ = cancel => Err("Stopped".into()),
             _ = tokio::time::sleep(Duration::from_secs(limits.inference_total_s)) => Err("API total time limit reached. No retry made.".into()),
-            text = post(request, p, sink, key, Duration::from_secs(limits.inference_idle_s)) => text,
+            text = post(request, route, sink, key, Duration::from_secs(limits.inference_idle_s)) => text,
         }
     });
     rt.shutdown_background();
@@ -72,7 +102,7 @@ pub(super) fn execute(
 
 pub(super) async fn post(
     mut request: RequestBuilder,
-    p: Protocol,
+    route: Route,
     sink: Option<Sink>,
     key: Option<&str>,
     idle: Duration,
@@ -87,14 +117,12 @@ pub(super) async fn post(
         .map_err(|_| "API connection failed or timed out. No retry made.")?;
     let status = reply.status().as_u16();
     if status != 200 {
-        let hint = match status {
-            401 | 403 => "Check authentication and model access.",
-            429 => "Check API quota or rate limits.",
-            300..=399 => "Redirect refused.",
-            _ => "Check the model, request limits and provider availability.",
-        };
-        return Err(format!("API returned HTTP {status}. {hint} No retry made."));
+        return Err(route.error(status));
     }
+    let p = match route {
+        Route::Api(p) => p,
+        Route::ChatGPT => Protocol::OpenAI,
+    };
     let mime = reply
         .headers()
         .get("content-type")
@@ -115,6 +143,11 @@ pub(super) async fn post(
         }
         stream.finish()?
     } else {
+        if matches!(route, Route::ChatGPT) {
+            return Err(
+                "ChatGPT plan did not return a Responses stream. No command was approved.".into(),
+            );
+        }
         // A gateway can answer the very same POST with a complete JSON response.
         if sink.is_some() && !mime.eq_ignore_ascii_case("application/json") {
             return Err(INVALID.into());

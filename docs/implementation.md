@@ -2,6 +2,16 @@
 
 Design before implementation · desktop milestone 0.1
 
+## Current provider contract — native requests only (unreleased)
+
+This section supersedes prior CLI, text-proposal, login and first-run decisions below. The earlier milestone notes describe historical builds, not supported connections.
+
+- Hosted authentication is either a keyed API with the existing per-turn grant, or [OpenAI’s documented local open-source ChatGPT plan flow](https://developers.openai.com/siwc/token-sharing-open-source). Existing trusted gateway profiles relay native API calls without a Molt key. Ollama remains loopback-only. No CLI inference, login probes, tier checks, Workflow dispatch or text-to-command decoding. Do not use Claude.ai OAuth for third-party inference. Preserve retired selectors for reading history only. See [snapshot compatibility](versioning.md#storage-and-protocol-versions).
+- **Settings → Models → ChatGPT plan** checks local state without sending a prompt. Only **Continue with ChatGPT** opens the system browser and a five-minute, loopback-only callback at `/auth/callback`. Use dynamic registration, a stable per-install host URN, fresh state and nonce, S256 PKCE, the issued client ID, exact redirect URI and `https://api.openai.com/v1` resource. Verify RS256 via fixed OpenAI JWKS, issuer, audience, expiry, nonce and returning subject. Require the exact `chatgpt.tokens.use.direct` scope. Support one registered identity, not imported credentials or the retired preview slots.
+- Keep registration and rotating credentials in a dedicated OS credential service, `com.bluepe4u.Molt.chatgpt.v1`, separate from API keys. Publish the completed chunk generation last. Serialize refresh across processes with an empty lock file. Clear invalid grants. Sign-out removes local tokens and requests revocation. No browser, network or credential-store work on the render thread. No redirects, proxy credentials, retries or billing fallback. Explicit model discovery uses `GET /v1/models` and no project content.
+- Use `POST https://api.openai.com/v1/responses`, `stream:true`, `store:false`, one namespace containing only Molt’s strict shell function, no parallel tools. Review and Chat only define no tools. Commentary is a disposable progress event. Parse only the complete response at EOF, validate the call and replay `function_call_output` by ID. Never derive authority from preview text or the editable context. Apply existing review, budget and denial rules. No keyed-API confirmation grants plan access or vice versa.
+- Qualification: offline tests for OAuth callback binding, cancellation, scope checks, rotation failure, stream completion, denial replay and literal shell-shaped text. Real plan authorization, OS storage, catalog and provider compatibility require explicit separate qualification. Do not present offline results as live usage.
+
 ## Observations
 
 Inspected [Microsoft FreeHand at f0e2395](https://github.com/microsoft/FreeHand/tree/f0e2395f46d07c3b55b51c285fd200db9df9979c), especially `src/freehand/{prompt.md,runtime/agent.py,session.py,web/splash.js}`, `desktop/` and `docs/workbench.md`. The runtime gives the model one shell, a descriptive prompt, control of context and a meter. The UI adds conversation navigation, project selection and a workbench, not extra model tools. Upstream commands do **not** ask first.
@@ -222,7 +232,7 @@ A new, writable desktop profile may offer a non-modal setup strip in the first e
 
 Use original Pip artwork for installed identity, including small sizes. Match native window and launcher identities, sign the Mac bundle after adding resources, embed Windows executable metadata and ship Linux theme icons. Installation and removal must own only package resources. Test with synthetic tool directories, disposable profiles, and installed artifact checks.
 
-### 0.8 authentication and connection readiness (supersedes earlier account and quota behavior)
+### Historical 0.8 CLI authentication (superseded by the native provider contract)
 
 [Repository policy](../AGENTS.md) governs every build, including previews. No Molt-owned login, OAuth callback, client registration, credential import or token lifecycle. Subscription inference uses the official Claude Code or Codex CLI with the restrictions above. Only an explicit **Sign in with Codex** in Settings after a signed-out check may ask the official Codex CLI to open its own browser flow. Never start it from discovery, model selection, inference or a failed request. Keep checks cancellable and off the UI thread. Show only classified status, never raw output. Check ChatGPT login type again before each Codex inference. Link to ChatGPT usage settings instead of querying quotas. No automatic retries, credential switching or API fallback.
 

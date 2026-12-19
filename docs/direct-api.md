@@ -55,8 +55,8 @@ Estimated USD = `(uncached input × input rate + cache reads × read rate + cach
 
 ## API equivalent for CLI usage
 
-**Settings → Usage → API equivalent** compares observed Claude Code and Codex activity to standard API text prices. It is **not** a charge, amount saved, monthly allowance or plan utilization. It can overlap with provider-reported list prices, so the columns must not be added together. CLI activity may itself include usage credits, extra usage or provider-managed work. Only activity reported back to Molt is included.
+**Settings → Usage → API equivalent** compares ChatGPT plan and historical CLI activity to standard API text prices. It is **not** a charge, amount saved, monthly allowance or plan utilization. It can overlap with provider-reported list prices, so the columns must not be added together. CLI activity may itself include usage credits, extra usage or provider-managed work. Only activity reported back to Molt is included.
 
 The comparison uses per-request rates and the same cache and output accounting as the native cost estimate. Claude’s final per-model breakdown takes precedence when present; an unpriced component makes the whole request unpriced. Otherwise an exact catalog match for a single-model call is required. Workflow turns with no breakdown are not priced. Calls using unsupported aliases or missing token data stay out of the numerator. The displayed coverage counts newly tracked CLI calls. Older saved totals cannot be accurately repriced because request boundaries, tiers and subagent activity are unavailable.
 
-**Plan limits** separates saved anonymous Claude observations from manual checks. **Check account** reads Claude sign-in and tier, not quota. Use `/usage` in Claude Code for live limits. **ChatGPT plan · Manage usage** opens [ChatGPT settings](https://chatgpt.com/settings/usage) in the browser. Molt no longer queries Codex for ChatGPT quotas. No estimate or snapshot authorizes spending.
+**Plan limits** links to ChatGPT account settings. Any remaining Claude rate observations are historical, never an active quota check.

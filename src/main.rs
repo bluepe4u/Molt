@@ -1232,9 +1232,10 @@ mod tests {
         app.acknowledged = Some((kept, Instant::now()));
         let s = &mut app.chats[&kept].session;
         s.submit("keep me".into(), None);
-        let cmd = serde_json::json!({"molt":"shell","command":"echo pending","timeout_s":1});
-        let frame = serde_json::json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":cmd.to_string()});
-        s.receive(Completion::parse(&frame.to_string()).map(Reply::Model));
+        s.receive(Ok(Reply::Model(Completion::shell(
+            "echo pending".to_owned(),
+            1,
+        ))));
         // Even a malformed Trash selection cannot delete a live review.
         app.chats[&kept].trashed = true;
         app.new_chat(std::env::temp_dir().join("other"));

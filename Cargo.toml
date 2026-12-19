@@ -9,7 +9,7 @@ repository = "https://github.com/bluepe4u/Molt"
 [features]
 default = ["desktop"]
 desktop = [
-    "dep:indexmap", "dep:uuid", "dep:winresource", "dep:eframe", "dep:rfd", "dep:sha2", "dep:portable-pty", "dep:vt100", "dep:windows-sys", "dep:base64",
+    "dep:indexmap", "dep:winresource", "dep:eframe", "dep:rfd", "dep:portable-pty", "dep:vt100", "dep:windows-sys", "dep:webbrowser",
     "dep:mac-usernotifications", "dep:windows", "dep:zbus", "dep:futures-lite", "tokio/sync",
 ]
 
@@ -20,10 +20,14 @@ required-features = ["desktop"]
 
 [dependencies]
 indexmap = { version = "2", optional = true }
-uuid = { version = "1", features = ["v4", "serde"], optional = true }
+uuid = { version = "1", features = ["v4", "serde"] }
 portable-pty = { version = "0.9", optional = true }
 vt100 = { version = "0.18.1", default-features = false, optional = true }
-sha2 = { version = "0.10.9", optional = true }
+sha2 = "0.10.9"
+getrandom = "0.3"
+base64 = "0.22"
+jsonwebtoken = { version = "9.3.1", default-features = false }
+webbrowser = { version = "1.2", optional = true }
 eframe = { optional = true, version = "0.33.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
 process-wrap = { version = "11.1", features = ["std"] }
 rfd = { version = "0.15.4", optional = true }
@@ -43,7 +47,6 @@ winresource = { version = "0.1.34", default-features = false, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", optional = true, features = ["Data_Xml_Dom", "UI_Notifications", "Win32_System_WinRT"] }
-base64 = { version = "0.22", optional = true }
 windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 keyring = { version = "3.6.3", features = ["windows-native"] }
 

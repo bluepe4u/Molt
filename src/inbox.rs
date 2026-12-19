@@ -319,9 +319,10 @@ mod tests {
         app.chats[&other].pinned = false;
         let session = &mut app.chats[&other].session;
         session.submit("test".into(), None);
-        let proposal = serde_json::json!({"molt":"shell","command":"echo pending","timeout_s":1});
-        let reply = serde_json::json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":proposal.to_string()});
-        session.receive(agent::Completion::parse(&reply.to_string()).map(Reply::Model));
+        session.receive(Ok(Reply::Model(agent::Completion::shell(
+            "echo pending".to_owned(),
+            1,
+        ))));
         app.defer_chats(vec![idle, other], Some(999999));
         assert!(app.chats[&idle].in_inbox() && app.chats[&other].in_inbox());
         app.deadlines(500000);

@@ -67,8 +67,6 @@ fn complete(app: &mut Molt, idx: usize, result: Result<Reply, String>) {
     );
 }
 
-const REVIEW: &str = r#"{"molt":"shell","command":"echo private","timeout_s":2}"#;
-
 #[test]
 fn off_until_permission_and_no_saved_permission_or_coalescing_state() {
     let ctx = Context::default();
@@ -110,7 +108,11 @@ fn terminal_events_are_generic_and_click_navigates_only_by_id() {
     app.chats[0].title = "Hidden name".into();
     app.chats[0].named = true;
     app.chats[1].draft = "unsent".into();
-    complete(&mut app, 0, reply(REVIEW));
+    complete(
+        &mut app,
+        0,
+        Ok(Reply::Model(Completion::shell("echo private".into(), 2))),
+    );
     complete(&mut app, 1, Err("private output".into()));
     frame(&mut app, &ctx, false);
     let mut review = fake.next();
@@ -184,14 +186,22 @@ fn focus_coalescing_and_names_are_per_conversation() {
 #[test]
 fn stops_and_disabled_events_are_quiet() {
     let (mut app, ctx, fake) = fixture();
-    complete(&mut app, 0, reply(REVIEW));
+    complete(
+        &mut app,
+        0,
+        Ok(Reply::Model(Completion::shell("echo private".into(), 2))),
+    );
     app.stop();
     frame(&mut app, &ctx, false);
     app.prefs.notifications.failed = false;
     complete(&mut app, 0, Err("provider error".into()));
     frame(&mut app, &ctx, false);
     app.prefs.notifications.review = false;
-    complete(&mut app, 0, reply(REVIEW));
+    complete(
+        &mut app,
+        0,
+        Ok(Reply::Model(Completion::shell("echo private".into(), 2))),
+    );
     frame(&mut app, &ctx, false);
     assert!(fake.inbox.is_empty() && app.session().review().is_some());
 }

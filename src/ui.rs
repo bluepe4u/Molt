@@ -1,4 +1,4 @@
-mod codex;
+mod chatgpt;
 mod controls;
 mod dialogs;
 mod direct;
@@ -1191,7 +1191,7 @@ impl Molt {
         } else if model.provider.retired() {
             format!("{} · {}", model.provider.name(), model.label())
         } else if matches!(model.provider, crate::provider::Provider::OpenAI) {
-            format!("Codex · {}", model.label())
+            format!("ChatGPT · {}", model.label())
         } else if matches!(model.provider, crate::provider::Provider::Direct(_)) {
             format!("Direct API · {}", model.label())
         } else if matches!(model.provider, crate::provider::Provider::Api(_)) {
@@ -1218,9 +1218,9 @@ impl Molt {
             .size()
             .x;
         let mut caption = caption.as_str();
-        if model.provider == crate::provider::Provider::Claude
+        if model.provider == crate::provider::Provider::OpenAI
             && budget - name_width < if branch == "Git" { 54. } else { 94. }
-            && let Some(short) = caption.strip_prefix("Claude ")
+            && let Some(short) = caption.strip_prefix("ChatGPT · ")
         {
             caption = short;
             name_width = p.layout_no_wrap(short.into(), font.clone(), c.ink).size().x;
@@ -1399,14 +1399,6 @@ impl Molt {
             "Esc stops"
         } else if self.session().model.provider.protocol().is_some() {
             "API billing · Confirm before sending"
-        } else if self.session().model.ultracode {
-            if self.session().model.is_fable() {
-                "Ultracode · Fable billing review"
-            } else {
-                "Ultracode · Confirm before sending"
-            }
-        } else if self.session().model.is_fable() {
-            "Fable · Max or Pro usage credits"
         } else if self.session().history.is_empty() {
             if cfg!(target_os = "macos") {
                 "Enter sends · ⌘Enter sends in background · Shift+Enter new line"
@@ -1750,9 +1742,10 @@ mod tests {
         let (ctx, mut app) = fixture();
         let session = &mut app.chats[0].session;
         session.submit("fixture".into(), None);
-        let text = json!({"molt":"shell","command":"echo fixture","timeout_s":4});
-        let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
-        session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+        session.receive(Ok(Reply::Model(Completion::shell(
+            "echo fixture".to_owned(),
+            4,
+        ))));
         frame(&mut app, &ctx, vec![key(Key::N, Modifiers::COMMAND)]);
         assert_eq!(app.active, app.chats[1].id);
         assert!(!app.busy());
@@ -1774,9 +1767,10 @@ mod tests {
         let kept = app.active;
         let session = &mut app.chats[&kept].session;
         session.submit("fixture".into(), None);
-        let text = json!({"molt":"shell","command":"echo fixture","timeout_s":4});
-        let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
-        session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+        session.receive(Ok(Reply::Model(Completion::shell(
+            "echo fixture".to_owned(),
+            4,
+        ))));
         app.open(Dialog::Settings);
         app.page = Page::Trash;
         click(&mut app, &ctx, "Empty Trash…");
@@ -1864,9 +1858,10 @@ mod tests {
         let session = &mut app.chats[0].session;
         session.submit("offline".into(), None);
         let command = "echo '**literal**'";
-        let proposal = json!({"molt":"shell","command":command,"timeout_s":86400});
-        let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":proposal.to_string()});
-        session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+        session.receive(Ok(Reply::Model(Completion::shell(
+            command.to_owned(),
+            86400,
+        ))));
         draw(&mut app, 1., vec![]);
         draw(&mut app, 1., vec![key(Key::F6, Modifiers::NONE)]);
         for scale in scales {
@@ -1924,9 +1919,10 @@ mod tests {
         );
         let session = &mut app.chats[0].session;
         session.submit("offline".into(), None);
-        let text = json!({"molt":"shell","command":"echo literal **review**","timeout_s":4});
-        let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
-        session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+        session.receive(Ok(Reply::Model(Completion::shell(
+            "echo literal **review**".to_owned(),
+            4,
+        ))));
         frame(&mut app, &ctx, vec![]);
         frame(&mut app, &ctx, vec![key(Key::F6, Modifiers::NONE)]);
         let tree = frame(&mut app, &ctx, vec![])
@@ -1956,9 +1952,10 @@ mod tests {
             let (ctx, mut app) = fixture();
             let session = &mut app.chats[0].session;
             session.submit("fixture".into(), None);
-            let text = json!({"molt":"shell","command":"echo molt-test","timeout_s":4});
-            let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
-            session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+            session.receive(Ok(Reply::Model(Completion::shell(
+                "echo molt-test".to_owned(),
+                4,
+            ))));
             frame(&mut app, &ctx, vec![]);
             let output = frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
             assert_eq!(app.active, app.chats[0].id);
@@ -2090,7 +2087,7 @@ mod tests {
     fn anchored_picker_changes_provider_only_before_first_message() {
         let (ctx, mut app) = fixture();
         app.chats[0].session.policy = crate::Policy::Plan;
-        click(&mut app, &ctx, "Claude Sonnet 5.5");
+        click(&mut app, &ctx, "ChatGPT · GPT-6.2 Sol");
         assert!(app.dialog == Some(Dialog::Model));
         for _ in 0..4 {
             frame(&mut app, &ctx, vec![]);
@@ -2098,7 +2095,7 @@ mod tests {
         frame(&mut app, &ctx, vec![Event::Text("Ollama".into())]);
         assert_eq!(
             app.session().model.provider,
-            crate::provider::Provider::Claude
+            crate::provider::Provider::OpenAI
         );
         click(&mut app, &ctx, "qwen3-coder:30b");
         assert_eq!(
@@ -2132,139 +2129,29 @@ mod tests {
     #[test]
     fn increasing_a_displayed_cap_cannot_reuse_a_turn_confirmation() {
         let (ctx, mut app) = fixture();
-        app.chats[0].session.model = crate::Model::default().with_id("claude-fable-5-2");
+        app.chats[0].session.model = crate::provider::Protocol::Anthropic
+            .direct("fixture")
+            .unwrap();
+        app.prefs.gateways.push(app.chats[0].session.model.clone());
         app.chats[0].draft = "keep me".into();
         app.prefs.turn_budgets.max_usd = Some(2.5);
         let shown = app.prefs.turn_budgets.limits(app.session());
         for (calls, usd) in [(33, Some(2.5)), (32, Some(5.)), (32, None)] {
             app.prefs.turn_budgets.manual = calls;
             app.prefs.turn_budgets.max_usd = usd;
-            let consent = crate::provider::Consent::Fable(crate::provider::Tier::Pro);
+            let consent = crate::provider::Consent::Direct(crate::provider::Protocol::Anthropic);
             assert!(!app.send_message(&ctx, app.active, Delivery::Here, Some((consent, shown))));
             assert!(app.workers.is_empty() && app.session().history.is_empty());
             assert_eq!(app.chats[0].draft, "keep me");
         }
     }
     #[test]
-    fn pro_credit_consent_is_cancelable_and_required_for_every_draft() {
-        use crate::provider::Tier;
+    fn legacy_cli_route_preserves_draft_but_cannot_send() {
         let (ctx, mut app) = fixture();
-        app.chats[0].session.model = crate::Model::default().with_id("claude-fable-5-2");
-        app.prefs.turn_budgets.manual = 83;
-        app.prefs.turn_budgets.max_usd = Some(1.25);
-        app.chats[0].draft = "keep until confirmed".into();
-        for outcome in [
-            Ok(Tier::Pro),
-            Ok(Tier::Max),
-            Err("No subscription".into()),
-            Ok(Tier::Pro),
-        ] {
-            frame(&mut app, &ctx, vec![]);
-            press_enter(&mut app, &ctx);
-            assert!(app.dialog == Some(Dialog::ConfirmTurn));
-            app.simulate_tier(outcome.clone());
-            for _ in 0..4 {
-                frame(&mut app, &ctx, vec![]);
-            }
-            let output = press_enter(&mut app, &ctx);
-            let text = app.prefs.turn_budgets.limits(app.session()).confirmation();
-            assert!(text.contains("up to 83 calls, about $1.25 estimated"));
-            center(&output, &text);
-            center(
-                &output,
-                match outcome {
-                    Ok(Tier::Pro) => "Use credits for this turn",
-                    Ok(Tier::Max) => "Send with Max",
-                    Err(_) => "No subscription",
-                },
-            );
-            assert!(app.session().history.is_empty() && app.workers.is_empty());
-            click(&mut app, &ctx, "Cancel");
-            assert!(app.dialog.is_none());
-            assert_eq!(app.chats[0].draft, "keep until confirmed");
-        }
-        frame(&mut app, &ctx, vec![]);
-        press_enter(&mut app, &ctx);
-        app.simulate_tier(Ok(Tier::Pro));
-        click(&mut app, &ctx, "Use credits for this turn");
-        assert!(app.dialog.is_none());
-        assert_eq!(app.session().history[0].text, "keep until confirmed");
-        assert!(app.chats[0].draft.is_empty());
-    }
-    #[test]
-    fn workflow_confirmation_preserves_drafts_and_combines_credit_review() {
-        for fable in [true, false] {
-            let (ctx, mut app) = fixture();
-            let mut m = crate::Model::default();
-            if fable {
-                m = m.with_id("claude-fable-5-2");
-            }
-            m.ultracode = true;
-            m.effort = "max".into();
-            app.chats[0].session.model = m;
-            app.chats[0].draft = "check this".into();
-            for cancel in [true, false] {
-                frame(&mut app, &ctx, vec![]);
-                press_enter(&mut app, &ctx);
-                assert!(app.dialog == Some(Dialog::ConfirmTurn));
-                if fable {
-                    app.simulate_tier(Ok(crate::provider::Tier::Pro));
-                }
-                for _ in 0..4 {
-                    frame(&mut app, &ctx, vec![]);
-                }
-                let view = press_enter(&mut app, &ctx);
-                center(&view, "Ultracode · Max effort");
-                let action = if fable {
-                    "Allow workflows and use credits"
-                } else {
-                    "Allow for this turn"
-                };
-                center(&view, action);
-                assert!(app.session().history.is_empty());
-                if cancel {
-                    click(&mut app, &ctx, "Cancel");
-                    assert_eq!(app.chats[0].draft, "check this");
-                    assert!(app.workers.is_empty());
-                } else {
-                    click(&mut app, &ctx, action);
-                    assert_eq!(app.session().history[0].text, "check this");
-                }
-            }
-        }
-    }
-    #[test]
-    fn more_models_and_ultracode_do_not_send_or_leak_to_openai() {
-        use crate::provider::Provider;
-        let (ctx, mut app) = fixture();
-        app.chats[0].draft = "unsent".into();
-        click(&mut app, &ctx, "Claude Sonnet 5.5");
-        click(&mut app, &ctx, "More models");
-        click(&mut app, &ctx, "Claude Fable 5.1");
-        assert_eq!(app.session().model.id, "claude-fable-5-1");
-        click(&mut app, &ctx, "Claude Fable 5.1");
-        click(&mut app, &ctx, "Ultracode");
-        assert!(app.session().model.ultracode);
-        assert_eq!(app.session().model.effort, "high");
-        assert!(app.dialog == Some(Dialog::Model));
-        let frame_out = frame(&mut app, &ctx, vec![]);
-        center(&frame_out, "All levels available");
-        click(&mut app, &ctx, "Max");
-        assert!(app.session().model.ultracode);
-        assert_eq!(app.session().model.effort, "max");
-        assert!(!app.session().model.with_id("claude-opus-4-6").ultracode);
-        assert_eq!(app.session().model.with_id("claude-opus-4-6").effort, "max");
-        click(&mut app, &ctx, "Claude Fable 5.1");
-        for _ in 0..4 {
-            frame(&mut app, &ctx, vec![]);
-        }
-        frame(&mut app, &ctx, vec![Event::Text("ChatGPT".into())]);
-        click(&mut app, &ctx, "GPT-6.3 Astra");
-        assert_eq!(app.session().model.provider, Provider::OpenAI);
-        assert_eq!(app.session().model.effort, "high");
-        assert!(!app.session().model.supports_ultracode());
-        assert!(!app.session().model.ultracode);
-        assert_eq!(app.chats[0].draft, "unsent");
+        app.chats[0].draft = "keep unsent".into();
+        app.chats[0].session.model = crate::Model::new(crate::provider::Provider::Claude);
+        assert!(!app.send_message(&ctx, app.active, Delivery::Here, None));
+        assert_eq!(app.chats[0].draft, "keep unsent");
         assert!(app.workers.is_empty());
     }
     #[test]
@@ -2272,13 +2159,10 @@ mod tests {
         let (ctx, mut app) = fixture();
         app.chats[0].draft = "unsent".into();
         click(&mut app, &ctx, "Plan limits");
-        click(&mut app, &ctx, "Check account");
-        app.overlay.plans.simulate();
         for _ in 0..4 {
             frame(&mut app, &ctx, vec![]);
         }
         let view = frame(&mut app, &ctx, vec![]);
-        center(&view, "Signed in · Max · just now");
         center(&view, "ChatGPT plan · Manage usage");
         assert!(
             !serde_json::to_string(&app.snapshot())
@@ -2298,7 +2182,7 @@ mod tests {
             frame(&mut app, &ctx, vec![]);
         }
         let view = frame(&mut app, &ctx, vec![]);
-        center(&view, "Check sign-in and plan tier");
+        center(&view, "ChatGPT plan · Manage usage");
         assert!(app.session().history.is_empty() && app.workers.is_empty());
         assert_eq!(app.chats[0].draft, "unsent");
     }
@@ -2324,12 +2208,12 @@ mod tests {
         frame(&mut app, &ctx, vec![Event::Text("my private draft".into())]);
         click(&mut app, &ctx, "Settings");
         click(&mut app, &ctx, "Models");
-        click(&mut app, &ctx, "Codex / ChatGPT");
-        assert!(matches!(app.overlay.models, ModelPage::Codex(_)));
-        assert_eq!(app.prefs.model.provider, crate::provider::Provider::Claude);
+        click(&mut app, &ctx, "ChatGPT plan");
+        assert!(matches!(app.overlay.models, ModelPage::ChatGPT(_)));
+        assert_eq!(app.prefs.model.provider, crate::provider::Provider::OpenAI);
         assert_eq!(
             app.session().model.provider,
-            crate::provider::Provider::Claude
+            crate::provider::Provider::OpenAI
         );
         assert_eq!(app.chats[0].draft, "my private draft");
         assert!(app.workers.is_empty());
@@ -2347,8 +2231,8 @@ mod tests {
         }
         let out = frame(&mut app, &ctx, vec![]);
         for name in [
-            "Codex / ChatGPT",
-            "CLI found · Unverified",
+            "ChatGPT plan",
+            "No API key",
             "Server unverified",
             "Available to set up",
             "Direct API",
@@ -2359,11 +2243,12 @@ mod tests {
         }
         assert!(app.prefs == old && app.workers.is_empty());
         assert!(matches!(app.picker.poll_local(), (false, None)));
-        click(&mut app, &ctx, "Claude Code");
+        click(&mut app, &ctx, "ChatGPT plan");
+        click(&mut app, &ctx, "Choose model");
         click(&mut app, &ctx, "Use here and for new chats");
         assert_eq!(
             app.session().model.provider,
-            crate::provider::Provider::Claude
+            crate::provider::Provider::OpenAI
         );
         assert_eq!(app.prefs.model, app.session().model);
         assert_eq!(app.session().policy, crate::Policy::Plan);
@@ -2405,21 +2290,19 @@ mod tests {
         assert!(!app.setup.first_run);
     }
     #[test]
-    fn codex_sign_in_requires_an_explicit_status_check_and_never_routes_the_draft() {
+    fn plan_sign_in_requires_an_explicit_status_check_and_never_routes_the_draft() {
         let (ctx, mut app) = fixture();
         app.setup.fixture();
         let original = app.session().model.clone();
         app.chats[0].draft = "keep unsent".into();
         app.open_models();
-        click(&mut app, &ctx, "Codex / ChatGPT");
+        click(&mut app, &ctx, "ChatGPT plan");
         let output = frame(&mut app, &ctx, vec![]);
-        assert!(
-            !output.shapes.iter().any(
-                |s| matches!(&s.shape,Shape::Text(t) if t.galley.text()=="Sign in with Codex")
-            )
-        );
+        assert!(!output.shapes.iter().any(
+            |s| matches!(&s.shape,Shape::Text(t) if t.galley.text()=="Continue with ChatGPT")
+        ));
         click(&mut app, &ctx, "Check sign-in");
-        click(&mut app, &ctx, "Sign in with Codex");
+        click(&mut app, &ctx, "Continue with ChatGPT");
         click(&mut app, &ctx, "Choose model");
         assert!(
             matches!(&app.overlay.models,ModelPage::Choose{model, provider_only:true} if model.provider == crate::provider::Provider::OpenAI)
@@ -2473,10 +2356,10 @@ mod tests {
         click(&mut app, &ctx, "Add direct model");
         let expected = Protocol::OpenAI.direct("gpt-5.4").unwrap();
         assert!(app.prefs.enabled(&expected));
-        assert_eq!(app.prefs.model.provider, Provider::Claude);
+        assert_eq!(app.prefs.model.provider, Provider::OpenAI);
         click(&mut app, &ctx, "Back");
         frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
-        click(&mut app, &ctx, "Claude Sonnet 5.5");
+        click(&mut app, &ctx, "ChatGPT · GPT-6.2 Sol");
         for _ in 0..4 {
             frame(&mut app, &ctx, vec![]);
         }
@@ -2527,7 +2410,7 @@ mod tests {
         assert_eq!(app.session().model, original);
         click(&mut app, &ctx, "Back");
         frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
-        click(&mut app, &ctx, "Claude Sonnet 5.5");
+        click(&mut app, &ctx, "ChatGPT · GPT-6.2 Sol");
         for _ in 0..4 {
             frame(&mut app, &ctx, vec![]);
         }
@@ -2582,8 +2465,7 @@ mod tests {
         click(&mut app, &ctx, "Settings");
         click(&mut app, &ctx, "Models");
         for name in [
-            "Claude Code",
-            "Codex / ChatGPT",
+            "ChatGPT plan",
             "Ollama",
             "Direct API",
             "API gateways",
@@ -2623,16 +2505,16 @@ mod tests {
     fn model_search_keyboard_commits_once_without_sending() {
         let (ctx, mut app) = fixture();
         app.chats[0].draft = "keep this".into();
-        click(&mut app, &ctx, "Claude Sonnet 5.5");
+        click(&mut app, &ctx, "ChatGPT · GPT-6.2 Sol");
         for _ in 0..4 {
             frame(&mut app, &ctx, vec![]);
         }
-        frame(&mut app, &ctx, vec![Event::Text("Fable".into())]);
+        frame(&mut app, &ctx, vec![Event::Text("GPT-6.".into())]);
         frame(&mut app, &ctx, vec![key(Key::ArrowDown, Modifiers::NONE)]);
-        assert_eq!(app.session().model.id, "claude-sonnet-5-5");
+        assert_eq!(app.session().model.id, "gpt-6.2-sol");
         frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
         assert!(app.dialog.is_none());
-        assert_eq!(app.session().model.id, "claude-fable-5-1");
+        assert_eq!(app.session().model.id, "gpt-6.3-astra");
         assert_eq!(app.prefs.recent[0], app.session().model);
         frame(&mut app, &ctx, vec![]);
         assert!(ctx.memory(|m| m.has_focus(Id::new(("draft", app.active)))));
@@ -2643,7 +2525,7 @@ mod tests {
     fn picker_stars_effort_and_click_selection_are_independent() {
         let (ctx, mut app) = fixture();
         app.chats[0].draft = "unsent".into();
-        click(&mut app, &ctx, "Claude Sonnet 5.5");
+        click(&mut app, &ctx, "ChatGPT · GPT-6.2 Sol");
         for _ in 0..4 {
             frame(&mut app, &ctx, vec![]);
         }
@@ -2662,18 +2544,18 @@ mod tests {
                     .any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.text()==label))
             );
         }
-        let first = center(&output, "Claude Opus 5.5");
-        let second = center(&output, "Claude Fable 5.2");
+        let first = center(&output, "GPT-6.3 Astra");
+        let second = center(&output, "GPT-6.1 Terra");
         assert_eq!(second.y - first.y, 32.);
         frame(&mut app, &ctx, vec![Event::PointerMoved(second)]);
         frame(&mut app, &ctx, vec![key(Key::D, Modifiers::COMMAND)]);
-        assert_eq!(app.prefs.favorites[0].id, "claude-fable-5-2");
+        assert_eq!(app.prefs.favorites[0].id, "gpt-6.1-terra");
         assert_eq!(app.session().model, crate::Model::default());
         assert!(app.dialog == Some(Dialog::Model));
-        click(&mut app, &ctx, "Claude Fable 5.2");
+        click(&mut app, &ctx, "GPT-6.1 Terra");
         assert!(app.dialog.is_none());
-        assert_eq!(app.session().model.id, "claude-fable-5-2");
-        click(&mut app, &ctx, "Claude Fable 5.2");
+        assert_eq!(app.session().model.id, "gpt-6.1-terra");
+        click(&mut app, &ctx, "ChatGPT · GPT-6.1 Terra");
         click(&mut app, &ctx, "Extra high");
         assert!(app.dialog.is_none());
         assert_eq!(app.session().model.effort, "xhigh");
@@ -2685,14 +2567,14 @@ mod tests {
     #[test]
     fn picker_search_matches_older_version_by_exact_id() {
         let (ctx, mut app) = fixture();
-        click(&mut app, &ctx, "Claude Sonnet 5.5");
+        click(&mut app, &ctx, "ChatGPT · GPT-6.2 Sol");
         for _ in 0..4 {
             frame(&mut app, &ctx, vec![]);
         }
-        frame(&mut app, &ctx, vec![Event::Text("claude-opus-4-6".into())]);
+        frame(&mut app, &ctx, vec![Event::Text("gpt-6.1-sol".into())]);
         frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
-        assert_eq!(app.session().model.label(), "Claude Opus 4.6");
-        assert!(!app.session().model.efforts().contains(&"xhigh"));
+        assert_eq!(app.session().model.label(), "GPT-6.1 Sol");
+        assert!(app.session().model.efforts().contains(&"xhigh"));
         assert!(app.workers.is_empty());
     }
     #[test]
@@ -2702,7 +2584,7 @@ mod tests {
             app.chats[0].draft = "unsent".into();
             app.chats[0].session.policy = crate::Policy::Plan;
             let original = app.session().model.clone();
-            click(&mut app, &ctx, "Claude Sonnet 5.5");
+            click(&mut app, &ctx, "ChatGPT · GPT-6.2 Sol");
             frame(&mut app, &ctx, vec![Event::Text("Ollama".into())]);
             if resize {
                 let input = RawInput {
@@ -2778,9 +2660,10 @@ mod tests {
         let (ctx, mut app) = fixture();
         let session = &mut app.chats[0].session;
         session.submit("review".into(), None);
-        let text = json!({"molt":"shell","command":"echo fixture","timeout_s":4});
-        let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
-        session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+        session.receive(Ok(Reply::Model(Completion::shell(
+            "echo fixture".to_owned(),
+            4,
+        ))));
         app.bench.open = true;
         let output = frame(&mut app, &ctx, vec![]);
         let note = bounds(&output, "Output is sent to the provider.");
@@ -2891,7 +2774,7 @@ mod tests {
             app.prefs.light = light;
             crate::art::style(&ctx, light);
             let output = frame(&mut app, &ctx, vec![]);
-            bounds(&output, "Claude Sonnet 5.5");
+            bounds(&output, "ChatGPT · GPT-6.2 Sol");
             let a = bounds(&output, "Open terminal");
             let b = bounds(&output, "Open in browser");
             assert!(a.right() < b.left());

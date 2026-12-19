@@ -100,18 +100,6 @@ fn hidden(c: char) -> bool {
         || matches!(c, '\u{ad}'|'\u{61c}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}'|'\u{fffd}')
 }
 
-fn proposal(text: &str, max_s: u64) -> Result<Option<Proposal>, String> {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
-        return Ok(None);
-    };
-    if value.get("molt").is_none() {
-        return Ok(None);
-    }
-    validate(
-        serde_json::from_str(text).map_err(|_| "Invalid Molt proposal")?,
-        max_s,
-    )
-}
 /// A literal shell script must be safe to display for a one-time decision.
 pub fn reviewable_script(script: &str) -> bool {
     !script.trim().is_empty()
@@ -725,7 +713,7 @@ impl Session {
         } else {
             None
         };
-        // Use one price source per completed call. CLI equivalents are a
+        // Use one price source per completed call. Subscription equivalents are a
         // comparison for the stop threshold, never inferred subscription charges.
         let priced = (u.context() != 0 || u.output_tokens != 0)
             .then_some(estimate)
@@ -788,7 +776,6 @@ impl Session {
                 self.record(&mut c, &self.model.clone(), false);
                 let max_s = self.budget.limits.command_timeout_max_s;
                 let next = match c.intent {
-                    Intent::Bridge => proposal(&c.result, max_s),
                     Intent::Answer => Ok(None),
                     Intent::Shell { command, timeout_s } => validate(
                         Proposal {
@@ -1030,7 +1017,7 @@ impl Job {
                     return Err("Invalid model or unconfirmed request.".into());
                 }
                 let bytes = input.encode(limits.max_input_bytes)?;
-                // Even the CLI process and the inference adapter must not see
+                // Even the host and the inference adapter must not see
                 // the project directory in Chat only.
                 let isolated = (input.mode == Policy::ChatOnly.label())
                     .then(tempfile::tempdir)
@@ -1176,8 +1163,9 @@ mod tests {
         s.submit("earlier task".into(), None);
         s.receive(reply("earlier result"));
         s.submit("current task".into(), None);
-        let model = json!({"molt":"shell","command":SCRIPT,"timeout_s":10,"memory":"summary"});
-        assert!(s.receive(reply(&model.to_string())).is_none());
+        let mut proposal = Completion::shell(SCRIPT.into(), 10);
+        proposal.usage.input_tokens = 45;
+        assert!(s.receive(Ok(Reply::Model(proposal))).is_none());
         assert_eq!(s.review().unwrap().command, SCRIPT);
         s
     }
@@ -1214,16 +1202,18 @@ mod tests {
     fn cli_value_is_saved_separately_from_reported_and_estimated_bills() {
         let mut session = Session::new(std::env::temp_dir());
         let mut frame = json!({"type":"result","subtype":"success","stop_reason":"end_turn","is_error":false,"result":"done","total_cost_usd":0.07,"usage":{"input_tokens":60,"cache_read_input_tokens":20,"cache_creation_input_tokens":10,"output_tokens":10},"modelUsage":{"claude-sonnet-5-5":{"inputTokens":50,"outputTokens":5,"cacheReadInputTokens":20,"cacheCreationInputTokens":10},"claude-opus-5-5":{"inputTokens":10,"outputTokens":5}}});
-        session.submit("task".into(), None);
-        session.receive(Completion::parse(&frame.to_string()).map(Reply::Model));
+        // Historical Claude usage still has a comparison value after retirement.
+        session.model = Model::new(Provider::Claude);
+        let mut reply = Completion::parse(&frame.to_string()).unwrap();
+        session.record(&mut reply, &session.model.clone(), false);
         assert_eq!(session.meter.tokens, 100);
         // 50*2 + 5*10 + 20*0.1 + 10*2.5 + 10*4 + 5*20, per million.
         assert!((session.meter.details.equivalent_usd - 0.000317).abs() < 1e-12);
         assert_eq!(session.meter.list_usd, Some(0.07));
         assert_eq!(session.meter.details.estimated_calls, 0);
         frame["modelUsage"]["unpriced"] = json!({"inputTokens":1,"outputTokens":100});
-        session.submit("another".into(), None);
-        session.receive(Completion::parse(&frame.to_string()).map(Reply::Model));
+        let mut reply = Completion::parse(&frame.to_string()).unwrap();
+        session.record(&mut reply, &session.model.clone(), false);
         let saved = serde_json::to_string(&session).unwrap();
         let loaded: Session = serde_json::from_str(&saved).unwrap();
         let d = &loaded.meter.details;
@@ -1278,6 +1268,7 @@ mod tests {
     #[test]
     fn malformed_or_partial_content_never_runs() {
         for input in [
+            r#"{"molt":"shell","command":"echo safe-looking","timeout_s":1}"#,
             "echo hi",
             "{",
             "{}",
@@ -1287,7 +1278,16 @@ mod tests {
             r#"{"molt":"shell","command":"date","timeout_s":86401}"#,
             r#"{"molt":"shell","command":"date","timeout_s":1,"allow":true}"#,
         ] {
-            assert!(!matches!(proposal(input, 86_400), Ok(Some(_))));
+            let mut session = Session::new(std::env::temp_dir());
+            session.submit("fixture".into(), None);
+            assert!(session.receive(reply(input)).is_none());
+            assert!(session.review().is_none());
+            assert!(
+                session
+                    .history
+                    .last()
+                    .is_some_and(|e| e.role == Role::Assistant && e.text == input)
+            );
         }
         for (error, stop) in [(true, "end_turn"), (false, "max_tokens")] {
             assert!(Completion::parse(&json!({"type":"result","subtype":"success","stop_reason":stop,"is_error":error,"result":"unfinished"}).to_string()).is_err());
@@ -1310,8 +1310,10 @@ mod tests {
         assert!(tail[0].role == Role::Notice && tail[0].text == format!("Not run: {SCRIPT}"));
         assert!(tail[1].role == Role::User && tail[1].text == "Run once");
         assert!(!s.history.iter().any(|e| e.role == Role::Command));
-        let repeat = json!({"molt":"shell","command":SCRIPT,"timeout_s":10});
-        assert!(s.receive(reply(&repeat.to_string())).is_none());
+        assert!(
+            s.receive(Ok(Reply::Model(Completion::shell(SCRIPT.into(), 10))))
+                .is_none()
+        );
         assert!(s.approve(2).is_none());
         assert!(s.approve(3).unwrap().running_shell());
     }
@@ -1345,7 +1347,7 @@ mod tests {
         assert!(s.review().is_none() && !s.can_steer());
         assert_eq!(
             s.context().items.last().unwrap().text,
-            "Invalid Molt proposal"
+            r#"{"molt":"shell","timeout_s":1}"#
         );
     }
     #[test]
@@ -1381,10 +1383,10 @@ mod tests {
             panic!()
         };
         let input: serde_json::Value = serde_json::to_value(bytes).unwrap();
-        assert_eq!(input["memory"], "summary");
-        assert_eq!(input["history"][0]["text"], "current task");
+        assert!(input["memory"].is_null());
+        assert_eq!(input["history"][2]["text"], "current task");
         assert!(
-            input["history"][2]["text"]
+            input["history"][4]["text"]
                 .as_str()
                 .unwrap()
                 .contains("molt-test")
@@ -1392,10 +1394,8 @@ mod tests {
         assert_eq!(s.history[0].text, "earlier task");
         assert_eq!(s.meter.tokens, 90);
         assert!(
-            s.receive(reply(
-                &json!({"molt":"shell","command":SCRIPT,"timeout_s":10}).to_string()
-            ))
-            .is_none()
+            s.receive(Ok(Reply::Model(Completion::shell(SCRIPT.into(), 10))))
+                .is_none()
         );
         assert_eq!(s.review().unwrap().command, SCRIPT);
         assert!(
@@ -1405,109 +1405,18 @@ mod tests {
         assert!(s.approve(3).is_some());
     }
     #[test]
-    fn fable_consent_follows_only_one_turn_and_does_not_restore() {
-        let mut session = Session::new(std::env::temp_dir());
-        session.model = Model::default().with_id("fable");
-        assert!(session.model.is_fable());
-        let first = session.submit("review".into(), Some(Consent::Fable(provider::Tier::Pro)));
-        assert!(matches!(
-            first.action,
-            Action::Ask(_, _, Some(Consent::Fable(provider::Tier::Pro)))
-        ));
-        let after = session.receive(Ok(Reply::Output("result".into()))).unwrap();
-        assert!(matches!(
-            after.action,
-            Action::Ask(_, _, Some(Consent::Fable(provider::Tier::Pro)))
-        ));
-        let saved = serde_json::to_string(&session).unwrap();
-        let restored: Session = serde_json::from_str(&saved).unwrap();
-        assert_eq!(restored.consent, None);
-        let next = session.submit("another".into(), None);
-        assert!(matches!(next.action, Action::Rejected));
-    }
-    #[cfg(unix)]
-    #[test]
-    fn offline_cli_round_trip() {
-        // The fixture is the child, not a mock of capture: test the real argv, stdin and exit status.
-        let fixture = |mode: &str, input: &Input| {
-            let mut child = Command::new("/bin/bash");
-            child.args([
-                "--noprofile",
-                "--norc",
-                "-c",
-                include_str!("../tests/claude-fixture.sh"),
-                mode,
-            ]);
-            child.env_remove("BASH_ENV");
-            let mut model = Model::default().with_id("claude-fable-5-2");
-            model.ultracode = mode == "ultra";
-            model.effort = if model.ultracode { "max" } else { "xhigh" }.into();
-            provider::ask_claude(
-                child,
-                &model,
-                &std::env::temp_dir(),
-                provider::CliInput {
-                    bytes: input.encode(Limits::default().max_input_bytes).unwrap(),
-                    limits: Limits::default(),
-                },
-                &AtomicBool::new(false),
-                Some(std::sync::Arc::new(|_| {})),
-                provider::PROMPT,
-            )
-            .map(Reply::Model)
-        };
-        let mut session = Session::new(std::env::temp_dir());
-        let Action::Ask(input, _, _) = session.submit("offline task".into(), None).action else {
-            panic!()
-        };
-        for mode in ["failure", "invalid", "oversize", "malformed"] {
-            assert!(fixture(mode, &input).is_err(), "{mode}");
+    fn retired_routes_cannot_submit_or_reuse_consent() {
+        for provider in [Provider::Claude, Provider::ChatGPT(1), Provider::Studio] {
+            let mut s = Session::new(std::env::temp_dir());
+            s.model = Model::new(provider).with_id("legacy");
+            for grant in [None, Some(Consent::Direct(provider::Protocol::Anthropic))] {
+                assert!(matches!(
+                    s.submit("unchanged".into(), grant).action,
+                    Action::Rejected
+                ));
+            }
         }
-        assert!(fixture("ultra", &input).is_ok());
-        let model = fixture("start", &input).unwrap();
-        assert!(session.receive(Ok(model)).is_none());
-        assert_eq!(session.review().unwrap().command, "echo offline-output");
-        let output = session.approve(1).unwrap().run(&AtomicBool::new(false));
-        let Action::Ask(next, _, _) = session.receive(output).unwrap().action else {
-            panic!()
-        };
-        assert!(session.receive(fixture("finish", &next)).is_none());
-        let last = session.history.last().unwrap();
-        assert!(last.role == Role::Assistant);
-        assert_eq!(last.text, "all done");
-        assert_eq!(session.meter.calls, 2);
-        session.policy = Policy::Auto;
-        session.submit("offline task".into(), None);
-        let judge = session.receive(fixture("start", &input)).unwrap();
-        let verdict = judge.run_with(&AtomicBool::new(false), |req, stop| {
-            let mut child = Command::new("/bin/bash");
-            child.env_remove("BASH_ENV").args([
-                "--noprofile",
-                "--norc",
-                "-c",
-                include_str!("../tests/claude-fixture.sh"),
-                "review",
-            ]);
-            provider::ask_claude(
-                child,
-                req.model,
-                req.cwd,
-                provider::CliInput {
-                    bytes: req.encoded,
-                    limits: req.limits,
-                },
-                stop,
-                None,
-                provider::REVIEW,
-            )
-        });
-        assert!(!session.receive(verdict).unwrap().running_shell());
-        assert_eq!(
-            session.history.last().unwrap().text,
-            "Not run. Auto review blocked: not requested"
-        );
     }
-
     #[test]
     fn auto_inspection_never_becomes_a_shell() {
         for (mode, sharing, script, native, review) in [
@@ -1521,9 +1430,7 @@ mod tests {
             let mut session = Session::new(std::env::temp_dir());
             session.policy = mode;
             session.submit_with_reads("test".into(), None, sharing);
-            let job = session.receive(reply(
-                &json!({"molt":"shell","command":script,"timeout_s":1}).to_string(),
-            ));
+            let job = session.receive(Ok(Reply::Model(Completion::shell(script.into(), 1))));
             if native {
                 assert!(matches!(job.unwrap().action, Action::Inspect(_)))
             } else {

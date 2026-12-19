@@ -222,9 +222,7 @@ fn cleanup_refuses_unowned_dirty_ignored_hidden_and_moved_head() {
 }
 fn propose(session: &mut Session, script: &str) {
     session.submit("offline task".into(), None);
-    let text = serde_json::json!({"molt":"shell","command":script,"timeout_s":60});
-    let result = serde_json::json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
-    session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+    session.receive(Ok(Reply::Model(Completion::shell(script.to_owned(), 60))));
     assert!(session.review().is_some());
 }
 #[test]

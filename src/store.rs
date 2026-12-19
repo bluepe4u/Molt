@@ -402,6 +402,7 @@ mod tests {
     fn legacy_ultracode_migrates_without_consent() {
         let tmp = tempfile::tempdir().unwrap();
         let mut saved = Snapshot::default();
+        saved.prefs.model = crate::Model::new(crate::provider::Provider::Claude);
         saved.prefs.model.effort = "ultracode".into();
         saved.prefs.recent.push(saved.prefs.model.clone());
         let mut chat = Chat::new(tmp.path().to_owned());
@@ -469,10 +470,10 @@ mod tests {
         chat.draft = "unsent fixture".into();
         chat.session.policy = Policy::Manual;
         chat.session.submit("task".into(), None);
-        let proposal = serde_json::json!({"molt":"shell","command":"echo fixture","timeout_s":2});
-        let frame = serde_json::json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":proposal.to_string()});
-        chat.session
-            .receive(Completion::parse(&frame.to_string()).map(Reply::Model));
+        chat.session.receive(Ok(Reply::Model(Completion::shell(
+            "echo fixture".to_owned(),
+            2,
+        ))));
         assert!(chat.session.review().is_some());
         let saved = Snapshot {
             chats: vec![chat.clone()],
@@ -560,10 +561,10 @@ mod tests {
         chat.pinned = true;
         chat.session.policy = Policy::Manual;
         chat.session.submit("task".into(), None);
-        let cmd = serde_json::json!({"molt":"shell","command":"echo test","timeout_s":10});
-        let c = serde_json::json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":cmd.to_string()});
-        chat.session
-            .receive(Completion::parse(&c.to_string()).map(Reply::Model));
+        chat.session.receive(Ok(Reply::Model(Completion::shell(
+            "echo test".to_owned(),
+            10,
+        ))));
         assert!(chat.session.review().is_some());
         store.finish(Snapshot {
             chats: vec![chat],

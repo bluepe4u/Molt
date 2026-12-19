@@ -1,11 +1,13 @@
 //! Common native protocols for keyless loopback and separately confirmed hosted HTTPS.
 mod catalog;
 mod hosted;
+mod plan;
 use super::*;
 use crate::agent::{Input, Policy, Request, Role};
 pub use catalog::Profile;
 use catalog::configure;
 pub use hosted::{KeyAction, verify};
+pub use plan::{PlanAction, PlanStatus, plan_connection};
 use std::sync::Arc;
 mod gemini;
 mod messages;
@@ -181,9 +183,14 @@ fn history(protocol: Protocol, model: &Model, input: &Input) -> Vec<Value> {
                 Correlation::Messages { id, thinking } => {
                     messages::replay(&mut messages, id, thinking, &call.args, &output.text)
                 }
-                Correlation::Responses { call_id, reasoning } => {
-                    responses::replay(&mut messages, call_id, reasoning, &call.args, &output.text)
-                }
+                Correlation::Responses { call_id, reasoning } => responses::replay(
+                    &mut messages,
+                    call_id,
+                    reasoning,
+                    &call.args,
+                    &output.text,
+                    model.provider == Provider::OpenAI,
+                ),
                 Correlation::Gemini { id, signature } => gemini::replay(
                     &mut messages,
                     id.as_deref(),
@@ -223,7 +230,14 @@ fn encode(
         Protocol::OpenAI => responses::body(&model.id, messages, tools, prompt),
         Protocol::Gemini => gemini::body(messages, tools, prompt),
     };
-    if streaming && protocol != Protocol::Gemini {
+    if model.provider == Provider::OpenAI {
+        // Use one explicit tool namespace. Plan requests require SSE even headlessly.
+        data["stream"] = true.into();
+        if tools.is_some() {
+            let functions = data["tools"].take();
+            data["tools"] = json!([{"type":"namespace","name":"molt","description":"Molt host proposals only","tools":functions}]);
+        }
+    } else if streaming && protocol != Protocol::Gemini {
         data["stream"] = true.into();
     }
     configure(&mut data, protocol, model);
@@ -253,14 +267,23 @@ pub(super) fn ask(
     if !model.valid() || !model.authorized(request.consent) {
         return Err("API destination not confirmed.".into());
     }
-    let protocol = model.provider.protocol().ok_or("No native API selected")?;
+    let protocol = match model.provider {
+        Provider::OpenAI => Protocol::OpenAI,
+        provider => provider.protocol().ok_or("No native API selected")?,
+    };
     let body = encode(protocol, model, &request, sink.is_some())?;
     let text = match model.provider {
+        Provider::OpenAI => plan::send(body, stop, sink, request.limits)?,
         Provider::Direct(p) => hosted::send(p, &model.id, body, stop, sink, request.limits)?,
         Provider::Api(g) => transport::gateway(g, &model.id, body, stop, sink, request.limits)?,
         _ => return Err("No native API selected".into()),
     };
     let reply = decode(protocol, model, &text)?;
+    if matches!(reply.intent, Intent::Shell { .. })
+        && (request.review.is_some() || request.input.mode == Policy::ChatOnly.label())
+    {
+        return Err("Unexpected tool call in a tool-free request. Nothing ran.".into());
+    }
     if let Some(NativeCall::Api(call)) = &reply.native_call
         && let Some(id) = call.id()
         && request.input.history.iter().any(|entry| {

@@ -6,8 +6,6 @@ use std::{path::PathBuf, sync::mpsc};
 
 #[derive(Default)]
 struct Tools {
-    claude: Option<PathBuf>,
-    codex: Option<PathBuf>,
     ollama: Option<PathBuf>,
     curl: Option<PathBuf>,
     git: Option<PathBuf>,
@@ -19,8 +17,6 @@ impl Tools {
         }
         let find = |tool| provider::executable(tool).ok();
         Self {
-            claude: find("claude"),
-            codex: find("codex"),
             ollama: find("ollama"),
             curl: find("curl"),
             git: find("git"),
@@ -57,7 +53,7 @@ impl Setup {
     }
     // This is local prerequisite evidence, not authentication or model access.
     pub(crate) fn blocked(&self, provider: Provider) -> Option<&'static str> {
-        if !Provider::ACTIVE.contains(&provider) {
+        if provider != Provider::Ollama {
             return None;
         }
         let Some(tools) = &self.tools else {
@@ -68,10 +64,6 @@ impl Setup {
             });
         };
         match provider {
-            Provider::Claude if tools.claude.is_none() => {
-                Some("Claude Code not found · Set up models")
-            }
-            Provider::OpenAI if tools.codex.is_none() => Some("Codex not found · Set up models"),
             Provider::Ollama if tools.curl.is_none() => Some("curl not found · Set up models"),
             _ => None,
         }
@@ -102,8 +94,6 @@ impl Setup {
                 });
             } else {
                 let (name, url) = match provider {
-                    Provider::Claude => ("Claude Code", "https://code.claude.com/docs/en/setup"),
-                    Provider::OpenAI => ("Codex", "https://developers.openai.com/codex/cli/"),
                     Provider::Ollama => ("curl", "https://curl.se/download.html"),
                     _ => return,
                 };
@@ -126,8 +116,6 @@ impl Setup {
         self.failed = false;
         self.first_run = true;
         self.tools = Some(Tools {
-            claude: Some("fixture/claude".into()),
-            codex: Some("fixture/codex".into()),
             curl: Some("fixture/curl".into()),
             ..Default::default()
         });
@@ -245,7 +233,7 @@ impl Molt {
 
     pub(super) fn models(&mut self, ui: &mut Ui) {
         match self.overlay.models {
-            ModelPage::Codex(_) => self.codex_settings(ui),
+            ModelPage::ChatGPT(_) => self.chatgpt_settings(ui),
             ModelPage::Direct(_) => self.direct_settings(ui),
             ModelPage::Gateway(_) => self.api_settings(ui),
             ModelPage::Choose { .. } => self.choose_default(ui),
@@ -283,22 +271,12 @@ impl Molt {
                 "CLI not found"
             }
         };
-        let (claude, codex, server) = match tools {
-            Some(t) => (
-                cli(t.claude.is_some()),
-                cli(t.codex.is_some()),
-                if t.curl.is_none() {
-                    "Requires curl"
-                } else if t.ollama.is_some() {
-                    cli(true)
-                } else {
-                    "Server unverified"
-                },
-            ),
-            None if self.setup.failed => {
-                ("Scan interrupted", "Scan interrupted", "Scan interrupted")
-            }
-            None => ("Scanning…", "Scanning…", "Scanning…"),
+        let server = match tools {
+            Some(t) if t.curl.is_none() => "Requires curl",
+            Some(t) if t.ollama.is_some() => cli(true),
+            Some(_) => "Server unverified",
+            None if self.setup.failed => "Scan interrupted",
+            None => "Scanning…",
         };
         let local = match self.picker.poll_local() {
             (true, _) => "Listing…".into(),
@@ -310,29 +288,12 @@ impl Molt {
         group(ui, |ui| {
             if connection(
                 ui,
-                "Claude Code",
-                "Subscription or API billing via CLI",
-                claude,
-                Icon::Terminal,
-            ) {
-                let model = if self.prefs.model.provider == Provider::Claude {
-                    self.prefs.model.clone()
-                } else {
-                    Model::default()
-                };
-                self.overlay.models = ModelPage::Choose {
-                    model,
-                    provider_only: true,
-                };
-            }
-            if connection(
-                ui,
-                "Codex / ChatGPT",
-                "ChatGPT plan via official CLI",
-                codex,
+                "ChatGPT plan",
+                "Native Responses · Sign in with ChatGPT",
+                "No API key",
                 Icon::Chat,
             ) {
-                self.overlay.models = ModelPage::Codex(Default::default());
+                self.overlay.models = ModelPage::ChatGPT(Default::default());
             }
             if connection(
                 ui,
@@ -395,11 +356,7 @@ impl Molt {
         if back_header(
             ui,
             if provider_only {
-                if model.provider == Provider::OpenAI {
-                    "Codex / ChatGPT"
-                } else {
-                    "Claude Code"
-                }
+                "ChatGPT plan"
             } else {
                 "Choose a default model"
             },
@@ -411,11 +368,6 @@ impl Molt {
         if self.setup.blocked(model.provider).is_some() {
             self.setup.tool_help(ui, model.provider);
             ui.weak("Saving a default won’t finish setup. Rescan after installation or choose another model.");
-        } else if provider_only && model.provider == Provider::Claude {
-            ui.weak("CLI found · Sign-in and model access unverified");
-            ui.label(
-                "Run claude auth login in your terminal. Fable requires Max or Pro usage credits.",
-            );
         } else {
             ui.weak("Select a model, then confirm below. Model access is unverified.");
         }
@@ -524,7 +476,7 @@ pub(super) enum ModelPage {
         provider_only: bool,
     },
     Ollama,
-    Codex(codex::Panel),
+    ChatGPT(chatgpt::Panel),
     Direct(direct::DirectForm),
     Gateway(settings::ApiForm),
 }

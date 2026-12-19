@@ -10,6 +10,7 @@ type ModelList = Result<Vec<String>, String>;
 #[derive(Default)]
 pub(crate) struct ModelPicker {
     browse_height: Option<f32>,
+    pub(super) plan: Option<Vec<(String, String)>>,
     search: String,
     cursor: Option<Model>,
     loading: Option<mpsc::Receiver<ModelList>>,
@@ -31,7 +32,7 @@ fn same(a: &Model, b: &Model) -> bool {
 
 pub(super) fn route_name(provider: Provider) -> String {
     match provider {
-        Provider::OpenAI => "Codex / ChatGPT".into(),
+        Provider::OpenAI => "ChatGPT plan".into(),
         Provider::Direct(p) => format!("{} · Direct HTTPS", p.name()),
         Provider::Api(g) => format!("{} · Gateway :{}", g.protocol.name(), g.port),
         _ => provider.name().into(),
@@ -65,6 +66,28 @@ impl ModelPicker {
             };
             let route = route_name(provider);
             let start = choices.len();
+            if provider == Provider::OpenAI
+                && let Some(list) = &self.plan
+            {
+                for (id, name) in list {
+                    if !q.is_empty()
+                        && ![id.as_str(), name.as_str(), "chatgpt plan"]
+                            .iter()
+                            .any(|v| v.to_lowercase().contains(&q))
+                    {
+                        continue;
+                    }
+                    let model = base.with_id(id);
+                    choices.push(Choice {
+                        favorite: prefs.favorites.iter().any(|f| same(f, &model)),
+                        recent: prefs.recent.iter().any(|f| same(f, &model)),
+                        model,
+                        name: name.clone(),
+                        older: false,
+                    });
+                }
+                continue;
+            }
             let mut seen = std::collections::HashSet::new();
             let mut add = |id: &str, favorite: bool, recent: bool| {
                 let older = provider.older(id);
@@ -90,7 +113,7 @@ impl ModelPicker {
                         name,
                         &route,
                         match provider {
-                            Provider::OpenAI => "codex chatgpt subscription cli",
+                            Provider::OpenAI => "chatgpt subscription plan",
                             Provider::Claude => "subscription cli",
                             Provider::Ollama => "local",
                             Provider::Direct(_) => "direct api",
@@ -427,12 +450,27 @@ impl ModelPicker {
                         Rect::from_min_max(r.right_top() - vec2(29., 0.), r.max),
                         true,
                     );
-                    hit.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, hit.enabled(), same(selected,model), format!("{} · {}", route_name(model.provider), option.name)));
-                    bookmark.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, bookmark.enabled(), option.favorite, format!("Favorite {}", option.name)));
+                    hit.widget_info(|| {
+                        WidgetInfo::selected(
+                            WidgetType::SelectableLabel,
+                            hit.enabled(),
+                            same(selected, model),
+                            format!("{} · {}", route_name(model.provider), option.name),
+                        )
+                    });
+                    bookmark.widget_info(|| {
+                        WidgetInfo::selected(
+                            WidgetType::Checkbox,
+                            bookmark.enabled(),
+                            option.favorite,
+                            format!("Favorite {}", option.name),
+                        )
+                    });
                     focus_ring(ui, &hit);
                     focus_ring(ui, &bookmark);
                     let pointed = (moved || hit.clicked() || bookmark.clicked())
-                        && !reveal && (hit.hovered() || bookmark.hovered());
+                        && !reveal
+                        && (hit.hovered() || bookmark.hovered());
                     if hit.gained_focus() || bookmark.gained_focus() || pointed {
                         next = i;
                     }
@@ -480,14 +518,17 @@ impl ModelPicker {
                             _ if Provider::Ollama.catalog().any(|id| id == model.id) => "Example",
                             _ => "Unverified",
                         }
-                    } else if model.is_fable() {
-                        "Max · Pro credits"
                     } else if option.recent && !checked {
                         "Recent"
-                    } else { "" };
+                    } else {
+                        ""
+                    };
                     let note = p.text(
-                        r.right_center() - vec2(32., 0.), Align2::RIGHT_CENTER,
-                        detail, FontId::proportional(11.), c.muted,
+                        r.right_center() - vec2(32., 0.),
+                        Align2::RIGHT_CENTER,
+                        detail,
+                        FontId::proportional(11.),
+                        c.muted,
                     );
                     job.wrap = text::TextWrapping::truncate_at_width(
                         r.width() - note.width() - if checked { 86. } else { 66. },
@@ -507,14 +548,7 @@ impl ModelPicker {
                         );
                     }
                     p.galley(start - vec2(0., name.size().y / 2.), name, c.ink);
-                    if model.is_fable() {
-                        hit.on_hover_text(format!(
-                            "{}\nMax subscription · Pro requires usage credits. Molt checks your plan before sending.",
-                            model.id
-                        ));
-                    } else {
-                        hit.on_hover_text(format!("{}\n{}", model.id, route_name(model.provider)));
-                    }
+                    hit.on_hover_text(format!("{}\n{}", model.id, route_name(model.provider)));
                     if hot || option.favorite || bookmark.hovered() || bookmark.has_focus() {
                         let center = r.right_center() - vec2(15., 0.);
                         if bookmark.hovered() {
@@ -542,9 +576,14 @@ impl ModelPicker {
                 if count == 0 {
                     ui.add_sized(
                         [ui.available_width(), 36.],
-                        Label::new(RichText::new(if browsing && locked {
-                            "No models configured for this connection"
-                        } else { "No matching models" }).color(c.muted)),
+                        Label::new(
+                            RichText::new(if browsing && locked {
+                                "No models configured for this connection"
+                            } else {
+                                "No matching models"
+                            })
+                            .color(c.muted),
+                        ),
                     );
                 }
                 if !local_header && selected.provider == Provider::Ollama {
@@ -586,8 +625,8 @@ fn heading(ui: &mut Ui, provider: Provider, c: Palette) -> Rect {
     let p = ui.painter();
     provider_icon(p, r.left_center() + vec2(15., 0.), provider, c);
     let (title, note) = match provider {
-        Provider::Claude => ("Claude Code", "CLI billing · Unverified".into()),
-        Provider::OpenAI => ("Codex / ChatGPT", "CLI billing · Unverified".into()),
+        Provider::Claude => ("Claude Code", "Retired · History only".into()),
+        Provider::OpenAI => ("ChatGPT plan", "Native · Plan usage".into()),
         Provider::Ollama => ("Ollama · Local", String::new()),
         Provider::Direct(_) => (provider.name(), "Direct HTTPS · API billing".into()),
         Provider::Api(g) => (
@@ -653,53 +692,12 @@ fn effort_bar(ui: &mut Ui, model: &Model, c: Palette, reduced: bool) -> Option<M
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 66.), Sense::hover());
     let p = ui.painter();
     p.hline(r.x_range(), r.top(), Stroke::new(1_f32, c.edge));
-    if model.ultracode {
-        text(
-            p,
-            r.min + vec2(10., 16.),
-            "All levels available",
-            11.5,
-            c.accent,
-        );
-    } else {
-        let label = model.profile().map_or_else(
-            || "Reasoning effort".into(),
-            |profile| format!("Reasoning effort   ·   {}k context", profile.context / 1000),
-        );
-        text(p, r.min + vec2(10., 16.), &label, 11.5, c.faint);
-    }
+    let label = model.profile().map_or_else(
+        || "Reasoning effort".into(),
+        |profile| format!("Reasoning effort   ·   {}k context", profile.context / 1000),
+    );
+    text(p, r.min + vec2(10., 16.), &label, 11.5, c.faint);
     let bar = Rect::from_min_max(r.min + vec2(4., 31.), r.max - vec2(4., 2.));
-    if model.supports_ultracode() {
-        let rect = Rect::from_min_size(r.right_top() + vec2(-104., 3.), vec2(100., 24.));
-        let active = model.ultracode;
-        let hit = row(ui, "ultracode", rect, true);
-        hit.widget_info(|| {
-            WidgetInfo::selected(WidgetType::Checkbox, hit.enabled(), active, "Ultracode")
-        });
-        focus_ring(ui, &hit);
-        let tint = chip(ui, &hit, reduced, c);
-        let at = rect.left_center() + vec2(16., 0.);
-        p.rect_filled(
-            Rect::from_center_size(at, vec2(24., 14.)),
-            7.,
-            if active { c.accent } else { c.faint },
-        );
-        p.circle_filled(
-            at + vec2(if active { 5. } else { -5. }, 0.),
-            5.,
-            Color32::WHITE,
-        );
-        text(
-            p,
-            at + vec2(17., 0.),
-            "Ultracode",
-            12.,
-            if active { c.ink } else { tint },
-        );
-        if hit.on_hover_text("Let Claude orchestrate autonomous workflows after confirmation. Works with every effort shown, including Max. May use significantly more tokens.").clicked() {
-            return Some(Model { ultracode: !active, ..model.clone() });
-        }
-    }
     let levels = model.efforts();
     let dark = ui.visuals().dark_mode;
     p.rect_filled(
@@ -785,8 +783,8 @@ mod tests {
         let mut picker = ModelPicker::default();
         let list = picker.choices(&prefs.model, false, &prefs);
         let index = |p| list.iter().position(|c| c.model.provider == p).unwrap();
-        assert_eq!(index(Provider::Claude), 0);
-        assert!(index(direct.provider) < index(Provider::OpenAI));
+        assert_eq!(index(Provider::OpenAI), 0);
+        assert!(list.iter().all(|v| v.model.provider != Provider::Claude));
         assert!(index(direct.provider) < index(Provider::Ollama));
         for (query, expected) in [("same-id", direct.clone()), ("direct API", direct)] {
             picker.search = query.into();
@@ -833,17 +831,17 @@ mod tests {
     fn versioned_catalog_recents_and_favorites_are_distinct() {
         let mut prefs = Preferences::default();
         let mut selected = Model::default();
-        for id in Provider::Claude.catalog() {
+        for id in Provider::OpenAI.catalog() {
             selected = selected.with_id(id);
             assert!(selected.valid());
             assert!(selected.label().contains(char::is_numeric));
             prefs.remember(&selected);
         }
-        assert_eq!(prefs.recent.len(), 8);
+        assert_eq!(prefs.recent.len(), 7);
         let local = Model::new(Provider::Ollama);
         prefs.remember(&local);
         prefs.remember(&selected);
-        assert_eq!(prefs.recent.len(), 9);
+        assert_eq!(prefs.recent.len(), 8);
         assert_eq!(prefs.recent[1], local);
         prefs.favorites.push(prefs.recent[2].clone());
         let saved: Preferences =
@@ -852,16 +850,16 @@ mod tests {
         let collapsed = picker.choices(&selected, true, &saved);
         assert_eq!(collapsed.len(), 4);
         assert!(collapsed.iter().all(|v| !v.older));
-        picker.expanded.push(Provider::Claude);
+        picker.expanded.push(Provider::OpenAI);
         let options = picker.choices(&selected, true, &saved);
-        assert_eq!(options.len(), Provider::Claude.catalog().count());
+        assert_eq!(options.len(), Provider::OpenAI.catalog().count());
         assert!(options[4].favorite && options[4].older);
         assert!(options[5].recent && options[5].older);
         assert_eq!(options[5].model.id, selected.id);
         assert!(
             options
                 .iter()
-                .any(|v| v.model.id == "claude-haiku-4-5" && v.model.effort == "auto")
+                .any(|v| v.model.id == "gpt-6.3-astra" && v.model.effort == "high")
         );
     }
     #[test]
@@ -880,7 +878,7 @@ mod tests {
         );
         picker.search = "preview-only".into();
         assert!(picker.choices(&prefs.model, false, &prefs).is_empty());
-        picker.search = "Opus 4.7".into();
+        picker.search = "GPT-6.3 Astra".into();
         assert_eq!(picker.choices(&model, false, &prefs).len(), 1);
         assert!(picker.choices(&model, true, &prefs).is_empty());
     }
@@ -903,13 +901,13 @@ mod tests {
     fn restored_alias_is_not_silently_rewritten() {
         let mut data = serde_json::to_value(Preferences::default()).unwrap();
         data.as_object_mut().unwrap().remove("recent");
+        data["model"]["provider"] = "Claude".into();
         data["model"]["id"] = "sonnet".into();
         data["model"]["effort"] = "auto".into();
         let prefs: Preferences = serde_json::from_value(data).unwrap();
         let choices = ModelPicker::default().choices(&prefs.model, true, &prefs);
-        assert_eq!(choices[0].model, prefs.model);
-        assert_eq!(choices[0].model.label(), "Claude Sonnet (latest)");
-        assert!(choices.iter().any(|v| v.model.id == "claude-sonnet-5-5"));
+        assert_eq!(prefs.model.label(), "Claude Sonnet (latest)");
+        assert!(choices.is_empty() && !prefs.enabled(&prefs.model));
     }
     #[test]
     fn highlight_is_instant_and_fades_then_stops() {

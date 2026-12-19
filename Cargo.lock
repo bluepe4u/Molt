@@ -1958,6 +1958,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsonwebtoken"
+version = "9.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a87cc7a48537badeae96744432de36f4be2b4a34a05a5ef32e9dd8a1c169dde"
+dependencies = [
+ "base64 0.22.1",
+ "js-sys",
+ "ring",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2172,7 +2185,9 @@ dependencies = [
  "base64 0.22.1",
  "eframe",
  "futures-lite",
+ "getrandom 0.3.4",
  "indexmap",
+ "jsonwebtoken",
  "keyring",
  "libc",
  "mac-usernotifications",
@@ -2190,6 +2205,7 @@ dependencies = [
  "tokio",
  "uuid",
  "vt100",
+ "webbrowser",
  "windows 0.101.0",
  "windows-sys 0.61.2",
  "winresource",

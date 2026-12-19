@@ -243,10 +243,9 @@ fn every_modal_and_anchored_menu_dismisses_without_activating_content() {
                 ),
                 ConfirmTurn => {
                     w.app.chats[0].session.model =
-                        crate::Model::default().with_id("claude-fable-5-2");
+                        crate::provider::Protocol::OpenAI.direct("fixture").unwrap();
                     w.app.open(dialog);
                     w.app.start_turn_check(&w.ctx, Delivery::Here);
-                    w.app.simulate_tier(Ok(crate::provider::Tier::Pro));
                 }
                 _ => w.app.open(dialog),
             }
@@ -341,9 +340,10 @@ fn dismiss_during_command_review_returns_to_deny_and_escape_still_denies() {
     let mut w = Window::new(COMPACT);
     let session = &mut w.app.chats[0].session;
     session.submit("fixture".into(), None);
-    let text = json!({"molt":"shell","command":"echo literal","timeout_s":4});
-    let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
-    session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+    session.receive(Ok(Reply::Model(Completion::shell(
+        "echo literal".to_owned(),
+        4,
+    ))));
     w.app.activity = Some(0);
     w.press(Key::Comma, Modifiers::COMMAND);
     w.click_button("Close settings");
@@ -491,9 +491,10 @@ fn context_inspection_is_local_and_blocked_during_review() {
     w.restored();
     let session = &mut w.app.chats[0].session;
     session.submit("fixture".into(), None);
-    let text = json!({"molt":"shell","command":"echo literal","timeout_s":4});
-    let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
-    session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+    session.receive(Ok(Reply::Model(Completion::shell(
+        "echo literal".to_owned(),
+        4,
+    ))));
     w.app.open(Dialog::Settings);
     w.settle();
     let out = w.render(vec![]);
@@ -570,8 +571,8 @@ fn model_overview_separates_saved_profiles_from_local_and_live_evidence() {
         w.settle();
         let out = w.render(vec![]);
         for label in [
-            "CLI found · Unverified",
-            "Codex / ChatGPT",
+            "No API key",
+            "ChatGPT plan",
             "Server unverified",
             "Anthropic · OpenAI",
             "Gemini",
@@ -615,7 +616,7 @@ fn picker_management_and_staged_default_do_not_route_a_draft() {
     let direct = Protocol::OpenAI.direct("fixture-1").unwrap();
     w.app.prefs.gateways.push(direct.clone());
     let prefs = w.app.prefs.clone();
-    w.click_button("Model: Claude Code · Claude Sonnet 5.5");
+    w.click_button("Model: ChatGPT plan · GPT-6.2 Sol");
     w.render(vec![Event::Text("not-a-match".into())]);
     w.click_button("Manage models");
     assert!(w.app.dialog == Some(Dialog::Settings) && w.app.page == Page::Models);
@@ -653,15 +654,14 @@ fn picker_management_and_staged_default_do_not_route_a_draft() {
 fn anchored_model_search_and_management_stay_in_place_as_results_narrow() {
     for size in [COMPACT, DESKTOP] {
         let mut w = Window::new(size);
-        w.click_button("Model: Claude Code · Claude Sonnet 5.5");
+        w.click_button("Model: ChatGPT plan · GPT-6.2 Sol");
         w.settle();
         let before = w.render(vec![]);
         let search = bounds(&before, "Search models");
         let manage = bounds(&before, "Manage models");
         assert!(search.top() > 0. && manage.bottom() < size.y);
         assert!(
-            bounds(&before, "Claude Code").right()
-                < bounds(&before, "CLI billing · Unverified").left()
+            bounds(&before, "ChatGPT plan").right() < bounds(&before, "Native · Plan usage").left()
         );
         w.render(vec![Event::Text("Ollama".into())]);
         w.settle();
@@ -823,14 +823,14 @@ fn narrow_toolbar_keeps_the_branch_suffix_policy_model_and_actions_separate() {
         let frame = w.render(vec![]);
         let git = widget(&frame, &format!("Git status and branches: {branch}"));
         let policy = widget(&frame, "Approval mode: Chat only");
-        let model = widget(&frame, "Model: Claude Code · Claude Sonnet 5.5");
+        let model = widget(&frame, "Model: ChatGPT plan · GPT-6.2 Sol");
         assert!(
             git.right() < policy.left()
                 && policy.right() < model.left()
                 && model.right() < widget(&frame, "Send").left()
         );
         assert!(policy.contains_rect(bounds(&frame, "Chat only")));
-        assert!(model.contains_rect(bounds(&frame, "Sonnet 5.5")));
+        assert!(model.contains_rect(bounds(&frame, "GPT-6.2 Sol")));
         assert!(frame.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text().ends_with("12345") && t.galley.text().contains('…') && git.contains_rect(Rect::from_min_size(t.pos, t.galley.size())))));
     }
 }
@@ -883,7 +883,7 @@ fn packaging_first_run_without_providers() {
                 w.click_button("Set up models");
                 w.settle();
                 let overview = w.render(vec![]);
-                bounds(&overview, "CLI not found");
+                bounds(&overview, "No API key");
                 bounds(&overview, "Requires curl");
                 w.click_button("Ollama");
                 w.settle();
@@ -945,58 +945,25 @@ fn compact_auto_navigation_preserves_explicit_choices_and_draft() {
 }
 
 #[test]
-fn first_run_default_requires_the_local_tool_without_sending() {
+fn first_run_plan_preference_needs_no_cli_and_does_not_send() {
     for size in [COMPACT, DESKTOP] {
-        for route in ["Change default", "Claude Code"] {
-            for found in [false, true] {
-                let mut w = Window::new(size);
-                w.app.sidebar = None;
-                w.app.chats[0].draft.clear();
-                if found {
-                    w.app.setup.fixture();
-                } else {
-                    w.app.setup.missing_tools();
-                }
-                w.click_button("Set up models");
-                w.click_button(route);
-                w.settle();
-                if !found {
-                    let output = w.render(vec![]);
-                    bounds(&output, "Install Claude Code");
-                    widget(&output, "Rescan tools");
-                    w.click_button("Save preference only");
-                    assert!(matches!(w.app.overlay.models, ModelPage::Overview));
-                    assert!(w.app.setup.first_run);
-                    w.press(Key::Escape, Modifiers::NONE);
-                } else {
-                    w.click_button("Use here and for new chats");
-                    assert!(!w.app.setup.first_run);
-                }
-                assert!(w.app.dialog.is_none());
-                assert_eq!(w.focused(), "Message");
-                w.render(vec![Event::Text("unchanged".into())]);
-                let out = w.render(vec![]);
-                let send = widget(&out, "Send");
-                assert!(
-                    out.platform_output
-                        .accesskit_update
-                        .unwrap()
-                        .nodes
-                        .iter()
-                        .any(|(_, n)| n.label() == Some("Send") && n.is_disabled() != found)
-                );
-                if !found {
-                    w.press(Key::Enter, Modifiers::NONE);
-                    w.click(send.center());
-                    w.app
-                        .send_message(&w.ctx, w.app.active, Delivery::Here, None);
-                    w.click_button("Claude Code not found · Set up models");
-                    w.click_button("Rescan tools");
-                    w.press(Key::Escape, Modifiers::NONE);
-                }
-                assert_eq!(w.app.chats[0].draft, "unchanged");
-                assert!(w.app.workers.is_empty() && w.app.session().history.is_empty());
+        for route in ["Change default", "ChatGPT plan"] {
+            let mut w = Window::new(size);
+            w.app.sidebar = None;
+            w.app.chats[0].draft.clear();
+            w.app.setup.missing_tools();
+            w.click_button("Set up models");
+            w.click_button(route);
+            if route == "ChatGPT plan" {
+                w.click_button("Choose model");
             }
+            w.settle();
+            w.click_button("Use here and for new chats");
+            assert!(!w.app.setup.first_run && w.app.dialog.is_none());
+            assert_eq!(w.focused(), "Message");
+            w.render(vec![Event::Text("unchanged".into())]);
+            assert_eq!(w.app.chats[0].draft, "unchanged");
+            assert!(w.app.workers.is_empty() && w.app.session().history.is_empty());
         }
     }
 }
@@ -1053,17 +1020,17 @@ fn offline_choice_and_local_recheck_are_not_a_send_or_a_route_change() {
     assert!(
         w.app
             .setup
-            .blocked(Provider::Claude)
+            .blocked(Provider::Ollama)
             .unwrap()
             .contains("not checked")
     );
     w.app.setup.missing_tools();
     let original = w.app.session().model.clone();
-    let chosen = Model::new(Provider::OpenAI);
+    let chosen = Model::new(Provider::Ollama);
     w.app.open_models();
     w.app.setup_default(chosen.clone());
     assert_eq!(w.app.prefs.model, chosen);
-    assert!(w.app.setup.first_run && w.app.setup.blocked(Provider::OpenAI).is_some());
+    assert!(w.app.setup.first_run && w.app.setup.blocked(Provider::OpenAI).is_none());
     assert!(w.app.setup.blocked(Provider::Ollama).is_some());
     w.click_button("Rescan tools");
     w.settle();
@@ -1194,9 +1161,10 @@ fn inbox_priority_pins_and_single_chat_menu() {
     w.app.chats[2].session.end("fixture error".into());
     let review = &mut w.app.chats[3].session;
     review.submit("fixture".into(), None);
-    let command = json!({"molt":"shell","command":"echo test","timeout_s":2});
-    let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":command.to_string()});
-    review.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+    review.receive(Ok(Reply::Model(Completion::shell(
+        "echo test".to_owned(),
+        2,
+    ))));
     w.app.chats[4].pinned = true;
     let id = w.app.chats[5].id;
     let job = w.app.chats[5].session.submit("offline".into(), None);
@@ -1404,9 +1372,7 @@ fn command_hints_wrap_without_changing_literal_review_or_decisions() {
         w.app.bench.open = true;
         let session = &mut w.app.chats[0].session;
         session.submit("fixture".into(), None);
-        let text = json!({"molt":"shell","command":script,"timeout_s":4});
-        let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
-        session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+        session.receive(Ok(Reply::Model(Completion::shell(script.to_owned(), 4))));
         let before = session.preview("").unwrap();
         let hints = risks(script, session.cwd());
         assert_eq!(hints.len(), 13);

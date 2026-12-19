@@ -140,7 +140,14 @@ pub(super) fn send(
         return Err("Stopped".into());
     }
     let request = prepare(&client()?, p, id, &key, body, sink.is_some())?;
-    transport::execute(request, p, stop, sink, Some(&key), limits)
+    transport::execute(
+        request,
+        transport::Route::Api(p),
+        stop,
+        sink,
+        Some(&key),
+        limits,
+    )
 }
 
 /// A separate one-request check. No task, transcript, cwd, system prompt, or tools.
@@ -372,7 +379,7 @@ mod tls_fixture {
             .unwrap()
             .block_on(transport::post(
                 request,
-                p,
+                transport::Route::Api(p),
                 sink,
                 Some("sk-proj-fixture-only"),
                 Duration::from_secs(10),
