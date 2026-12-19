@@ -4,6 +4,10 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+### 0.8.0 install and access
+
+- Verify checksums and build metadata for native development packages. Install a Mac app, a per-user Windows build or a Debian package without building Rust. GUI shortcuts ask for a project before opening a chat. Cancel to exit without choosing a default project.
+
 ### Project website
 
 - Explore [Molt’s website](https://moltharness.dev/) to compare the agent loop with Microsoft Freehand, inspect full-resolution views of the 0.7 development workbench and follow Harbor’s retry fix from the staged diff to two test runs. Compare the model’s working context before and after a simulated edit without losing the original chat.

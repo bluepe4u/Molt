@@ -1,6 +1,6 @@
 # Molt roadmap
 
-**0.7.0 · Developer workbench closed as an internal milestone. Next: 0.8.0 · Install and access.**
+**Current: 0.8.0 in development · Install and access.**
 
 Molt should let someone open a repository, understand a proposed change, authorize it once, inspect the result and recover if it goes wrong. It should cost little to leave the window open. The desktop and terminal host share a Rust runtime. The goal is to reproduce Freehand’s core control loop independently of any provider harness.
 
@@ -17,7 +17,8 @@ Molt should let someone open a repository, understand a proposed change, authori
 | 0.5.0 · Live conversations | Internal milestone, not released | Bounded desktop streaming, reviewed command output, input inspection, local exports and backup recovery. |
 | 0.6.0 · Recovery and parallel projects | Internal milestone, not released | Opt-in checkpoints, per-file recovery, isolated task worktrees, conversation forks and Git hunk review. |
 | 0.7.0 · Developer workbench | Internal milestone, not released | Reviewed local PTY commands, Activity navigation, source previews and loopback browser handoff. |
-| 0.8–0.9 · Daily use | Proposed sequence | Distribution and compatibility. |
+| 0.8.0 · Install and access | Current source, not released | Development packages, installation checks and accessible desktop controls. |
+| 0.9.0 · Compatibility beta | Proposed | Compatibility and upgrade qualification. |
 | 1.0.0 · Stable desktop | Conditional on evidence | A supported workflow across Windows, Linux and macOS, with documented upgrade guarantees. |
 
 These are outcomes, not dates. A milestone is a scope boundary, not a promise to ship. A version in Cargo identifies the build; only a published release is available as a release. If 0.2 remains an internal milestone, do not manufacture a historical release when 0.3 starts.
@@ -103,7 +104,15 @@ Include a read-only preview of the next model input and attachments. Add recover
 
 **Exit test:** exercise Unix PTY and Windows ConPTY with real local processes, fresh review, resize, line input, interrupt, Stop and shutdown. Verify bounded scrollback, blocked overlapping writes, project switching, no model-to-terminal input or transcript sharing and no persistent execution state. [Process fixtures](src/terminal/tests.rs) and minimum-size desktop tests cover the automated checks. [Hosted qualification](docs/performance.md#desktop-qualification--07-development) passed automated window input, Ctrl+C delivery, Stop, browser handoff and quit on all three targets. The [idle retest](docs/performance.md#idle-retest--selected-theme-pinned) passed on hosted macOS after the cursor fix. Physical desktop sign-off and matched active comparisons remain open.
 
-## Later — proposed feature milestones
+## Now — 0.8.0 · Install and access
+
+[Package instructions](docs/install.md) · [Implementation contract](docs/implementation.md#08--install-and-access)
+
+- Native development packages: macOS app archive, Debian amd64 and Windows x64 per-user setup. Test the installed payload and file hashes independently of the build checkout. Same-version reinstall is **not** a cross-version upgrade test.
+- Qualify keyboard setup, command review and cancellation, focus visibility, assistive technology, contrast, scaling and reduced motion. Keep publisher signing, notarization, trusted provenance and a real upgrade rehearsal open until verified.
+- Carry forward manual physical-desktop, provider qualification and matched active inference checks. [0.7 measurements](docs/performance.md) describe those builds only; remeasure after accessibility and packaging changes.
+
+## Exit criteria and next milestone
 
 | Version | User outcome and scope | Exit test |
 | --- | --- | --- |

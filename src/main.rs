@@ -183,7 +183,7 @@ struct Molt {
     write: Option<workbench::Write>,
 }
 impl Molt {
-    fn new(ctx: &Context, cwd: PathBuf) -> Self {
+    fn new(ctx: &Context, cwd: PathBuf, explicit_project: bool) -> Self {
         art::fonts(ctx);
         let mut app = Self {
             chats: vec![],
@@ -229,9 +229,7 @@ impl Molt {
         app.prefs = saved.prefs;
         app.chats = saved.chats;
         app.active = saved.active;
-        if app.chats.is_empty()
-            || (std::env::args_os().nth(1).is_some() && app.session().cwd() != cwd)
-        {
+        if app.chats.is_empty() || (explicit_project && app.session().cwd() != cwd) {
             if let Some(idx) = app
                 .chats
                 .iter()
@@ -716,11 +714,30 @@ impl eframe::App for Molt {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let cwd = std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .map_or_else(std::env::current_dir, Ok)?
-        .canonicalize()?;
+    let arg = std::env::args_os().nth(1);
+    if arg.as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        println!("Molt {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    // A GUI shortcut's working directory is not a project selection.
+    let bundled =
+        cfg!(target_os = "macos") && std::env::current_exe()?.ends_with("Contents/MacOS/molt");
+    let explicit_project = arg.is_some() || bundled;
+    let cwd = if arg.as_deref() == Some(std::ffi::OsStr::new("--choose-project"))
+        || (arg.is_none() && bundled)
+    {
+        let Some(folder) = rfd::FileDialog::new()
+            .set_title("Choose a project for Molt")
+            .pick_folder()
+        else {
+            return Ok(());
+        };
+        folder
+    } else {
+        arg.map(PathBuf::from)
+            .map_or_else(std::env::current_dir, Ok)?
+    }
+    .canonicalize()?;
     if !cwd.is_dir() {
         return Err("Provide a project folder, not a file".into());
     }
@@ -736,7 +753,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eframe::run_native(
         "Molt",
         options,
-        Box::new(move |cc| Ok(Box::new(Molt::new(&cc.egui_ctx, cwd)))),
+        Box::new(move |cc| Ok(Box::new(Molt::new(&cc.egui_ctx, cwd, explicit_project)))),
     )?;
     Ok(())
 }
@@ -748,7 +765,7 @@ mod tests {
     fn interleaved_streams_stop_beats_queued_proposal_and_usage_is_terminal() {
         use agent::Delta;
         let ctx = Context::default();
-        let mut app = Molt::new(&ctx, std::env::temp_dir());
+        let mut app = Molt::new(&ctx, std::env::temp_dir(), true);
         app.new_chat(std::env::temp_dir().join("another"));
         let mut senders = vec![];
         for idx in 0..2 {
@@ -822,7 +839,7 @@ mod tests {
     #[test]
     fn trash_cannot_reindex_a_pending_review_and_preserves_active_chat() {
         let ctx = Context::default();
-        let mut app = Molt::new(&ctx, std::env::temp_dir());
+        let mut app = Molt::new(&ctx, std::env::temp_dir(), true);
         app.chats[0].trashed = true;
         app.chats[0].archived = true;
         app.new_chat(std::env::temp_dir());
@@ -842,7 +859,7 @@ mod tests {
     #[test]
     fn concurrent_replies_stay_with_their_project() {
         let ctx = Context::default();
-        let mut app = Molt::new(&ctx, std::env::temp_dir());
+        let mut app = Molt::new(&ctx, std::env::temp_dir(), true);
         app.chats[0].session.submit("old task".into(), None);
         app.new_chat(std::env::temp_dir().join("other"));
         app.chats[1].session.model = Model::new(provider::Provider::Ollama);

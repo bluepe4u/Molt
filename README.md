@@ -14,7 +14,7 @@
 
 Molt takes the one-shell idea from [Microsoft Freehand](https://github.com/microsoft/FreeHand) and builds it into a native desktop. Rust manages the transcript, model context and command execution. There’s no Electron runtime, Python service, Molt account or background agent to keep running.
 
-> **0.7.0 · In development.** Build from source. The macOS arm64 build has been tested locally. [CI](https://github.com/bluepe4u/Molt/actions) targets macOS, Windows and Linux. [Automated desktop interactions](docs/performance.md#desktop-qualification--07-development) passed on all three. Manual platform checks and live provider qualification remain open. There are no official installers yet.
+> **0.8.0 · In development.** Build from source or [verify a native test package](docs/install.md). The macOS arm64 build has been tested locally. [CI](https://github.com/bluepe4u/Molt/actions) targets macOS, Windows and Linux. [Automated desktop interactions](docs/performance.md#desktop-qualification--07-development) passed on all three. Manual platform checks and live provider qualification remain open. CI packages are for testing, not signed releases.
 
 ## What you can do
 
@@ -284,7 +284,7 @@ The stripped macOS arm64 **0.7.0 development client measured 8.53 MiB**, includi
 
 On macOS with Ollama installed, run `python3 scripts/active-macos.py` for the [offline inference benchmark](docs/performance.md#reproducible-active-inference--physical-apple-silicon). It generates a tiny deterministic model and measures a native streaming turn, including the model runner and `curl`, without using a paid account.
 
-The [roadmap](ROADMAP.md) tracks developer workbench qualification, packaging and compatibility. Remote Git operations and installers are not included. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
+The [roadmap](ROADMAP.md) tracks developer workbench qualification, packaging and compatibility. Public distribution and remote Git operations are not included. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
 
 ```sh
 cargo fmt --check

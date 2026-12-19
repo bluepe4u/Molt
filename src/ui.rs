@@ -1455,7 +1455,7 @@ mod tests {
     }
     fn fixture() -> (Context, Molt) {
         let ctx = Context::default();
-        let mut app = Molt::new(&ctx, std::env::temp_dir());
+        let mut app = Molt::new(&ctx, std::env::temp_dir(), true);
         app.splash = None;
         frame(&mut app, &ctx, vec![]);
         (ctx, app)
