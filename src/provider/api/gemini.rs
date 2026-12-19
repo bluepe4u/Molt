@@ -1,9 +1,9 @@
 use super::*;
 
-pub(super) fn body(contents: Vec<Value>, tools: bool, prompt: &str) -> Value {
+pub(super) fn body(contents: Vec<Value>, tools: Option<u64>, prompt: &str) -> Value {
     let mut data = json!({"systemInstruction":{"parts":[{"text":prompt}]},"contents":contents});
-    if tools {
-        data["tools"] = json!([{"functionDeclarations":[{"name":"shell","description":DESCRIPTION,"parametersJsonSchema":parameters()}]}]);
+    if let Some(max_s) = tools {
+        data["tools"] = json!([{"functionDeclarations":[{"name":"shell","description":DESCRIPTION,"parametersJsonSchema":parameters(max_s)}]}]);
     }
     data
 }

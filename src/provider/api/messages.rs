@@ -1,11 +1,11 @@
 use super::*;
 
-pub(super) fn body(model: &str, messages: Vec<Value>, tools: bool, prompt: &str) -> Value {
+pub(super) fn body(model: &str, messages: Vec<Value>, tools: Option<u64>, prompt: &str) -> Value {
     let mut data =
         json!({"model":model,"system":prompt,"messages":messages,"max_tokens":8192,"stream":false});
-    if tools {
+    if let Some(max_s) = tools {
         data["tools"] =
-            json!([{"name":"shell","description":DESCRIPTION,"input_schema":parameters()}]);
+            json!([{"name":"shell","description":DESCRIPTION,"input_schema":parameters(max_s)}]);
         data["tool_choice"] = json!({"type":"auto","disable_parallel_tool_use":true});
     }
     data

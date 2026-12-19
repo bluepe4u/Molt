@@ -1,4 +1,7 @@
 //! Only a one-shot decision at the host gate can reach Session::run_proposal.
+mod limits;
+use limits::Budget;
+pub use limits::Limits;
 mod review;
 pub use review::Review;
 pub(crate) use review::ReviewCall;
@@ -11,7 +14,7 @@ use crate::{
     provider::{self, Consent, Intent, Limit, Model, NativeCall, Provider},
 };
 pub use context::Transcript;
-use context::{MAX_INPUT, Workspace};
+use context::Workspace;
 pub use risks::{Risk, risks};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
@@ -23,7 +26,6 @@ use std::{path::PathBuf, process::Command, sync::atomic::AtomicBool, time::Durat
 pub const SHELL: &str = "/bin/bash";
 #[cfg(windows)]
 pub const SHELL: &str = "Windows PowerShell";
-const MAX_CALLS: usize = 32;
 
 #[derive(Clone, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
@@ -98,14 +100,17 @@ fn hidden(c: char) -> bool {
         || matches!(c, '\u{ad}'|'\u{61c}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}'|'\u{fffd}')
 }
 
-fn proposal(text: &str) -> Result<Option<Proposal>, String> {
+fn proposal(text: &str, max_s: u64) -> Result<Option<Proposal>, String> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
         return Ok(None);
     };
     if value.get("molt").is_none() {
         return Ok(None);
     }
-    validate(serde_json::from_str(text).map_err(|_| "Invalid Molt proposal")?)
+    validate(
+        serde_json::from_str(text).map_err(|_| "Invalid Molt proposal")?,
+        max_s,
+    )
 }
 /// A literal shell script must be safe to display for a one-time decision.
 pub fn reviewable_script(script: &str) -> bool {
@@ -116,15 +121,15 @@ pub fn reviewable_script(script: &str) -> bool {
             .any(|c| !matches!(c, '\n' | '\t') && hidden(c))
 }
 
-fn validate(p: Proposal) -> Result<Option<Proposal>, String> {
-    if p.molt != "shell" || !valid_command(&p.command, p.timeout_s) {
+fn validate(p: Proposal, max_s: u64) -> Result<Option<Proposal>, String> {
+    if p.molt != "shell" || !valid_command(&p.command, p.timeout_s, max_s) {
         return Err("Rejected invalid command, invisible controls or timeout.".into());
     }
     Ok(Some(p))
 }
 
-fn valid_command(script: &str, timeout_s: u64) -> bool {
-    (1..=600).contains(&timeout_s) && reviewable_script(script)
+fn valid_command(script: &str, timeout_s: u64, max_s: u64) -> bool {
+    (1..=max_s).contains(&timeout_s) && reviewable_script(script)
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -284,7 +289,7 @@ pub struct Session {
     #[serde(skip)]
     candidate: Option<(Transcript, usize)>,
     #[serde(skip)]
-    steps: usize,
+    budget: Budget,
     #[serde(skip)]
     consent: Option<Consent>,
     #[serde(skip)]
@@ -388,10 +393,28 @@ impl Session {
     /// omits project attachments regardless of the caller's preferences.
     pub fn submit_turn(
         &mut self,
+        text: String,
+        attachments: &str,
+        consent: Option<Consent>,
+        sharing: bool,
+    ) -> Job {
+        self.submit_with_limits(
+            text,
+            attachments,
+            consent,
+            sharing,
+            Limits::for_turn(&self.model, self.policy),
+        )
+    }
+    /// A host must present these exact limits when collecting any required consent.
+    /// There is no setter for an active turn: changing caps requires a new submission.
+    pub fn submit_with_limits(
+        &mut self,
         mut text: String,
         attachments: &str,
         consent: Option<Consent>,
         sharing: bool,
+        limits: Limits,
     ) -> Job {
         self.manual_reads = sharing;
         self.pending = None;
@@ -402,10 +425,12 @@ impl Session {
         self.consent = None;
         self.turn = None;
         if self.bound.is_some_and(|route| route != self.model.provider)
+            || !limits.valid()
             || !self.model.valid()
             || !self.model.authorized(consent)
         {
             return Job {
+                limits,
                 cwd: self.cwd.clone(),
                 action: Action::Rejected,
             };
@@ -413,7 +438,7 @@ impl Session {
         self.bound = Some(self.model.provider);
         self.turn = Some((self.model.clone(), self.policy));
         self.consent = consent;
-        self.steps = 0;
+        self.budget = Budget::new(limits);
         if self.policy == Policy::ChatOnly {
             self.chat_start.get_or_insert(self.history.len());
         } else {
@@ -454,7 +479,7 @@ impl Session {
                 .filter(|e| e.in_context())
                 .count()
     }
-    fn input(&self, sharing: bool) -> Input {
+    fn input(&self, sharing: bool, budget: Budget) -> Input {
         let chat = self.policy == Policy::ChatOnly;
         let (history, memory) = if chat {
             let start = self.chat_start.unwrap_or(self.history.len());
@@ -497,7 +522,9 @@ impl Session {
             memory,
             history,
             meter: self.meter.clone(),
-            calls_left: MAX_CALLS - self.steps,
+            calls_left: budget.calls_left(),
+            estimated_usd_left: budget.usd_left(),
+            command_timeout_max_s: budget.limits.command_timeout_max_s,
         }
     }
     /// The next neutral request, before provider-specific wrapping or approval.
@@ -506,8 +533,20 @@ impl Session {
         self.preview_with_reads(draft, false)
     }
     pub fn preview_with_reads(&self, draft: &str, sharing: bool) -> Result<String, String> {
-        let mut input = self.input(sharing);
-        input.calls_left = MAX_CALLS - 1;
+        self.preview_with_limits(draft, sharing, Limits::for_turn(&self.model, self.policy))
+    }
+    pub fn preview_with_limits(
+        &self,
+        draft: &str,
+        sharing: bool,
+        limits: Limits,
+    ) -> Result<String, String> {
+        if !limits.valid() {
+            return Err("Invalid turn limits".into());
+        }
+        let mut budget = Budget::new(limits);
+        budget.calls = 1;
+        let mut input = self.input(sharing, budget);
         if !draft.is_empty() {
             input.history.push(Entry {
                 transient: false,
@@ -516,7 +555,7 @@ impl Session {
                 native_call: None,
             });
         }
-        input.encode()?;
+        input.encode(limits.max_input_bytes)?;
         serde_json::to_string_pretty(&input).map_err(|e| e.to_string())
     }
     fn current_turn(&self) -> bool {
@@ -525,12 +564,13 @@ impl Session {
             .is_some_and(|(model, policy)| model == &self.model && *policy == self.policy)
     }
     fn ask(&mut self) -> Job {
-        self.steps += 1;
         Job {
+            limits: self.budget.limits,
             cwd: self.cwd.clone(),
-            action: if self.current_turn() {
+            action: if self.current_turn() && self.budget.reached().is_none() {
+                self.budget.calls += 1;
                 Action::Ask(
-                    Box::new(self.input(self.manual_reads)),
+                    Box::new(self.input(self.manual_reads, self.budget)),
                     self.model.clone(),
                     self.consent,
                 )
@@ -550,8 +590,9 @@ impl Session {
     }
     /// Replace only the pending script. Even an identical save needs a fresh review.
     pub fn edit(&mut self, call: usize, script: String) -> Result<usize, String> {
+        let max_s = self.budget.limits.command_timeout_max_s;
         let p = self.current_review(call).ok_or("Review expired")?;
-        if !valid_command(&script, p.timeout_s) {
+        if !valid_command(&script, p.timeout_s, max_s) {
             return Err("Rejected invalid command, invisible controls or timeout.".into());
         }
         let next = call.checked_add(1).ok_or("Review limit reached")?;
@@ -600,6 +641,7 @@ impl Session {
         self.remember(p.memory.take());
         self.command_entry(&p);
         Job {
+            limits: self.budget.limits,
             cwd: self.cwd.clone(),
             action: Action::Run(p.command, p.timeout_s, view, p.edited),
         }
@@ -623,7 +665,7 @@ impl Session {
     pub fn can_steer(&self) -> bool {
         self.current_turn()
             && !self.judging()
-            && self.steps < MAX_CALLS
+            && self.budget.reached().is_none()
             && self.steering.is_none()
             && (self.pending.is_some()
                 || self.history.last().is_some_and(|e| e.role == Role::Command))
@@ -683,6 +725,12 @@ impl Session {
         } else {
             None
         };
+        // Use one price source per completed call. CLI equivalents are a
+        // comparison for the stop threshold, never inferred subscription charges.
+        let priced = (u.context() != 0 || u.output_tokens != 0)
+            .then_some(estimate)
+            .flatten();
+        self.budget.charge(reported.or(priced).or(equivalent));
         let details = Details {
             review_calls: usize::from(review),
             review_input: if review { u.context() } else { 0 },
@@ -738,18 +786,22 @@ impl Session {
             Ok(Reply::Verdict(_)) => return None,
             Ok(Reply::Model(mut c)) => {
                 self.record(&mut c, &self.model.clone(), false);
+                let max_s = self.budget.limits.command_timeout_max_s;
                 let next = match c.intent {
-                    Intent::Bridge => proposal(&c.result),
+                    Intent::Bridge => proposal(&c.result, max_s),
                     Intent::Answer => Ok(None),
-                    Intent::Shell { command, timeout_s } => validate(Proposal {
-                        molt: "shell".into(),
-                        call: 0,
-                        edited: false,
-                        native_call: c.native_call,
-                        command,
-                        timeout_s,
-                        memory: None,
-                    }),
+                    Intent::Shell { command, timeout_s } => validate(
+                        Proposal {
+                            molt: "shell".into(),
+                            call: 0,
+                            edited: false,
+                            native_call: c.native_call,
+                            command,
+                            timeout_s,
+                            memory: None,
+                        },
+                        max_s,
+                    ),
                 };
                 if next.is_ok()
                     && let Some((prefix, from)) = self.candidate.take()
@@ -757,6 +809,15 @@ impl Session {
                     self.prefix = prefix;
                     self.from = from;
                     self.memory = None;
+                }
+                if let Some(reason) = self.budget.reached() {
+                    self.end(reason);
+                    // Preserve a complete final answer (and normal queue semantics)
+                    // even when the last permitted inference supplied it.
+                    if matches!(next, Ok(None)) {
+                        self.push(Role::Assistant, c.result);
+                    }
+                    return None;
                 }
                 match next {
                     Ok(Some(_)) if self.policy == Policy::ChatOnly => {
@@ -775,6 +836,7 @@ impl Session {
                                     native_call: p.native_call,
                                 });
                                 return Some(Job {
+                                    limits: self.budget.limits,
                                     cwd: self.cwd.clone(),
                                     action: Action::Inspect(request),
                                 });
@@ -811,7 +873,7 @@ impl Session {
                 let from = self.history.len().saturating_sub(1);
                 self.push(Role::Output, output);
                 match edit {
-                    Ok(Some(prefix)) if self.steps < MAX_CALLS => {
+                    Ok(Some(prefix)) if self.budget.reached().is_none() => {
                         self.candidate = Some((prefix, from));
                     }
                     Ok(Some(_)) => {
@@ -831,14 +893,14 @@ impl Session {
         None
     }
     fn after_output(&mut self) -> Option<Job> {
-        if self.steps < MAX_CALLS {
-            if let Some(text) = self.steering.take() {
-                self.push(Role::User, text);
-            }
-            return Some(self.ask());
+        if let Some(reason) = self.budget.reached() {
+            self.end(reason);
+            return None;
         }
-        self.end("Step limit reached. Send a message to continue.".into());
-        None
+        if let Some(text) = self.steering.take() {
+            self.push(Role::User, text);
+        }
+        Some(self.ask())
     }
 }
 
@@ -853,11 +915,23 @@ pub struct Input {
     pub history: Vec<Entry>,
     pub meter: Meter,
     pub calls_left: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_usd_left: Option<f64>,
+    pub command_timeout_max_s: u64,
 }
 impl Input {
-    pub(crate) fn encode(&self) -> Result<Vec<u8>, String> {
+    pub(crate) fn runtime(&self) -> String {
+        let mut data = serde_json::json!({"mode": self.mode, "native_reads": self.native_reads,
+            "shell": self.shell, "cwd": self.cwd, "memory": self.memory, "meter": self.meter,
+            "calls_left": self.calls_left, "command_timeout_max_s": self.command_timeout_max_s});
+        if let Some(left) = self.estimated_usd_left {
+            data["estimated_usd_left"] = left.into();
+        }
+        format!("[Molt runtime] {data}")
+    }
+    pub(crate) fn encode(&self, max_input: usize) -> Result<Vec<u8>, String> {
         let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
-        if bytes.len() > MAX_INPUT {
+        if bytes.len() > max_input {
             return Err("Context limit reached. Start a new conversation.".into());
         }
         Ok(bytes)
@@ -866,6 +940,7 @@ impl Input {
 
 /// Borrowed for exactly one inference. Never contains a job or a shell grant.
 pub struct Request<'a> {
+    pub limits: Limits,
     pub model: &'a Model,
     pub input: &'a Input,
     pub review: Option<&'a Review>,
@@ -883,6 +958,7 @@ pub enum Delta<'a> {
 pub(crate) type Sink = std::sync::Arc<dyn Fn(Delta<'_>) + Send + Sync>;
 
 pub struct Job {
+    limits: Limits,
     cwd: PathBuf,
     action: Action,
 }
@@ -940,14 +1016,18 @@ impl Job {
         if cancelled() {
             return Err("Stopped".into());
         }
+        let limits = self.limits;
         let reply = match self.action {
+            Action::Rejected if !limits.valid() => {
+                Err("Invalid turn limits. No request sent.".into())
+            }
             Action::Rejected => Err("Connection changed or unconfirmed. No request sent.".into()),
             Action::Inspect(request) => request.run_until(&self.cwd, stop).map(Reply::Output),
             Action::Ask(input, model, consent) => {
                 if !model.valid() || !model.authorized(consent) {
                     return Err("Invalid model or unconfirmed request.".into());
                 }
-                let bytes = input.encode()?;
+                let bytes = input.encode(limits.max_input_bytes)?;
                 // Even the CLI process and the inference adapter must not see
                 // the project directory in Chat only.
                 let isolated = (input.mode == Policy::ChatOnly.label())
@@ -956,6 +1036,7 @@ impl Job {
                     .map_err(|e| e.to_string())?;
                 infer(
                     Request {
+                        limits,
                         model: &model,
                         input: &input,
                         review: None,
@@ -974,7 +1055,7 @@ impl Job {
                     return Err("Invalid reviewer or unconfirmed request.".into());
                 }
                 let encoded = serde_json::to_vec(&review).map_err(|e| e.to_string())?;
-                if encoded.len() > MAX_INPUT {
+                if encoded.len() > limits.max_input_bytes {
                     return Err("Review input too large.".into());
                 }
                 // Keep the ordinary inference interface, but never construct a chat
@@ -988,9 +1069,12 @@ impl Job {
                     history: vec![],
                     meter: Meter::default(),
                     calls_left: 0,
+                    estimated_usd_left: None,
+                    command_timeout_max_s: limits.command_timeout_max_s,
                 };
                 let mut completion = infer(
                     Request {
+                        limits,
                         model: &model,
                         input: &input,
                         review: Some(&review),
@@ -1004,7 +1088,7 @@ impl Job {
                 Ok(Reply::Verdict(completion))
             }
             Action::Run(script, secs, view, edited) => {
-                let workspace = Workspace::create(&view)?;
+                let workspace = Workspace::create(&view, limits.max_input_bytes)?;
                 #[cfg(unix)]
                 let mut cmd = {
                     let mut c = Command::new(SHELL);
@@ -1040,8 +1124,16 @@ impl Job {
                         }
                     })
                     .unwrap_or_default();
-                let out = capture_live(cmd, None, 32768, Duration::from_secs(secs), stop, watch)
-                    .map_err(|e| format!("{SHELL}: {e}"))?;
+                let out = capture_live(
+                    cmd,
+                    None,
+                    32768,
+                    Duration::from_secs(secs),
+                    None,
+                    stop,
+                    watch,
+                )
+                .map_err(|e| format!("{SHELL}: {e}"))?;
                 let err = if out.stderr.is_empty() {
                     String::new()
                 } else {
@@ -1190,10 +1282,10 @@ mod tests {
             r#"{"command":"echo hello"}"#,
             r#"{"molt":"shell","command":" ","timeout_s":1}"#,
             r#"{"molt":"shell","command":"a\u202eb","timeout_s":1}"#,
-            r#"{"molt":"shell","command":"date","timeout_s":601}"#,
+            r#"{"molt":"shell","command":"date","timeout_s":86401}"#,
             r#"{"molt":"shell","command":"date","timeout_s":1,"allow":true}"#,
         ] {
-            assert!(!matches!(proposal(input), Ok(Some(_))));
+            assert!(!matches!(proposal(input, 86_400), Ok(Some(_))));
         }
         for (error, stop) in [(true, "end_turn"), (false, "max_tokens")] {
             assert!(Completion::parse(&json!({"type":"result","subtype":"success","stop_reason":stop,"is_error":error,"result":"unfinished"}).to_string()).is_err());
@@ -1210,7 +1302,7 @@ mod tests {
         };
         assert!(s.review().is_none() && s.approve(2).is_none());
         assert!(s.steer(2, "twice").is_err());
-        assert_eq!(input.calls_left, MAX_CALLS - 2);
+        assert_eq!(input.calls_left, Limits::default().max_calls - 2);
         assert!(input.memory.is_none());
         let tail = &input.history[input.history.len() - 2..];
         assert!(tail[0].role == Role::Notice && tail[0].text == format!("Not run: {SCRIPT}"));
@@ -1257,7 +1349,7 @@ mod tests {
     #[test]
     fn steering_cannot_extend_a_turn_or_survive_cancellation() {
         let mut s = pending();
-        s.steps = MAX_CALLS;
+        s.budget.calls = s.budget.limits.max_calls;
         assert!(s.steer(2, "more").is_err());
         s.end("Denied".into());
         assert!(s.steer(2, "more").is_err());
@@ -1352,7 +1444,10 @@ mod tests {
                 child,
                 &model,
                 &std::env::temp_dir(),
-                input.encode().unwrap(),
+                provider::CliInput {
+                    bytes: input.encode(Limits::default().max_input_bytes).unwrap(),
+                    limits: Limits::default(),
+                },
                 &AtomicBool::new(false),
                 Some(std::sync::Arc::new(|_| {})),
                 provider::PROMPT,
@@ -1395,7 +1490,10 @@ mod tests {
                 child,
                 req.model,
                 req.cwd,
-                req.encoded,
+                provider::CliInput {
+                    bytes: req.encoded,
+                    limits: req.limits,
+                },
                 stop,
                 None,
                 provider::REVIEW,

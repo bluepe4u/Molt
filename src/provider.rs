@@ -8,7 +8,7 @@ mod ollama;
 pub mod plans;
 mod workflow;
 use crate::{
-    agent::{Delta, Sink},
+    agent::{Delta, Limits, Sink},
     process::{Watch, capture, capture_live},
 };
 pub use fable::{Tier, check_tier};
@@ -680,6 +680,29 @@ fn watch(provider: Provider, sink: Option<Sink>) -> Watch {
     }
 }
 
+pub(crate) struct CliInput {
+    pub bytes: Vec<u8>,
+    pub limits: Limits,
+}
+impl CliInput {
+    fn capture(
+        self,
+        cmd: Command,
+        stop: &AtomicBool,
+        watch: Watch,
+    ) -> std::io::Result<crate::process::Output> {
+        capture_live(
+            cmd,
+            Some(self.bytes),
+            1_048_576,
+            Duration::from_secs(self.limits.inference_total_s),
+            Some(Duration::from_secs(self.limits.inference_idle_s)),
+            stop,
+            watch,
+        )
+    }
+}
+
 pub(crate) fn ask(
     request: crate::agent::Request<'_>,
     stop: &AtomicBool,
@@ -707,14 +730,26 @@ pub(crate) fn ask(
                 Command::new(cli),
                 model,
                 cwd,
-                request.encoded,
+                CliInput {
+                    bytes: request.encoded,
+                    limits: request.limits,
+                },
                 stop,
                 sink,
                 prompt,
             )
         }
         Provider::Ollama => ollama::ask(request, stop, sink),
-        Provider::OpenAI => codex::ask(model, request.encoded, stop, sink, prompt),
+        Provider::OpenAI => codex::ask(
+            model,
+            CliInput {
+                bytes: request.encoded,
+                limits: request.limits,
+            },
+            stop,
+            sink,
+            prompt,
+        ),
         Provider::Api(_) | Provider::Direct(_) => api::ask(request, stop, sink),
         Provider::ChatGPT(_) | Provider::Studio => Err(model.provider.instructions().into()),
     }
@@ -724,7 +759,7 @@ pub(crate) fn ask_claude(
     mut cmd: Command,
     model: &Model,
     cwd: &Path,
-    bytes: Vec<u8>,
+    input: CliInput,
     stop: &AtomicBool,
     sink: Option<Sink>,
     prompt: &str,
@@ -779,15 +814,9 @@ pub(crate) fn ask_claude(
     } else {
         Watch::default()
     };
-    let out = capture_live(
-        cmd,
-        Some(bytes),
-        1_048_576,
-        Duration::from_secs(300),
-        stop,
-        watch,
-    )
-    .map_err(|e| format!("Claude Code: {e}"))?;
+    let out = input
+        .capture(cmd, stop, watch)
+        .map_err(|e| format!("Claude Code: {e}"))?;
     if !out.status.success() {
         let detail = out
             .stdout

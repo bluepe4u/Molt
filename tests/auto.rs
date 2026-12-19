@@ -70,7 +70,7 @@ fn allows_exactly_once_and_meters_the_actual_reviewer() {
     assert!(!dir.path().join("marker.txt").exists());
     let ask = s.receive(run.run(&AtomicBool::new(false))).unwrap();
     let reply = ask.run_with(&AtomicBool::new(false), |req, _| {
-        assert_eq!(req.input.calls_left, 30);
+        assert_eq!(req.input.calls_left, 197);
         assert_eq!(req.input.history[1].text, SCRIPT);
         assert!(
             !serde_json::to_string(req.input)
@@ -311,16 +311,22 @@ fn manual_after_three_consecutive_or_twenty_total_blocks() {
     }
 }
 #[test]
-fn reviewer_never_spends_an_agent_step() {
+fn auto_reviews_share_the_disclosed_call_budget() {
     let (_dir, mut s) = auto();
     let mut next = Some(s.submit("task".into(), None));
-    for _ in 0..32 {
+    for pair in 1..=100 {
         let check = propose(&mut s, next.take().unwrap(), "echo hi").unwrap();
-        assert!(s.receive(verdict(check, ALLOW)).unwrap().running_shell());
-        next = s.receive(Ok(Reply::Output("ok".into())));
+        let result = s.receive(verdict(check, ALLOW));
+        if pair == 100 {
+            assert!(result.is_none() && s.review().is_none());
+            assert!(s.history.last().unwrap().text.contains("Step limit"));
+        } else {
+            assert!(result.unwrap().running_shell());
+            next = s.receive(Ok(Reply::Output("ok".into())));
+        }
     }
-    assert!(next.is_none());
-    assert_eq!(s.meter.details.review_calls, 32);
+    assert_eq!(s.meter.calls, 200);
+    assert_eq!(s.meter.details.review_calls, 100);
 }
 #[test]
 fn fork_and_restore_have_data_but_no_authority() {

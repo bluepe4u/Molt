@@ -4,6 +4,9 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+- Set per-mode call limits and an optional estimated dollar cap per message in **Settings → General**. Manual defaults to 32 calls and Auto to 200 including reviews. Billing confirmations show the limits. Changes never extend a running turn.
+- Long builds can request up to 24 hours, with a warning over 30 minutes. Active inferences can run for 30 minutes but stop after 120 seconds idle. The input limit now reflects the selected model’s context window.
+
 - Send a new chat in the background with ⌘Enter / Ctrl+Enter and keep typing in a fresh composer. Pending commands appear in **Needs you**.
 - **Queue** holds the next turn until the final answer. **Steer** redirects the current turn after command output or marks a pending command **Not run**. Neither action approves a script. Queued turns still require any applicable billing confirmation.
 

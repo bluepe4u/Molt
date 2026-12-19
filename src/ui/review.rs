@@ -53,8 +53,12 @@ impl Molt {
                 ui.add(
                     Label::new(
                         RichText::new(format!("{SHELL}   ·   {} s limit", request.timeout_s))
-                            .size(13.)
-                            .color(c.muted),
+                            .font(bold(13.))
+                            .color(if request.timeout_s > 1800 {
+                                c.accent
+                            } else {
+                                c.ink
+                            }),
                     )
                     .selectable(true),
                 );
@@ -76,6 +80,13 @@ impl Molt {
             .id_salt(review_id)
             .show_named(&mut area, "command review", |ui| {
                 ui.spacing_mut().item_spacing.y = 3.;
+                if request.timeout_s > 1800 {
+                    ui.label(
+                        RichText::new("Long timeout · over 30 minutes")
+                            .strong()
+                            .color(c.accent),
+                    );
+                }
                 if let Some(reason) = chat.session.review_reason() {
                     ui.add(
                         Label::new(RichText::new(format!("Needs you · {reason}")).color(c.accent))

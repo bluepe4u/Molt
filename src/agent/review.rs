@@ -164,11 +164,26 @@ impl Session {
             task_worktree: self.task_worktree,
             call: call.clone(),
         };
+        // Reserve before dispatch, even if the review fails or is interrupted.
+        self.budget.calls += 1;
+        let mut limits = self.budget.limits;
+        limits.max_input_bytes = limits
+            .max_input_bytes
+            .min(Limits::for_turn(&model, Policy::Auto).max_input_bytes);
         self.judging = Some((proposal, call));
         Some(Job {
+            limits,
             cwd: self.cwd.clone(),
             action: Action::Judge(Box::new(review), model, self.consent),
         })
+    }
+    fn unpriced_review(&mut self, proposal: Proposal, reason: &'static str) -> Option<Job> {
+        self.budget.charge(None);
+        if let Some(message) = self.budget.reached() {
+            self.end(message);
+            return None;
+        }
+        self.fallback(proposal, reason)
     }
     pub(super) fn verdict(
         &mut self,
@@ -177,7 +192,7 @@ impl Session {
     ) -> Option<Job> {
         let (p, call) = self.judging.take()?;
         let Ok(Reply::Verdict(mut c)) = result else {
-            return self.fallback(p, "Auto review interrupted or unavailable");
+            return self.unpriced_review(p, "Auto review interrupted or unavailable");
         };
         if !c
             .review_call
@@ -190,9 +205,13 @@ impl Session {
             || !self.current_turn()
             || self.bound != Some(call.model.provider)
         {
-            return self.fallback(p, "Stale auto review");
+            return self.unpriced_review(p, "Stale auto review");
         }
         self.record(&mut c, &call.model, true);
+        if let Some(reason) = self.budget.reached() {
+            self.end(reason);
+            return None;
+        }
         let Some(v) = Verdict::parse(&c) else {
             return self.fallback(p, "Invalid auto review response");
         };

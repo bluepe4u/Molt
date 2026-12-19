@@ -196,7 +196,10 @@ fn load(root: &Path) -> Result<Snapshot, String> {
     }) {
         return Err("Invalid saved ChatGPT model".into());
     }
-    if saved.active >= saved.chats.len() || !saved.prefs.model.valid() {
+    if saved.active >= saved.chats.len()
+        || !saved.prefs.model.valid()
+        || !saved.prefs.turn_budgets.valid()
+    {
         return Err("Invalid saved workspace".into());
     }
     // Never let duplicate IDs collapse two records into one on insertion.
@@ -291,6 +294,7 @@ mod tests {
         let mut data = serde_json::to_value(snapshot).unwrap();
         let prefs = data["prefs"].as_object_mut().unwrap();
         prefs.remove("share_reads");
+        prefs.remove("turn_budgets");
         prefs.remove("start_plan");
         prefs.remove("start_chat_only");
         prefs.insert("plan".into(), true.into());
@@ -304,6 +308,11 @@ mod tests {
         .unwrap();
         let mut old = load(dir).unwrap();
         assert_eq!(old.prefs.policy(), Policy::ChatOnly);
+        assert_eq!(old.prefs.turn_budgets.manual, 32);
+        assert_eq!(old.prefs.turn_budgets.auto, 200);
+        assert_eq!(old.prefs.turn_budgets.max_usd, None);
+        old.prefs.turn_budgets.auto = 81;
+        old.prefs.turn_budgets.max_usd = Some(1.25);
         assert_eq!(old.chats[0].session.policy, Policy::Manual);
         assert_eq!(old.chats[1].session.policy, Policy::Manual);
         assert_eq!(old.chats[2].session.policy, Policy::ChatOnly);
@@ -315,6 +324,8 @@ mod tests {
         write(dir, &old).unwrap();
         let restored = load(dir).unwrap();
         assert!(restored.prefs.share_reads);
+        assert_eq!(restored.prefs.turn_budgets.auto, 81);
+        assert_eq!(restored.prefs.turn_budgets.max_usd, Some(1.25));
         assert_eq!(restored.chats[0].session.policy, Policy::Plan);
         assert_eq!(restored.chats[2].session.policy, Policy::ChatOnly);
     }

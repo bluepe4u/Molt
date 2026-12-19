@@ -154,17 +154,17 @@ fn denial_with_feedback_never_runs_and_uses_the_same_turn_budget() {
     proposed(&mut s, "task", script);
     let stop = AtomicBool::new(false);
     for call in 1..=32 {
+        if call == 32 {
+            assert!(s.review().is_none() && s.approve(call).is_none());
+            assert!(s.history.last().unwrap().text.contains("Step limit"));
+            break;
+        }
         assert_eq!(s.review().unwrap().call, call);
         assert!(s.deny_with(call - 1, "stale").is_none());
         assert!(s.edit(call - 1, "echo stale".into()).is_err());
         assert!(s.deny_with(call, "  ").is_none());
         let next = s.deny_with(call, "avoid writes");
         assert!(s.approve(call).is_none() && s.review().is_none());
-        if call == 32 {
-            assert!(next.is_none());
-            assert!(s.history.last().unwrap().text.contains("Step limit"));
-            break;
-        }
         let job = next.unwrap();
         assert!(!job.running_shell());
         let reply = job.run_with(&stop, |req, _| {

@@ -122,6 +122,8 @@ cargo run --locked --no-default-features --example headless -- qwen3-coder:30b .
 
 The example hosts one task in memory. Read the script, directory and timeout before typing the displayed `run N` confirmation. Each repeat needs another decision. Piped input cannot approve. No Claude Code, display server or Molt account is needed. For an offline replacement backend see [the harness tests](tests/harness.rs).
 
+For compatibility the example defaults to 32 calls, no dollar threshold, 600 seconds per script, five minutes per inference and 2 MB input. To change a limit, put its flag and value before the route or model, for example `--max-calls 80 --command-timeout-max-s 3600`. Other flags: `--max-usd`, `--inference-idle-s`, `--inference-total-s`, `--max-input-bytes`.
+
 ### Working context is not history
 
 Each approved script gets a **temporary plaintext copy** of the working context at `$MOLT_TRANSCRIPT` (PowerShell: `$env:MOLT_TRANSCRIPT`). The model can use its one shell to remove, condense or reorder earlier entries in that file. The next request includes the edited prefix plus the actual command and result. A valid reply commits the edit. A bad edit, failed inference or cancellation leaves the prior accepted context in place. The original chat stays visible. Compare entry counts in **Settings → Context**.
@@ -146,7 +148,7 @@ Hover over a row to star it, or use **⌘D / Ctrl+D** on the highlighted result.
 
 Saved and built-in catalogs are not proof of access. A fresh install starts with Sonnet 5.5 at High. Older chats keep their saved aliases or exact model IDs. If the CLI rejects a version, choose one your account supports; Molt won’t retry with another model.
 
-**Fable billing on the Claude Code route.** [Claude Code print mode can spend usage credits without prompting](https://code.claude.com/docs/en/model-config#fable-and-usage-credits). Molt checks `claude auth status --json` before sending. **Max** users review their subscription route. **Pro** users must explicitly choose **Use credits for this turn**. Consent covers that message and its follow-ups (up to 32 agent requests plus up to 32 non-Fable Auto reviews, excluding internal workflow calls), not the next message or any shell command. Cancel keeps the draft. Molt rechecks the tier before each call and blocks unverified plans, changed tiers and ambiguous API overrides. Claude controls actual limits, extra usage and charges; Molt cannot check a credit balance.
+**Fable billing on the Claude Code route.** [Claude Code print mode can spend usage credits without prompting](https://code.claude.com/docs/en/model-config#fable-and-usage-credits). Molt checks `claude auth status --json` before sending. **Max** users review their subscription route. **Pro** users must explicitly choose **Use credits for this turn**. Consent covers that message and its follow-ups (within the displayed [message budget](#message-budgets), including non-Fable Auto reviews but excluding internal workflow calls), not the next message or any shell command. Cancel keeps the draft. Molt rechecks the tier before each call and blocks unverified plans, changed tiers and ambiguous API overrides. Claude controls actual limits, extra usage and charges; Molt cannot check a credit balance.
 
 <details>
 <summary>See the Pro confirmation with a simulated account</summary>
@@ -226,6 +228,14 @@ Choose a mode with the shield button in the composer. The choice applies to this
 Automatic sharing in Manual is **on for new desktop profiles, off on upgrade**. Old Ask and Auto inspect chats open in Manual; old Plan chats and the old startup option become Chat only. Switch back to a project-enabled mode to access a previously attached draft. Chat only starts fresh after restart or a project-enabled turn. The visible transcript stays intact.
 
 [Native reads](docs/implementation.md#native-project-reads) include `pwd`, `ls`, `cat`, `head`, `tail`, a single `sed` line range, literal `grep` search, and selected Git status, diff, log and show requests. Molt answers exact forms without evaluating a shell script. File names are filtered, **not** file contents or commit messages. Use Chat only for sensitive projects.
+
+### Message budgets
+
+In **Settings → General**, choose a call cap for each mode (1–1,000) and optionally an estimated dollar cap per message. Defaults are **32 calls** in Manual, Plan and Chat only, **200** in Auto. Auto reviews count toward the same total. Changes apply to new turns only. API, Fable and Workflow confirmations show the caps for that message and its follow-ups. A limit never approves spending or scripts.
+
+Molt stops with a notice at the first cap, before another command or call. It checks reported list costs or estimated API prices **after** each call. If you set a dollar cap and a price is unavailable, Molt stops rather than assuming a free call. CLI comparisons aren't subscription charges. A single call can exceed the estimate; use provider controls for hard spending limits.
+
+The model chooses **1–86,400 seconds** per proposed script. Review flags timeouts over 30 minutes. Each inference has **120 seconds idle** and **30 minutes total**. The [encoded input limit](docs/implementation.md#per-message-budgets) uses the catalog window with a safety margin (3 MB for a million tokens, 2 MB for unknown models).
 
 ### How Auto reviews a command
 

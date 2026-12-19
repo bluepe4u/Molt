@@ -10,7 +10,6 @@ pub(super) fn client_builder() -> reqwest::ClientBuilder {
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .connect_timeout(Duration::from_secs(12))
-        .timeout(Duration::from_secs(300))
 }
 
 pub(super) fn gateway(
@@ -19,6 +18,7 @@ pub(super) fn gateway(
     body: Vec<u8>,
     stop: &AtomicBool,
     sink: Option<Sink>,
+    limits: Limits,
 ) -> Result<String, String> {
     let path = if sink.is_some() {
         g.protocol.stream_path(id)
@@ -36,7 +36,7 @@ pub(super) fn gateway(
     if g.protocol == Protocol::Anthropic {
         request = request.header("anthropic-version", "2023-06-01");
     }
-    execute(request, g.protocol, stop, sink, None)
+    execute(request, g.protocol, stop, sink, None, limits)
 }
 
 pub(super) fn execute(
@@ -45,6 +45,7 @@ pub(super) fn execute(
     stop: &AtomicBool,
     sink: Option<Sink>,
     key: Option<&str>,
+    limits: Limits,
 ) -> Result<String, String> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -56,7 +57,14 @@ pub(super) fn execute(
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         };
-        tokio::select! {biased; _=cancel=>Err("Stopped".into()),text=post(request,p,sink,key)=>text}
+        // Dropping the losing future closes this one-shot exchange. Neither
+        // activity nor a preview can extend the absolute deadline.
+        tokio::select! {
+            biased;
+            _ = cancel => Err("Stopped".into()),
+            _ = tokio::time::sleep(Duration::from_secs(limits.inference_total_s)) => Err("API total time limit reached. No retry made.".into()),
+            text = post(request, p, sink, key, Duration::from_secs(limits.inference_idle_s)) => text,
+        }
     });
     rt.shutdown_background();
     result
@@ -67,13 +75,15 @@ pub(super) async fn post(
     p: Protocol,
     sink: Option<Sink>,
     key: Option<&str>,
+    idle: Duration,
 ) -> Result<String, String> {
+    const STALLED: &str = "API idle time limit reached. No retry made.";
     if sink.is_some() {
         request = request.header("accept", "text/event-stream, application/json");
     }
-    let mut reply = request
-        .send()
+    let mut reply = tokio::time::timeout(idle, request.send())
         .await
+        .map_err(|_| STALLED)?
         .map_err(|_| "API connection failed or timed out. No retry made.")?;
     let status = reply.status().as_u16();
     if status != 200 {
@@ -96,7 +106,11 @@ pub(super) async fn post(
         .trim();
     let text = if mime.eq_ignore_ascii_case("text/event-stream") {
         let mut stream = sse::Stream::new(p, sink.ok_or(INVALID)?, key);
-        while let Some(chunk) = reply.chunk().await.map_err(|_| INVALID)? {
+        while let Some(chunk) = tokio::time::timeout(idle, reply.chunk())
+            .await
+            .map_err(|_| STALLED)?
+            .map_err(|_| INVALID)?
+        {
             stream.push(&chunk)?;
         }
         stream.finish()?
@@ -106,7 +120,11 @@ pub(super) async fn post(
             return Err(INVALID.into());
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = reply.chunk().await.map_err(|_| INVALID)? {
+        while let Some(chunk) = tokio::time::timeout(idle, reply.chunk())
+            .await
+            .map_err(|_| STALLED)?
+            .map_err(|_| INVALID)?
+        {
             if bytes.len() + chunk.len() > 1_048_576 {
                 return Err(INVALID.into());
             }

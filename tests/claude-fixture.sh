@@ -30,6 +30,7 @@ fi
 input=$(cat)
 [[ $input == *'offline task'* ]] || exit 16
 if [[ $0 != review ]]; then
+    [[ $input == *'"command_timeout_max_s":86400'* && $input == *'"calls_left":'* && ${14} == *'estimated_usd_left'* ]] || exit 22
     [[ $input == *'"mode":"Manual"'* && $input == *'"native_reads":false'* ]] || exit 20
 fi
 result='{\"molt\":\"shell\",\"command\":\"echo offline-output\",\"timeout_s\":10}'

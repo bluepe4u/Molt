@@ -85,7 +85,7 @@ pub fn codex_connection(sign_in: bool, stop: &AtomicBool) -> CodexStatus {
 
 pub(super) fn ask(
     model: &Model,
-    bytes: Vec<u8>,
+    input: CliInput,
     stop: &AtomicBool,
     sink: Option<Sink>,
     prompt: &str,
@@ -95,7 +95,7 @@ pub(super) fn ask(
     if status(child(&cli, dir.path()), stop) != CodexStatus::Connected {
         return Err(Provider::OpenAI.instructions().into());
     }
-    run(child(&cli, dir.path()), model, bytes, stop, sink, prompt)
+    run(child(&cli, dir.path()), model, input, stop, sink, prompt)
 }
 fn chatgpt(out: &str, err: &str) -> bool {
     matches!(
@@ -106,7 +106,7 @@ fn chatgpt(out: &str, err: &str) -> bool {
 fn run(
     mut cmd: Command,
     model: &Model,
-    bytes: Vec<u8>,
+    input: CliInput,
     stop: &AtomicBool,
     sink: Option<Sink>,
     prompt: &str,
@@ -163,15 +163,9 @@ fn run(
         cmd.args(["--disable", feature]);
     }
     cmd.arg("-");
-    let out = capture_live(
-        cmd,
-        Some(bytes),
-        1_048_576,
-        Duration::from_secs(300),
-        stop,
-        watch(Provider::OpenAI, sink),
-    )
-    .map_err(|e| format!("Codex: {e}"))?;
+    let out = input
+        .capture(cmd, stop, watch(Provider::OpenAI, sink))
+        .map_err(|e| format!("Codex: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "Codex failed ({}). Check `codex login status`, model access and CLI version. No retry was made.",
@@ -362,7 +356,10 @@ mod tests {
             let reply = run(
                 cmd,
                 &Model::new(Provider::OpenAI),
-                b"offline task".to_vec(),
+                CliInput {
+                    bytes: b"offline task".to_vec(),
+                    limits: Limits::default(),
+                },
                 &AtomicBool::new(false),
                 None,
                 prompt,

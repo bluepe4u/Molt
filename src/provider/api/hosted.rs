@@ -130,6 +130,7 @@ pub(super) fn send(
     body: Vec<u8>,
     stop: &AtomicBool,
     sink: Option<Sink>,
+    limits: Limits,
 ) -> Result<String, String> {
     if stop.load(Ordering::Relaxed) {
         return Err("Stopped".into());
@@ -139,7 +140,7 @@ pub(super) fn send(
         return Err("Stopped".into());
     }
     let request = prepare(&client()?, p, id, &key, body, sink.is_some())?;
-    transport::execute(request, p, stop, sink, Some(&key))
+    transport::execute(request, p, stop, sink, Some(&key), limits)
 }
 
 /// A separate one-request check. No task, transcript, cwd, system prompt, or tools.
@@ -151,7 +152,7 @@ pub fn verify(model: &Model, stop: &AtomicBool) -> Result<String, String> {
         return Err("Invalid model".into());
     }
     let body = probe(p, model);
-    let text = send(p, &model.id, body, stop, None)?;
+    let text = send(p, &model.id, body, stop, None, Limits::legacy())?;
     let reply = decode(p, model, &text)?;
     if !matches!(reply.intent, Intent::Answer) || reply.result.trim() != "MOLT_OK" {
         return Err("Unexpected verification reply. No retry made.".into());
@@ -374,6 +375,7 @@ mod tls_fixture {
                 p,
                 sink,
                 Some("sk-proj-fixture-only"),
+                Duration::from_secs(10),
             ));
         server.join().unwrap();
         result

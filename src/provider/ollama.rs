@@ -9,11 +9,11 @@ pub(crate) struct Replay {
     id: Option<String>,
 }
 
-fn tool() -> Value {
+fn tool(max_s: u64) -> Value {
     json!({"type":"function","function":{
         "name":"shell","description":"Propose a script for the current shell and working directory.",
         "parameters":{"type":"object","additionalProperties":false,
-            "properties":{"command":{"type":"string"},"timeout_s":{"type":"integer","minimum":1,"maximum":600}},
+            "properties":{"command":{"type":"string"},"timeout_s":{"type":"integer","minimum":1,"maximum":max_s}},
             "required":["command","timeout_s"]}
     }})
 }
@@ -43,11 +43,10 @@ fn body(model: &Model, input: &Input) -> Value {
             _ => messages.push(json!({"role":"user","content":json!(item).to_string()})),
         }
     }
-    let runtime = json!({"mode":input.mode,"native_reads":input.native_reads,"shell":input.shell,"cwd":input.cwd,"memory":input.memory,"meter":input.meter,"calls_left":input.calls_left});
-    messages.push(json!({"role":"user","content":format!("[Molt runtime] {runtime}")}));
+    messages.push(json!({"role":"user","content":input.runtime()}));
     let mut data = json!({"model":model.id,"stream":false,"messages":messages});
     if input.mode != Policy::ChatOnly.label() {
-        data["tools"] = json!([tool()]);
+        data["tools"] = json!([tool(input.command_timeout_max_s)]);
     }
     data
 }
@@ -61,7 +60,7 @@ fn encode(request: &Request<'_>, streaming: bool) -> Result<Vec<u8>, String> {
     };
     data["stream"] = json!(streaming && request.review.is_none());
     let bytes = data.to_string().into_bytes();
-    if bytes.len() > 2_000_000 {
+    if bytes.len() > request.limits.max_input_bytes {
         return Err("Ollama request exceeds the context limit.".into());
     }
     Ok(bytes)
@@ -82,14 +81,11 @@ pub(super) fn ask(
         "@-",
         "http://127.0.0.1:11434/api/chat",
     ]);
-    let out = capture_live(
-        cmd,
-        Some(bytes),
-        1_048_576,
-        Duration::from_secs(300),
-        stop,
-        watch(Provider::Ollama, sink),
-    )
+    let out = CliInput {
+        bytes,
+        limits: request.limits,
+    }
+    .capture(cmd, stop, watch(Provider::Ollama, sink))
     .map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err(format!(

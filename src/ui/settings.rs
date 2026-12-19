@@ -2,7 +2,7 @@ use super::controls::*;
 use super::panels::{item, segments};
 use super::setup::ModelPage;
 use super::*;
-use crate::agent::{Details, Meter};
+use crate::agent::{Details, Limits, Meter};
 use crate::provider::{Gateway, Protocol, Provider};
 use std::collections::BTreeMap;
 
@@ -554,6 +554,56 @@ impl Molt {
                 setting(ui, label, note, |ui| switch(ui, label, value));
             }
         });
+        section(ui, "Per-message budgets");
+        ui.weak("Applies to new turns only. These limits do not approve spending or scripts.");
+        group(ui, |ui| {
+            let budgets = &mut self.prefs.turn_budgets;
+            for (label, desc, cap) in [
+                ("Manual calls", "", &mut budgets.manual),
+                (
+                    "Auto calls",
+                    "Includes independent reviewer calls.",
+                    &mut budgets.auto,
+                ),
+                ("Plan calls", "", &mut budgets.plan),
+                ("Chat only calls", "", &mut budgets.chat_only),
+            ] {
+                setting(ui, label, desc, |ui| {
+                    named_input(
+                        ui.add(
+                            DragValue::new(cap)
+                                .range(1..=Limits::CALL_CEILING)
+                                .speed(0.2),
+                        ),
+                        label,
+                    );
+                });
+            }
+            setting(
+                ui,
+                "Estimated dollar cap",
+                "Checked after each call. Actual charges may exceed the estimate.",
+                |ui| {
+                    let mut enabled = budgets.max_usd.is_some();
+                    switch(ui, "Estimated dollar cap", &mut enabled);
+                    if enabled {
+                        named_input(
+                            ui.add(
+                                DragValue::new(budgets.max_usd.get_or_insert(1.0))
+                                    .range(0.01..=100_000.)
+                                    .speed(0.01)
+                                    .fixed_decimals(2)
+                                    .prefix("$"),
+                            ),
+                            "USD per message",
+                        );
+                    } else {
+                        budgets.max_usd = None;
+                    }
+                },
+            );
+        });
+        ui.weak("Uses reported costs or estimated API prices, not plan balances. With a dollar cap, missing prices stop the turn after the call.");
         section(ui, "Execution and limits");
         group(ui, |ui| {
             setting(
@@ -569,7 +619,7 @@ impl Molt {
                 "Command timeout",
                 "Shown with each proposed script before you decide.",
                 |ui| {
-                    ui.label("1–600 s");
+                    ui.label("1–86,400 s");
                 },
             );
             setting(
@@ -577,7 +627,7 @@ impl Molt {
                 "Model request",
                 "No automatic retries or provider fallback.",
                 |ui| {
-                    ui.label("300 s");
+                    ui.label("120 s idle · 30 min total");
                 },
             );
         });
@@ -783,7 +833,11 @@ impl Molt {
         CollapsingHeader::new("Inspect input")
             .id_salt(("inspect-input", self.active))
             .show(ui, |ui| {
-                match session.preview_with_reads(&draft, self.prefs.share_reads) {
+                match session.preview_with_limits(
+                    &draft,
+                    self.prefs.share_reads,
+                    self.prefs.turn_budgets.limits(session),
+                ) {
                     Ok(body) => {
                         if ui.button("Copy input").clicked() {
                             ui.ctx().copy_text(body.clone());

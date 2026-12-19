@@ -1864,7 +1864,7 @@ mod tests {
         let session = &mut app.chats[0].session;
         session.submit("offline".into(), None);
         let command = "echo '**literal**'";
-        let proposal = json!({"molt":"shell","command":command,"timeout_s":17});
+        let proposal = json!({"molt":"shell","command":command,"timeout_s":86400});
         let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":proposal.to_string()});
         session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
         draw(&mut app, 1., vec![]);
@@ -1882,7 +1882,8 @@ mod tests {
             );
             for literal in [
                 "Run this command?",
-                &format!("{SHELL}   ·   17 s limit"),
+                &format!("{SHELL}   ·   86400 s limit"),
+                "Long timeout · over 30 minutes",
                 app.session().cwd().to_str().unwrap(),
                 command,
             ] {
@@ -2129,10 +2130,28 @@ mod tests {
         assert!(app.workers.is_empty());
     }
     #[test]
+    fn increasing_a_displayed_cap_cannot_reuse_a_turn_confirmation() {
+        let (ctx, mut app) = fixture();
+        app.chats[0].session.model = crate::Model::default().with_id("claude-fable-5-2");
+        app.chats[0].draft = "keep me".into();
+        app.prefs.turn_budgets.max_usd = Some(2.5);
+        let shown = app.prefs.turn_budgets.limits(app.session());
+        for (calls, usd) in [(33, Some(2.5)), (32, Some(5.)), (32, None)] {
+            app.prefs.turn_budgets.manual = calls;
+            app.prefs.turn_budgets.max_usd = usd;
+            let consent = crate::provider::Consent::Fable(crate::provider::Tier::Pro);
+            assert!(!app.send_message(&ctx, app.active, Delivery::Here, Some((consent, shown))));
+            assert!(app.workers.is_empty() && app.session().history.is_empty());
+            assert_eq!(app.chats[0].draft, "keep me");
+        }
+    }
+    #[test]
     fn pro_credit_consent_is_cancelable_and_required_for_every_draft() {
         use crate::provider::Tier;
         let (ctx, mut app) = fixture();
         app.chats[0].session.model = crate::Model::default().with_id("claude-fable-5-2");
+        app.prefs.turn_budgets.manual = 83;
+        app.prefs.turn_budgets.max_usd = Some(1.25);
         app.chats[0].draft = "keep until confirmed".into();
         for outcome in [
             Ok(Tier::Pro),
@@ -2148,6 +2167,9 @@ mod tests {
                 frame(&mut app, &ctx, vec![]);
             }
             let output = press_enter(&mut app, &ctx);
+            let text = app.prefs.turn_budgets.limits(app.session()).confirmation();
+            assert!(text.contains("up to 83 calls, about $1.25 estimated"));
+            center(&output, &text);
             center(
                 &output,
                 match outcome {
@@ -2521,6 +2543,10 @@ mod tests {
         }
         let view = press_enter(&mut app, &ctx);
         center(&view, "Send via API this turn");
+        center(
+            &view,
+            &app.prefs.turn_budgets.limits(app.session()).confirmation(),
+        );
         center(&view, "http://127.0.0.1:18181");
         click(&mut app, &ctx, "Cancel");
         assert_eq!(app.chats[0].draft, "leave this unsent");
@@ -2541,7 +2567,10 @@ mod tests {
             &ctx,
             app.active,
             Delivery::Here,
-            Some(crate::provider::Consent::Api(gateway)),
+            Some((
+                crate::provider::Consent::Api(gateway),
+                app.prefs.turn_budgets.limits(app.session()),
+            )),
         );
         assert_eq!(app.chats[0].draft, "leave this unsent");
         assert!(app.workers.is_empty());

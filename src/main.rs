@@ -9,7 +9,7 @@ mod terminal;
 mod ui;
 mod workbench;
 
-use agent::{Job, Policy, Reply, Session};
+use agent::{Job, Limits, Policy, Reply, Session};
 use eframe::egui::*;
 use indexmap::IndexMap;
 use provider::Model;
@@ -165,7 +165,52 @@ struct PreviewChoice {
     name: String,
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+struct TurnBudgets {
+    manual: usize,
+    auto: usize,
+    plan: usize,
+    chat_only: usize,
+    max_usd: Option<f64>,
+}
+impl Default for TurnBudgets {
+    fn default() -> Self {
+        let calls = Limits::default().max_calls;
+        Self {
+            manual: calls,
+            auto: Limits::AUTO_CALLS,
+            plan: calls,
+            chat_only: calls,
+            max_usd: None,
+        }
+    }
+}
+impl TurnBudgets {
+    fn limits(&self, session: &Session) -> Limits {
+        Limits {
+            max_calls: match session.policy {
+                Policy::Manual => self.manual,
+                Policy::Auto => self.auto,
+                Policy::Plan => self.plan,
+                Policy::ChatOnly => self.chat_only,
+            },
+            max_usd: self.max_usd,
+            ..Limits::for_turn(&session.model, session.policy)
+        }
+    }
+    fn valid(&self) -> bool {
+        [self.manual, self.auto, self.plan, self.chat_only]
+            .into_iter()
+            .all(|n| (1..=Limits::CALL_CEILING).contains(&n))
+            && self
+                .max_usd
+                .is_none_or(|usd| (0.01..=100_000.).contains(&usd))
+    }
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct Preferences {
+    #[serde(default)]
+    turn_budgets: TurnBudgets,
     #[serde(default)]
     notifications: notifications::Settings,
     light: bool,
@@ -198,6 +243,7 @@ struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            turn_budgets: Default::default(),
             notifications: Default::default(),
             light: false,
             reduced: false,
@@ -562,9 +608,14 @@ impl Molt {
         ctx: &Context,
         id: ChatId,
         delivery: Delivery,
-        consent: Option<provider::Consent>,
+        confirmation: Option<(provider::Consent, Limits)>,
     ) -> bool {
         let chat = &self.chats[&id];
+        let limits = self.prefs.turn_budgets.limits(&chat.session);
+        if !limits.valid() || confirmation.is_some_and(|(_, shown)| shown != limits) {
+            return false;
+        }
+        let consent = confirmation.map(|(grant, _)| grant);
         if self.workers.contains_key(&id)
             || chat.session.review().is_some()
             || match delivery {
@@ -602,9 +653,13 @@ impl Molt {
             .reviewer_id(chat.session.model.provider)
             .map(str::to_owned);
         chat.session.task_worktree = chat.tree.is_some();
-        let job = chat
-            .session
-            .submit_turn(text, &attachments, consent, self.prefs.share_reads);
+        let job = chat.session.submit_with_limits(
+            text,
+            &attachments,
+            consent,
+            self.prefs.share_reads,
+            limits,
+        );
         self.launch(ctx, id, job);
         if delivery == Delivery::Background {
             self.new_chat(self.chats[&id].session.cwd().to_owned());

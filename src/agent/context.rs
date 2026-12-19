@@ -7,7 +7,6 @@ use std::{
     path::PathBuf,
 };
 
-pub(super) const MAX_INPUT: usize = 2_000_000;
 const INVALID: &str = "Context edit rejected: use a regular UTF-8 transcript.json with only an items array of role/text entries. Previous context retained.";
 const TOO_LARGE: &str = "Context edit too large. Previous context retained.";
 
@@ -23,9 +22,10 @@ pub(super) struct Workspace {
     _directory: tempfile::TempDir,
     pub path: PathBuf,
     original: Vec<u8>,
+    max_input: usize,
 }
 impl Workspace {
-    pub fn create(transcript: &Transcript) -> Result<Self, String> {
+    pub fn create(transcript: &Transcript, max_input: usize) -> Result<Self, String> {
         let mut builder = tempfile::Builder::new();
         builder.prefix("molt-context-");
         #[cfg(unix)]
@@ -38,7 +38,7 @@ impl Workspace {
             .map_err(|e| format!("Create context directory: {e}"))?;
         let path = directory.path().join("transcript.json");
         let original = serde_json::to_vec(transcript).map_err(|e| e.to_string())?;
-        if original.len() > MAX_INPUT {
+        if original.len() > max_input {
             return Err(TOO_LARGE.into());
         }
         fs::File::create_new(&path)
@@ -48,6 +48,7 @@ impl Workspace {
             _directory: directory,
             path,
             original,
+            max_input,
         })
     }
     pub fn read_edit(&self) -> Result<Option<Transcript>, String> {
@@ -55,7 +56,7 @@ impl Workspace {
         if !metadata.is_file() {
             return Err(INVALID.into());
         }
-        if metadata.len() > MAX_INPUT as u64 {
+        if metadata.len() > self.max_input as u64 {
             return Err(TOO_LARGE.into());
         }
         let mut options = fs::OpenOptions::new();
@@ -83,13 +84,13 @@ impl Workspace {
             }
         }
         let mut bytes = Vec::new();
-        file.take(MAX_INPUT as u64 + 1)
+        file.take(self.max_input as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| INVALID)?;
         if bytes == self.original {
             return Ok(None);
         }
-        if bytes.len() > MAX_INPUT {
+        if bytes.len() > self.max_input {
             return Err(TOO_LARGE.into());
         }
         // Windows PowerShell's UTF-8 writer can add a byte order mark.
@@ -103,13 +104,10 @@ mod tests {
     use super::*;
     #[test]
     fn private_bounded_and_disposable() {
-        let view = Workspace::create(&Transcript::default()).unwrap();
+        let view = Workspace::create(&Transcript::default(), 1024).unwrap();
         assert!(view.read_edit().unwrap().is_none());
         let path = view.path.clone();
-        fs::File::create(&path)
-            .unwrap()
-            .set_len(MAX_INPUT as u64 + 1)
-            .unwrap();
+        fs::File::create(&path).unwrap().set_len(1025).unwrap();
         assert!(view.read_edit().is_err());
         fs::write(&path, [0xff]).unwrap();
         assert!(view.read_edit().is_err());
@@ -124,8 +122,8 @@ mod tests {
     #[test]
     fn rejects_links_and_special_files() {
         use std::os::unix::fs::{PermissionsExt, symlink};
-        let view = Workspace::create(&Transcript::default()).unwrap();
-        let other = Workspace::create(&Transcript::default()).unwrap();
+        let view = Workspace::create(&Transcript::default(), 1024).unwrap();
+        let other = Workspace::create(&Transcript::default(), 1024).unwrap();
         assert_eq!(
             view.path
                 .parent()

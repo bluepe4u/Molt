@@ -10,6 +10,9 @@ struct TurnCheck {
     delivery: Delivery,
     chat: ChatId,
     model: Model,
+    policy: Policy,
+    limits: crate::Limits,
+    reviewer: Option<Model>,
     reply: mpsc::Receiver<Result<Tier, String>>,
     result: Option<Result<Tier, String>>,
 }
@@ -243,6 +246,13 @@ impl Molt {
             delivery,
             chat: self.active,
             model: self.session().model.clone(),
+            policy: self.session().policy,
+            limits: self.prefs.turn_budgets.limits(self.session()),
+            reviewer: self
+                .session()
+                .model
+                .provider
+                .reviewer(self.prefs.reviewer_id(self.session().model.provider)),
             reply: rx,
             result: None,
         });
@@ -271,8 +281,13 @@ impl Molt {
             ui.close();
             return;
         };
+        let session = &self.chats[&self.active].session;
+        let route = check.model.provider;
         if check.chat != self.active
-            || check.model != self.chats[&self.active].session.model
+            || check.model != session.model
+            || check.policy != session.policy
+            || check.limits != self.prefs.turn_budgets.limits(session)
+            || check.reviewer != route.reviewer(self.prefs.reviewer_id(route))
             || check.model.authorized(None)
         {
             ui.close();
@@ -303,11 +318,14 @@ impl Molt {
             Delivery::Here => (),
         }
         ui.add_space(6.);
-        if self.chats[&self.active].session.policy == Policy::Auto {
-            let route = check.model.provider;
-            if let Some(reviewer) = route.reviewer(self.prefs.reviewer_id(route)) {
-                ui.label(format!("Includes up to 32 extra auto-review calls to {} on this connection. Shares your messages, boundaries and proposed scripts. Approved scripts run without asking.", reviewer.id));
-            }
+        ui.strong(check.limits.confirmation());
+        if check.limits.max_usd.is_some() && route == provider::Provider::Claude {
+            ui.label("Uses reported list cost or API-equivalent estimates, not your subscription balance.");
+        }
+        if check.policy == Policy::Auto
+            && let Some(reviewer) = &check.reviewer
+        {
+            ui.label(format!("Auto reviews by {} count toward these limits. Shares your messages, boundaries and proposed scripts on this connection. Approved scripts run without asking.", reviewer.id));
         }
         let ultra = check.model.ultracode;
         if ultra {
@@ -315,7 +333,7 @@ impl Molt {
                 "Ultracode · {} effort",
                 effort_name(&check.model.effort)
             ));
-            ui.label("Allow Claude to run autonomous workflows for this message and its follow-ups? Parallel agents can use many more tokens. Claude Code may save workflow scripts and transcripts locally.");
+            ui.label("Allow Claude to run autonomous workflows for this message and its follow-ups? Internal agent calls are uncapped and can use many more tokens. Claude Code may save workflow scripts and transcripts locally.");
             ui.weak("Agents have no shell or project tools. Each proposed shell command still needs separate approval.");
             ui.add_space(6.);
         }
@@ -327,7 +345,7 @@ impl Molt {
                     "Reasoning: {} · Separate API billing",
                     effort_name(&check.model.effort)
                 ));
-                ui.label("Send the working context, attachments and subsequent tool results with your saved API key? This does not use your subscription. Up to 32 agent requests for this turn; no spending cap.");
+                ui.label("Send the working context, attachments and subsequent tool results with your saved API key? This does not use your subscription.");
                 ui.weak("Each shell script still needs its own approval.");
                 Some((Consent::Direct(p), "Send via direct API"))
             }
@@ -338,7 +356,7 @@ impl Molt {
                 ));
                 ui.monospace(format!("http://127.0.0.1:{}", gateway.port));
                 ui.label("Send this chat’s working context, attachments and subsequent tool results to this gateway? The gateway controls upstream routing and charges. This is not a subscription request.");
-                ui.weak("Allow this message and its follow-ups only (up to 32 agent requests). Each shell script still needs its own approval.");
+                ui.weak("Each shell script still needs its own approval.");
                 Some((Consent::Api(gateway), "Send via API this turn"))
             }
             _ if !check.model.is_fable() => Some((Consent::Workflows(None), "Allow for this turn")),
@@ -413,8 +431,9 @@ impl Molt {
         });
         if let Some(consent) = confirmed {
             let delivery = check.delivery;
+            let limits = check.limits;
             self.overlay.turn = None;
-            self.send_message(ui.ctx(), self.active, delivery, Some(consent));
+            self.send_message(ui.ctx(), self.active, delivery, Some((consent, limits)));
             ui.close();
         }
     }

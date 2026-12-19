@@ -139,8 +139,8 @@ impl<'de> Deserialize<'de> for Args {
         d.deserialize_map(Object)
     }
 }
-fn parameters() -> Value {
-    json!({"type":"object","properties":{"command":{"type":"string"},"timeout_s":{"type":"integer","minimum":1,"maximum":600}},"required":["command","timeout_s"],"additionalProperties":false})
+fn parameters(max_s: u64) -> Value {
+    json!({"type":"object","properties":{"command":{"type":"string"},"timeout_s":{"type":"integer","minimum":1,"maximum":max_s}},"required":["command","timeout_s"],"additionalProperties":false})
 }
 const DESCRIPTION: &str = "Propose one script for the indicated shell in the working directory.";
 const INVALID: &str =
@@ -198,12 +198,7 @@ fn history(protocol: Protocol, model: &Model, input: &Input) -> Vec<Value> {
             messages.push(message(protocol, false, &json!(item).to_string()));
         }
     }
-    let runtime = json!({"mode":input.mode,"native_reads":input.native_reads,"shell":input.shell,"cwd":input.cwd,"memory":input.memory,"meter":input.meter,"calls_left":input.calls_left});
-    messages.push(message(
-        protocol,
-        false,
-        &format!("[Molt runtime] {runtime}"),
-    ));
+    messages.push(message(protocol, false, &input.runtime()));
     messages
 }
 fn encode(
@@ -222,6 +217,7 @@ fn encode(
             request.input.mode != Policy::ChatOnly.label(),
         )
     };
+    let tools = tools.then_some(request.limits.command_timeout_max_s);
     let mut data = match protocol {
         Protocol::Anthropic => messages::body(&model.id, messages, tools, prompt),
         Protocol::OpenAI => responses::body(&model.id, messages, tools, prompt),
@@ -232,7 +228,7 @@ fn encode(
     }
     configure(&mut data, protocol, model);
     let bytes = serde_json::to_vec(&data).map_err(|_| INVALID)?;
-    if bytes.len() > 2_000_000 {
+    if bytes.len() > request.limits.max_input_bytes {
         return Err("API request exceeds the context limit.".into());
     }
     Ok(bytes)
@@ -260,8 +256,8 @@ pub(super) fn ask(
     let protocol = model.provider.protocol().ok_or("No native API selected")?;
     let body = encode(protocol, model, &request, sink.is_some())?;
     let text = match model.provider {
-        Provider::Direct(p) => hosted::send(p, &model.id, body, stop, sink)?,
-        Provider::Api(g) => transport::gateway(g, &model.id, body, stop, sink)?,
+        Provider::Direct(p) => hosted::send(p, &model.id, body, stop, sink, request.limits)?,
+        Provider::Api(g) => transport::gateway(g, &model.id, body, stop, sink, request.limits)?,
         _ => return Err("No native API selected".into()),
     };
     let reply = decode(protocol, model, &text)?;

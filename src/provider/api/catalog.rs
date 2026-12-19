@@ -38,6 +38,17 @@ impl Protocol {
     }
 }
 impl Model {
+    pub(crate) fn context_window(&self) -> Option<u64> {
+        let protocol = match self.provider {
+            Provider::Claude => Protocol::Anthropic,
+            Provider::OpenAI => Protocol::OpenAI,
+            _ => self.provider.protocol()?,
+        };
+        protocol
+            .profiles()
+            .find(|p| p.id == self.id)
+            .map(|p| p.context)
+    }
     pub fn profile(&self) -> Option<&'static Profile> {
         self.provider
             .protocol()?

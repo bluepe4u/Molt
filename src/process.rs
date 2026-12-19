@@ -3,7 +3,10 @@ use process_wrap::std::*;
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     process::{Command, ExitStatus, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -48,6 +51,24 @@ fn drain(reader: impl Read, limit: usize, mut observe: Option<Observer>) -> io::
     Ok(text)
 }
 
+// Count response bytes before line buffering, including split UTF-8 and
+// non-streaming replies. Diagnostic stderr cannot keep an inference alive.
+struct ResponseReader<R> {
+    reader: R,
+    progress: Option<Arc<Mutex<Instant>>>,
+}
+impl<R: Read> Read for ResponseReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.reader.read(buf)?;
+        if n > 0
+            && let Some(last) = &self.progress
+        {
+            *last.lock().unwrap() = Instant::now();
+        }
+        Ok(n)
+    }
+}
+
 fn supervised(cmd: Command) -> CommandWrap {
     let mut wrapped = CommandWrap::from(cmd);
     #[cfg(unix)]
@@ -64,7 +85,7 @@ pub fn capture(
     timeout: Duration,
     stop: &AtomicBool,
 ) -> io::Result<Output> {
-    capture_live(cmd, input, limit, timeout, stop, Watch::default())
+    capture_live(cmd, input, limit, timeout, None, stop, Watch::default())
 }
 
 pub(crate) fn capture_live(
@@ -72,6 +93,7 @@ pub(crate) fn capture_live(
     input: Option<Vec<u8>>,
     limit: usize,
     timeout: Duration,
+    idle: Option<Duration>,
     stop: &AtomicBool,
     watch: Watch,
 ) -> io::Result<Output> {
@@ -88,7 +110,11 @@ pub(crate) fn capture_live(
     }
     let mut child = wrapped.spawn()?;
     let start = Instant::now();
-    let stdout = child.stdout().take().unwrap();
+    let progress = idle.map(|_| Arc::new(Mutex::new(start)));
+    let stdout = ResponseReader {
+        reader: child.stdout().take().unwrap(),
+        progress: progress.clone(),
+    };
     let stderr = child.stderr().take().unwrap();
     let out = thread::spawn(move || drain(stdout, limit, watch.stdout));
     let err = thread::spawn(move || drain(stderr, limit, watch.stderr));
@@ -98,12 +124,20 @@ pub(crate) fn capture_live(
     });
     let status = loop {
         let stopped = stop.load(Ordering::Relaxed);
-        if stopped || start.elapsed() >= timeout {
+        let stalled = idle
+            .zip(progress.as_ref())
+            .is_some_and(|(limit, last)| last.lock().unwrap().elapsed() >= limit);
+        if stopped || start.elapsed() >= timeout || stalled {
             let _ = child.kill();
             return Err(if stopped {
                 io::Error::other("Stopped")
             } else {
-                io::Error::new(io::ErrorKind::TimedOut, "Time limit reached")
+                let reason = if stalled {
+                    "Idle time limit reached"
+                } else {
+                    "Time limit reached"
+                };
+                io::Error::new(io::ErrorKind::TimedOut, reason)
             });
         }
         match child.try_wait() {
@@ -172,11 +206,42 @@ mod tests {
         let mut cmd = Command::new("/bin/bash");
         cmd.env_remove("BASH_ENV")
             .args(["--noprofile", "--norc", "-c", "echo preview; sleep 10"]);
-        let err = capture_live(cmd, None, 1024, Duration::from_secs(3), &stop, watch)
+        let err = capture_live(cmd, None, 1024, Duration::from_secs(3), None, &stop, watch)
             .err()
             .unwrap();
         assert_eq!(err.to_string(), "Stopped");
         assert!(stop.load(Ordering::Relaxed));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn process_idle_timer_counts_partial_lines_but_not_diagnostics() {
+        let run = |script: &str, total| {
+            let mut cmd = Command::new("/bin/bash");
+            cmd.env_remove("BASH_ENV")
+                .args(["--noprofile", "--norc", "-c", script]);
+            capture_live(
+                cmd,
+                None,
+                1024,
+                Duration::from_millis(total),
+                Some(Duration::from_millis(500)),
+                &AtomicBool::new(false),
+                Watch::default(),
+            )
+        };
+        let steady = "for i in {1..8}; do printf x; sleep 0.1; done";
+        assert_eq!(run(steady, 3000).unwrap().stdout, "xxxxxxxx");
+        assert_eq!(
+            run(steady, 600).err().unwrap().to_string(),
+            "Time limit reached"
+        );
+        let err = run(
+            "printf x; while :; do echo waiting >&2; sleep 0.1; done",
+            3000,
+        )
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("Idle"));
     }
     #[test]
     fn truncation_is_visible() {

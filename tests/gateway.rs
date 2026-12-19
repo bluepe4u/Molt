@@ -1,6 +1,6 @@
 //! Public runner against disposable HTTP fixtures. Never contact an installed service.
 use molt::{
-    agent::{Delta, Job, Policy, Reply, Role, Session},
+    agent::{Delta, Job, Limits, Policy, Reply, Role, Session},
     provider::{Consent, Gateway, Protocol},
 };
 use serde_json::{Value, json};
@@ -35,6 +35,14 @@ fn send(
     exchange(listener, g, job, status, body, None)
 }
 
+#[derive(Clone, Copy)]
+enum Tail {
+    Complete,
+    Cancel,
+    Stall,
+    Trickle,
+}
+
 // If supplied, flush the first event and withhold the rest until the preview arrives.
 fn exchange(
     listener: &TcpListener,
@@ -42,7 +50,7 @@ fn exchange(
     job: Job,
     status: u16,
     body: &str,
-    live: Option<(&str, bool)>,
+    live: Option<(&str, Tail)>,
 ) -> (Result<Reply, String>, Value) {
     let (tx, rx) = std::sync::mpsc::channel();
     let stop = AtomicBool::new(false);
@@ -90,7 +98,7 @@ fn exchange(
             .unwrap();
         let mut bytes = vec![0; len];
         read.read_exact(&mut bytes).unwrap();
-        if let Some((first, cancel)) = live {
+        if let Some((first, tail)) = live {
             assert!(headers.contains("accept: text/event-stream"));
             write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}",first.len()+body.len()).unwrap();
             if !first.is_empty() {
@@ -102,10 +110,19 @@ fn exchange(
                 assert_eq!(preview.unwrap(), "hi 🦀");
                 assert!(!task.is_finished());
             }
-            if cancel {
-                stop.store(true, Ordering::Relaxed);
-            } else {
-                stream.write_all(body.as_bytes()).unwrap();
+            match tail {
+                Tail::Cancel => stop.store(true, Ordering::Relaxed),
+                Tail::Complete => stream.write_all(body.as_bytes()).unwrap(),
+                Tail::Stall => (), // keep the socket open without another byte
+                Tail::Trickle => {
+                    // One incomplete SSE event, arriving over more than a second.
+                    for chunk in body.as_bytes().chunks(body.len().div_ceil(7)) {
+                        thread::sleep(Duration::from_millis(200));
+                        if task.is_finished() || stream.write_all(chunk).is_err() {
+                            break;
+                        }
+                    }
+                }
             }
         } else if status == 0 {
             stop.store(true, Ordering::Relaxed);
@@ -273,6 +290,15 @@ fn native_round_trip_repeat_denial_and_restore() {
             &tools[0]
         };
         assert_eq!(tool["name"], "shell");
+        let parameters = match protocol {
+            Protocol::Anthropic => "input_schema",
+            Protocol::OpenAI => "parameters",
+            Protocol::Gemini => "parametersJsonSchema",
+        };
+        assert_eq!(
+            tool[parameters]["properties"]["timeout_s"]["maximum"],
+            86400
+        );
         assert!(session.receive(reply).is_none());
         assert_eq!(session.review().unwrap().command, COMMAND);
         assert_eq!(session.meter.context, 10);
@@ -569,7 +595,14 @@ fn live_api_previews_precede_eof_and_cancellation_wins() {
             let mut s = Session::new(tmp.path().into());
             s.model = g.model(MODEL).unwrap();
             let job = s.submit("test".into(), Some(Consent::Api(g)));
-            let (reply, body) = exchange(&listener, g, job, 200, &tail, Some((&first, cancel)));
+            let (reply, body) = exchange(
+                &listener,
+                g,
+                job,
+                200,
+                &tail,
+                Some((&first, if cancel { Tail::Cancel } else { Tail::Complete })),
+            );
             assert_eq!(
                 body["stream"],
                 if p == Protocol::Gemini {
@@ -608,7 +641,7 @@ fn streamed_tools_require_clean_eof_usage_and_fresh_review() {
             let mut s = Session::new(tmp.path().into());
             s.model = g.model(MODEL).unwrap();
             let job = s.submit("test".into(), Some(Consent::Api(g)));
-            let (reply, _) = exchange(&listener, g, job, 200, &body, Some(("", false)));
+            let (reply, _) = exchange(&listener, g, job, 200, &body, Some(("", Tail::Complete)));
             assert_eq!(reply.is_ok(), valid, "{p:?} {:?}", reply.as_ref().err());
             assert!(s.receive(reply).is_none());
             if valid {
@@ -687,4 +720,55 @@ fn tool_free_auto_review_and_blocked_replay_stay_on_one_gateway() {
         assert!(s.receive(result).is_none());
         assert_eq!(s.meter.details.review_calls, 1);
     }
+}
+
+#[test]
+fn idle_tracks_bytes_not_whole_events_and_total_is_absolute() {
+    let p = Protocol::OpenAI;
+    let (first, body) = streamed(p, false);
+    for (tail, idle, total, expected) in [
+        (Tail::Stall, 1, 5, Some("idle time limit")),
+        (Tail::Trickle, 1, 5, None),
+        (Tail::Trickle, 3, 1, Some("total time limit")),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (listener, g) = fixture(p);
+        let mut s = Session::new(tmp.path().into());
+        s.model = g.model(MODEL).unwrap();
+        let limits = Limits {
+            inference_idle_s: idle,
+            inference_total_s: total,
+            ..Default::default()
+        };
+        let job = s.submit_with_limits("test".into(), "", Some(Consent::Api(g)), false, limits);
+        let (reply, _) = exchange(&listener, g, job, 200, &body, Some((&first, tail)));
+        assert!(s.receive(reply).is_none() && s.review().is_none());
+        let last = s.history.last().unwrap();
+        if let Some(msg) = expected {
+            assert!(
+                last.role == Role::Notice && last.text.contains(msg),
+                "{}",
+                last.text
+            );
+        } else {
+            assert!(last.role == Role::Assistant && last.text == "hi 🦀");
+        }
+    }
+}
+
+#[test]
+fn encoded_wrapper_counts_toward_the_cap_before_posting() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (listener, g) = fixture(Protocol::Anthropic);
+    let mut s = Session::new(tmp.path().into());
+    s.model = g.model(MODEL).unwrap();
+    let limits = Limits {
+        max_input_bytes: 1500,
+        ..Default::default()
+    };
+    s.preview_with_limits("test", false, limits).unwrap();
+    let job = s.submit_with_limits("test".into(), "", Some(Consent::Api(g)), false, limits);
+    let error = job.run(&AtomicBool::new(false)).err().unwrap();
+    assert!(error.contains("API request exceeds"));
+    assert!(listener.accept().is_err());
 }
