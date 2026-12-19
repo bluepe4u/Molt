@@ -60,9 +60,11 @@ The tests build the site and serve it on `127.0.0.1:4387`. They cover mobile nav
 
 ## Production: Cloudflare Pages
 
-[moltharness.dev](https://moltharness.dev/) is published from `bluepe4u/Molt` through the Cloudflare Pages GitHub integration. Production tracks `main`; use a branch for previews. The project root is `website`, the build command is `npm run build` and the output directory is `dist`. Use Node 24 and `SITE_URL=https://moltharness.dev`. Watch `website/**` from the repository root. No API key, deployment token or manual ZIP upload is needed.
+[moltharness.dev](https://moltharness.dev/) is published from `bluepe4u/Molt` through the Cloudflare Pages GitHub integration (project `moltharness-web`, [production build](https://moltharness-web.pages.dev/)). Production tracks `main`; use a branch for previews. The project root is `website`, the build command is `npm run build` and the output directory is `dist`. Use Node 24 and `SITE_URL=https://moltharness.dev`. Watch `website/**` from the repository root. No API key, deployment token or manual ZIP upload is needed.
 
-Run `npm test` from `website/` before publishing. Check the Pages build for the expected Git commit and verify the inline architecture icons, captions and context demo at the custom domain. Keep the DNS record attached to the Git-connected project.
+Run `npm test` from `website/` before publishing. Check the Pages build for the expected Git commit and verify the inline architecture icons, captions and context demo at the custom domain. Keep the DNS record attached to the Git-connected project. If a website push fails to start a build, check that the GitHub **Cloudflare Workers and Pages** installation still includes `bluepe4u/Molt` under selected repositories. A successful initial clone alone does not verify push delivery.
+
+To check phone playback, seek to 00:19 in the deployed walkthrough. The caption should describe the passing test even with the `.vtt` request blocked. The inline player buffers the small clip on demand so seeking works on hosts that ignore HTTP range requests. Fullscreen playback still uses the native WebVTT track.
 
 ## Static hosting
 
