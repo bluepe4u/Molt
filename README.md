@@ -6,15 +6,28 @@
 
 **An independent one-shell Rust harness with a native desktop.** Run conversations in parallel, inspect Git changes beside the chat and decide exactly which scripts can run.
 
-[Quick start](#quick-start) · [Harness](#the-independent-harness) · [Providers](#connect-a-model) · [Command approvals](#command-approvals) · [Privacy](#what-leaves-your-machine) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
+[Quick start](#quick-start) · [Features](#what-you-can-do) · [Recovery and worktrees](#recover-a-file-or-isolate-a-task) · [Harness](#the-independent-harness) · [Providers](#connect-a-model) · [Command approvals](#command-approvals) · [Privacy](#what-leaves-your-machine) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
 
-![Molt showing project sessions, a proposed git diff command with Deny and Run once buttons, and a staged Rust diff](docs/workbench.png)
+![Molt showing project sessions, a one-time cargo test approval with checkpointing enabled, and a staged Rust diff](docs/workbench.png)
 
-*Example project, offline fixture. The diff on the right is yours to inspect. The model doesn't receive it just because you opened it.*
+*Molt 0.6 on macOS, using a synthetic project and conversation. Review the staged retry fix on the right while deciding whether to run its test. Opening a diff never sends it to the model.*
 
 Molt takes the one-shell idea from [Microsoft Freehand](https://github.com/microsoft/FreeHand) and builds it into a native desktop. Rust manages the transcript, model context and command execution. There’s no Electron runtime, Python service, Molt account or background agent to keep running.
 
 > **0.6.0 · In development.** Build from source. The macOS arm64 build has been tested locally. [CI](https://github.com/bluepe4u/Molt/actions) targets macOS, Windows and Linux. Live provider compatibility, cross-platform desktop testing and matched CPU/RAM comparisons are still being verified. There are no official installers yet.
+
+## What you can do
+
+| I want to… | Where to start | What happens |
+| --- | --- | --- |
+| Compare two approaches | **Conversation menu → Fork conversation** | Start with the same accepted context and visible history. The fork shares the folder, not pending commands, billing consent or accumulated spend. |
+| Make changes in parallel | **Git → Worktrees** | Create a separate chat, branch and sibling checkout from a reviewed commit. Track approvals and running tasks across projects in **Activity**. |
+| Understand a proposed edit | **Changes → Working diff** | Compare a file with the index. Review one hunk and stage it without staging unrelated edits. **Staged** shows what would go into a commit. |
+| Undo one file, not a whole task | **Changes → Recovery** | Opt in before approving a script. Compare tracked text before and after, then restore a single file if it still matches the recorded result. |
+| Keep a review read-only | **Plan** in the composer | Provide the relevant text yourself. To allow a limited set of native reads instead, use **Auto inspect**. Neither mode grants blanket shell access. |
+| Check what the model will see | **Settings → Context → Inspect input** | Inspect the working conversation and draft locally. The visible history can be longer than the working context. |
+| Check costs and limits | **Settings → Usage** | Compare reported usage, API estimates and the hypothetical API value of subscription calls. **Plan limits** shows provider observations separately. |
+| Keep a local copy | **Settings → Workspaces** | Export one conversation or save a manual backup. Recover chats into Trash without replacing the current workspace. These copies do **not** back up repository files. |
 
 ## Quick start
 
@@ -228,6 +241,10 @@ Molt is named for the way a crab sheds its old shell. **Pip** splits the shell a
 
 ### Recover a file or isolate a task
 
+**Example: fix the retry boundary in the screenshot.** Open **Git → Worktrees**, create `retry-tests` from the reviewed commit, and enable **Changes → Recovery** in the new chat. Ask for the change. Review each script and its folder before allowing it. Compare the working diff, stage only the intended hunk, and check **Staged** before committing. If you want to undo a working-file edit, use Recovery; if you only want to change what will be committed, **unstage** it instead.
+
+A failed workspace action stays in its folder’s drawer. Read or select the full message, or use **View details** to reopen the drawer. For a refused cleanup, check ignored and untracked files as well as your Git diff. Molt will not force removal.
+
 - **Changes → Recovery:** turn on checkpoints for this chat before clicking **Run once**. Molt takes a private copy just before each approved shell, then lists changed or deleted tracked text files after the process stops. Expand one, compare **− before** and **+ after**, then choose **Restore this file… → Apply once**. The index stays untouched. If the file has changed since the command, Molt refuses the restore. Interrupted copies without a verified end state are copy-only. Checkpoints are off again on restart.
 - **Git → Worktrees:** at a committed repository root, enter a task such as `retry-tests` and review the path and commit. **Apply once** creates a sibling checkout on `molt/retry-tests` and a separate chat. Uncommitted files stay behind. **Activity → All** shows task assignments. In the task chat, **Remove clean worktree…** keeps the branch and archives its chats. Commit or move out changes first, including untracked and ignored files. Removing or archiving a chat alone never removes files.
 - **Conversation menu → Fork conversation:** copy settled history and accepted context into a new chat in the **same folder**, not a new checkout. Drafts, spending totals, pending commands and consent do not carry over. For simultaneous edits use separate worktrees. Molt blocks overlapping shell writers in this window, not external editors or other programs.
@@ -252,11 +269,12 @@ Molt is named for the way a crab sheds its old shell. **Pip** splits the shell a
 
 The stripped macOS arm64 **0.5.0 client measured 8.10 MiB**, including the UI, fonts and harness. This excludes Claude Code, Codex, `curl`, gateways, local model servers and weights. See [measurements and methodology](docs/performance.md) for two matched macOS idle trials against Freehand and remaining qualification work.
 
-The [roadmap](ROADMAP.md) tracks recovery and parallel projects, followed by a developer workbench. This build does not include an embedded terminal, remote Git operations or installers. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
+Recovery and parallel projects are in the current source. The [roadmap](ROADMAP.md) describes the upcoming developer workbench. This build does not include an embedded terminal, remote Git operations or installers. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
 
 ```sh
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --no-default-features
 cargo test --locked
 cargo build --release --locked
 ```
