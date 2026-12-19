@@ -24,6 +24,11 @@ const MAX_CALLS: usize = 32;
 #[serde(deny_unknown_fields)]
 pub struct Proposal {
     molt: String,
+    /// Bind every decision to this review, including after saving an edit.
+    #[serde(skip)]
+    pub call: usize,
+    #[serde(skip)]
+    pub edited: bool,
     #[serde(skip)]
     native_call: Option<NativeCall>,
     pub command: String,
@@ -81,10 +86,14 @@ pub fn reviewable_script(script: &str) -> bool {
 }
 
 fn validate(p: Proposal) -> Result<Option<Proposal>, String> {
-    if p.molt != "shell" || !(1..=600).contains(&p.timeout_s) || !reviewable_script(&p.command) {
+    if p.molt != "shell" || !valid_command(&p.command, p.timeout_s) {
         return Err("Rejected invalid command, invisible controls or timeout.".into());
     }
     Ok(Some(p))
+}
+
+fn valid_command(script: &str, timeout_s: u64) -> bool {
+    (1..=600).contains(&timeout_s) && reviewable_script(script)
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -100,10 +109,8 @@ pub enum Role {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
-    // Only a real approval creates this marker. Disk and model edits are data,
-    // never synthetic provider tool events, even when they use the command role.
-    #[serde(skip)]
-    pub(crate) shell_timeout: Option<u64>,
+    // Only a real provider call has replay data. Disk and transcript edits
+    // never create native tool events, even when they use the command role.
     #[serde(skip)]
     pub(crate) native_call: Option<NativeCall>,
     pub role: Role,
@@ -168,6 +175,9 @@ pub struct Session {
     pub meter: Meter,
     #[serde(skip)]
     pending: Option<Proposal>,
+    // Edits invalidate the previous decision without charging a model call.
+    #[serde(skip)]
+    last_review: usize,
     // Before schema 1 the only editable prefix was a single summary (memory).
     memory: Option<String>,
     from: usize,
@@ -226,7 +236,6 @@ impl Session {
             ..Self::new(self.cwd.clone())
         };
         for entry in branch.history.iter_mut().chain(&mut branch.prefix.items) {
-            entry.shell_timeout = None;
             entry.native_call = None;
         }
         Some(branch)
@@ -235,7 +244,6 @@ impl Session {
         self.history.push(Entry {
             role,
             text,
-            shell_timeout: None,
             native_call: None,
         });
     }
@@ -267,7 +275,6 @@ impl Session {
             view.items.push(Entry {
                 role: Role::Notice,
                 text: memory.clone(),
-                shell_timeout: None,
                 native_call: None,
             });
         }
@@ -308,7 +315,6 @@ impl Session {
             input.history.push(Entry {
                 role: Role::User,
                 text: draft.to_owned(),
-                shell_timeout: None,
                 native_call: None,
             });
         }
@@ -329,26 +335,58 @@ impl Session {
     pub fn review(&self) -> Option<&Proposal> {
         self.pending.as_ref()
     }
-    // The UI binds its decision to a single model response, not just a command string.
-    pub fn approve(&mut self, call: usize) -> Option<Job> {
-        if self.policy == Policy::Plan
-            || call != self.meter.calls
-            || self.turn_model.as_ref().is_some_and(|m| m != &self.model)
-        {
+    fn current_review(&mut self, call: usize) -> Option<&mut Proposal> {
+        self.pending.as_mut().filter(|p| {
+            p.call == call
+                && self.policy != Policy::Plan
+                && self.turn_model.as_ref() == Some(&self.model)
+        })
+    }
+    /// Replace only the pending script. Even an identical save needs a fresh review.
+    pub fn edit(&mut self, call: usize, script: String) -> Result<usize, String> {
+        let p = self.current_review(call).ok_or("Review expired")?;
+        if !valid_command(&script, p.timeout_s) {
+            return Err("Rejected invalid command, invisible controls or timeout.".into());
+        }
+        let next = call.checked_add(1).ok_or("Review limit reached")?;
+        p.command = script;
+        p.edited = true;
+        p.call = next;
+        self.last_review = next;
+        Ok(next)
+    }
+    /// Return a result to this turn's provider without ever creating a shell job.
+    pub fn deny_with(&mut self, call: usize, reason: impl AsRef<str>) -> Option<Job> {
+        self.current_review(call)?;
+        let reason = reason.as_ref().trim();
+        if reason.is_empty() {
             return None;
         }
         let p = self.pending.take()?;
+        self.history.push(Entry {
+            role: Role::Command,
+            text: format!("Not run: {}", p.command),
+            native_call: p.native_call,
+        });
+        self.push(Role::Output, format!("Denied by the user: {reason}"));
+        self.after_output()
+    }
+    pub fn approve(&mut self, call: usize) -> Option<Job> {
+        self.current_review(call)?;
+        let p = self.pending.take()?;
         let view = self.context();
         self.remember(p.memory);
+        if p.edited {
+            self.push(Role::Notice, "Script edited by the user.".into());
+        }
         self.history.push(Entry {
             role: Role::Command,
             text: p.command.clone(),
-            shell_timeout: Some(p.timeout_s),
             native_call: p.native_call,
         });
         Some(Job {
             cwd: self.cwd.clone(),
-            action: Action::Run(p.command, p.timeout_s, view),
+            action: Action::Run(p.command, p.timeout_s, view, p.edited),
         })
     }
     fn remember(&mut self, memory: Option<String>) {
@@ -433,6 +471,8 @@ impl Session {
                     Intent::Answer => Ok(None),
                     Intent::Shell { command, timeout_s } => validate(Proposal {
                         molt: "shell".into(),
+                        call: 0,
+                        edited: false,
                         native_call: c.native_call,
                         command,
                         timeout_s,
@@ -450,7 +490,7 @@ impl Session {
                     Ok(Some(_)) if self.policy == Policy::Plan => {
                         self.end("Plan mode blocked a command. Nothing ran.".into())
                     }
-                    Ok(Some(p)) => {
+                    Ok(Some(mut p)) => {
                         if self.cwd.to_str().is_some_and(|s| !s.chars().any(hidden)) {
                             if self.policy == Policy::Inspect
                                 && let Some(request) = Inspect::parse(&p.command)
@@ -459,7 +499,6 @@ impl Session {
                                 self.history.push(Entry {
                                     role: Role::Command,
                                     text: format!("Native read: {}", p.command),
-                                    shell_timeout: None,
                                     native_call: p.native_call,
                                 });
                                 return Some(Job {
@@ -467,6 +506,12 @@ impl Session {
                                     action: Action::Inspect(request),
                                 });
                             }
+                            let Some(next) = self.last_review.checked_add(1) else {
+                                self.end("Review limit reached.".into());
+                                return None;
+                            };
+                            p.call = next.max(self.meter.calls);
+                            self.last_review = p.call;
                             self.pending = Some(p);
                         } else {
                             self.end("Cannot display the working directory exactly. Choose another project.".into());
@@ -561,7 +606,7 @@ enum Action {
     Rejected,
     Ask(Box<Input>, Model, Option<Consent>),
     Inspect(Inspect),
-    Run(String, u64, Transcript),
+    Run(String, u64, Transcript, bool),
 }
 pub enum Reply {
     Model(Completion),
@@ -636,7 +681,7 @@ impl Job {
                 )
                 .map(Reply::Model)
             }
-            Action::Run(script, secs, view) => {
+            Action::Run(script, secs, view, edited) => {
                 let workspace = Workspace::create(&view)?;
                 #[cfg(unix)]
                 let mut cmd = {
@@ -686,10 +731,13 @@ impl Job {
                     }
                     edit => edit,
                 };
-                Ok(Reply::Shell {
-                    output: format!("{}\n{}{}", out.status, out.stdout, err),
-                    edit,
-                })
+                let mut output = format!("{}\n{}{}", out.status, out.stdout, err);
+                if edited {
+                    output = format!(
+                        "The user edited the script before running it:\n{script}\n{output}"
+                    );
+                }
+                Ok(Reply::Shell { output, edit })
             }
         };
         if cancelled() {
@@ -842,7 +890,7 @@ mod tests {
         let job = s.approve(2).unwrap();
         assert!(s.approve(2).is_none());
         assert_eq!(job.cwd, s.cwd());
-        assert!(matches!(&job.action,Action::Run(command,10,_) if command==SCRIPT));
+        assert!(matches!(&job.action,Action::Run(command,10,_,false) if command==SCRIPT));
         let result = job.run(&AtomicBool::new(false)).unwrap();
         let Action::Ask(bytes, _, _) = s.receive(Ok(result)).unwrap().action else {
             panic!()

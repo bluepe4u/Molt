@@ -66,6 +66,7 @@ sudo apt install build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-0 
 2. Pick a [provider and model](#connect-a-model) in the composer. Keep **Ask** selected.
 3. Try: *“Propose `git diff --stat` and summarize the changed files. Don't edit anything.”*
 4. If the model proposes a script, check the **actual** script, folder, shell and timeout. Choose **Run once** to send the result to that provider, or **Deny** to end the request.
+5. To ask for another approach without running the script, enter a reason and choose **Deny and continue**. To change the script yourself, choose **Edit** → **Save for review**. Check the replacement before choosing **Run once**. The provider receives the edited script with the result.
 
 Prefer to start without commands? Choose **Plan**, attach a short text file with **+**, and ask the model to explain it.
 

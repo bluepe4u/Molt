@@ -4,6 +4,8 @@ pub(crate) mod panels;
 mod picker;
 mod plans;
 mod reply;
+mod review;
+pub(crate) use review::ReviewDraft;
 pub(crate) mod scroll;
 use scroll::NamedScroll;
 mod settings;
@@ -330,7 +332,7 @@ impl Molt {
                 let w = (main.width() - gutter * 2.).min(760.);
                 let x = main.center().x;
                 let editor_height = if review {
-                    230.
+                    274.
                 } else {
                     let font = FontId::proportional(self.prefs.font as f32 + 0.5);
                     let measured = ui
@@ -1430,120 +1432,6 @@ impl Molt {
         self.launch(ctx, self.active, job);
         self.focus = true;
     }
-    fn approval(&mut self, ui: &mut Ui, r: Rect) {
-        let c = self.palette();
-        let session = self.session();
-        let request = session.review().unwrap();
-        let call = session.meter.calls;
-        let review_id = ("review", self.active, call);
-        let cwd = session.cwd().to_str().expect("validated review path");
-        let p = ui.painter();
-        p.rect(
-            r,
-            16.,
-            c.raised,
-            Stroke::new(1_f32, CORAL),
-            StrokeKind::Inside,
-        );
-        icon(p, r.left_top() + vec2(24., 23.), Icon::Shield, c.accent);
-        p.text(
-            r.left_top() + vec2(42., 23.),
-            Align2::LEFT_CENTER,
-            "Run this command?",
-            bold(14.),
-            c.ink,
-        );
-        p.text(
-            r.right_top() + vec2(-16., 23.),
-            Align2::RIGHT_CENTER,
-            format!("{SHELL}   ·   {} s limit", request.timeout_s),
-            FontId::proportional(13.),
-            c.muted,
-        );
-        let body = Rect::from_min_max(r.min + vec2(12., 44.), r.max - vec2(12., 57.));
-        p.rect_filled(body, 9., c.side);
-        let font = FontId::monospace(13.);
-        let readable = ui.fonts_mut(|f| {
-            cwd.chars()
-                .chain(request.command.chars())
-                .all(|c| matches!(c, '\t' | '\n') || f.has_glyph(&font, c))
-        });
-        let mut area = space(ui, body.shrink(8.));
-        ScrollArea::vertical()
-            .id_salt(review_id)
-            .show_named(&mut area, "command review", |ui| {
-                for (label, text) in [("Working directory", cwd), ("Script", &request.command)] {
-                    ui.label(RichText::new(label).font(bold(12.)).color(c.muted));
-                    ui.add(
-                        Label::new(RichText::new(text).font(font.clone()).color(c.ink))
-                            .wrap()
-                            .selectable(true),
-                    );
-                    ui.add_space(4.);
-                }
-            });
-        let mut controls = space(
-            ui,
-            Rect::from_min_max(r.left_bottom() + vec2(16., -46.), r.max - vec2(12., 12.)),
-        );
-        let blocked = self.workspace_locked() || self.writer();
-        let mut run = false;
-        let mut deny = false;
-        controls.push_id(("buttons", review_id), |ui| {
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                // Register the decisions in visual order: Deny before Run once.
-                let note_width =
-                    (ui.available_width() - 78. - 104. - 2. * ui.spacing().item_spacing.x).max(0.);
-                ui.allocate_ui(vec2(note_width, 34.), |ui| {
-                    let note = if blocked {
-                        "Folder busy · wait for writer."
-                    } else if self.chats[self.active].checkpoint {
-                        "Checkpoint on · output shared."
-                    } else if readable {
-                        "Output is sent to the provider."
-                    } else {
-                        "Unsupported characters. Deny to continue."
-                    };
-                    ui.add(Label::new(RichText::new(note).size(12.).color(c.muted)).wrap());
-                });
-                let reject = ui.add_sized(
-                    [78., 34.],
-                    Button::new(RichText::new("Deny").font(bold(14.)).color(c.ink))
-                        .fill(c.side)
-                        .corner_radius(9.),
-                );
-                if self.dialog.is_none()
-                    && self.bench.confirm.is_none()
-                    && (ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F6)) || self.focus)
-                {
-                    self.focus = false;
-                    reject.request_focus();
-                }
-                focus_ring(ui, &reject);
-                deny = reject.clicked();
-                let allow = ui.add_enabled(
-                    !blocked && readable && self.dialog.is_none() && self.bench.confirm.is_none(),
-                    Button::new(RichText::new("Run once").font(bold(14.)).color(COAL))
-                        .fill(if self.prefs.light { CORAL } else { c.accent })
-                        .corner_radius(9.)
-                        .min_size(vec2(104., 34.)),
-                );
-                focus_ring(ui, &allow);
-                run = allow.clicked();
-            })
-        });
-        if deny {
-            self.stop();
-        } else if run
-            && !blocked
-            && readable
-            && self.dialog.is_none()
-            && self.bench.confirm.is_none()
-            && let Some(job) = self.chats[self.active].session.approve(call)
-        {
-            self.launch(ui.ctx(), self.active, job);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -2431,7 +2319,10 @@ mod tests {
         let note = bounds(&output, "Output is sent to the provider.");
         let deny = bounds(&output, "Deny");
         let run = bounds(&output, "Run once");
-        assert!(note.right() + 22. < deny.left() && deny.right() + 22. < run.left());
+        assert!(
+            note.right() + 22. < deny.left() && deny.right() + 22. < run.left(),
+            "{note:?} {deny:?} {run:?}"
+        );
         for tab in ["Changes", "Files", "Git", "Preview"] {
             bounds(&output, tab);
         }

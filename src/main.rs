@@ -32,6 +32,8 @@ struct Chat {
     retired: bool,
     #[serde(skip)]
     checkpoint: bool,
+    #[serde(skip)]
+    review: ui::ReviewDraft,
     session: Session,
     draft: String,
     elapsed: Duration,
@@ -49,6 +51,7 @@ impl Chat {
             tree: None,
             retired: false,
             checkpoint: false,
+            review: Default::default(),
             session: Session::new(cwd),
             draft: String::new(),
             elapsed: Duration::ZERO,
@@ -640,6 +643,7 @@ impl Molt {
         if let Some(worker) = self.workers.get(&self.active) {
             worker.stop.store(true, Ordering::Relaxed)
         } else if self.session().review().is_some() {
+            self.chats[self.active].review = Default::default();
             self.chats[self.active]
                 .session
                 .end("Command denied.".into());

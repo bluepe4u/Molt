@@ -53,7 +53,7 @@ impl Window {
             ]);
         }
     }
-    fn click_button(&mut self, label: &str) {
+    fn control(&mut self, label: &str) -> Rect {
         self.settle();
         let tree = self
             .render(vec![])
@@ -68,7 +68,14 @@ impl Window {
             .1
             .bounds()
             .unwrap();
-        self.click(pos2((r.x0 + r.x1) as f32 / 2., (r.y0 + r.y1) as f32 / 2.));
+        Rect::from_min_max(
+            pos2(r.x0 as f32, r.y0 as f32),
+            pos2(r.x1 as f32, r.y1 as f32),
+        )
+    }
+    fn click_button(&mut self, label: &str) {
+        let pos = self.control(label).center();
+        self.click(pos);
     }
     fn focused(&mut self) -> String {
         self.settle();
@@ -380,4 +387,146 @@ fn resize_dismisses_anchored_menu_and_warning_click_returns_to_message() {
     w.click_button("Fixture warning");
     assert!(w.app.warning.is_none());
     w.restored();
+}
+
+fn reviewing() -> Window {
+    let mut w = Window::new(COMPACT);
+    w.app.activity = Some(0);
+    let session = &mut w.app.chats[0].session;
+    session.submit("fixture".into(), None);
+    session.receive(Ok(Reply::Model(Completion::shell(
+        "echo original".into(),
+        4,
+    ))));
+    w.settle();
+    w.press(Key::F6, Modifiers::NONE);
+    assert_eq!(w.focused(), "Deny");
+    w
+}
+
+#[test]
+fn review_reason_requires_an_explicit_send_and_escape_is_plain_denial() {
+    for send in [false, true] {
+        let mut w = reviewing();
+        w.press(Key::Tab, Modifiers::SHIFT);
+        assert_eq!(w.focused(), "Reason for denial");
+        w.render(vec![Event::Text("read only please".into())]);
+        w.press(Key::Enter, Modifiers::NONE);
+        let input = w.control("Reason for denial");
+        let send_button = w.control("Deny and continue");
+        assert!(input.right() < send_button.left() && send_button.right() < 470.);
+        assert_eq!(w.focused(), "Reason for denial");
+        assert!(w.app.session().review().is_some() && w.app.workers.is_empty());
+        assert!(
+            !serde_json::to_string(&w.app.snapshot())
+                .unwrap()
+                .contains("read only please")
+        );
+        if send {
+            w.press(Key::Tab, Modifiers::NONE);
+            assert_eq!(w.focused(), "Deny and continue");
+            w.press(Key::Space, Modifiers::NONE);
+            assert!(!w.app.workers[&0].shell);
+            assert_eq!(
+                w.app.session().history.last().unwrap().text,
+                "Denied by the user: read only please"
+            );
+        } else {
+            w.press(Key::Escape, Modifiers::NONE);
+            assert!(w.app.workers.is_empty());
+            assert_eq!(
+                w.app.session().history.last().unwrap().text,
+                "Command denied."
+            );
+        }
+        assert!(w.app.session().review().is_none());
+    }
+}
+
+#[test]
+fn review_edit_returns_to_a_literal_fresh_review_without_running() {
+    let mut w = reviewing();
+    w.press(Key::Tab, Modifiers::NONE);
+    assert_eq!(w.focused(), "Edit");
+    w.press(Key::Enter, Modifiers::NONE);
+    assert_eq!(w.focused(), "Edit script");
+    w.press(Key::Enter, Modifiers::NONE);
+    w.render(vec![Event::Text("echo '**edited**'".into())]);
+    assert_eq!(w.app.session().review().unwrap().command, "echo original");
+    assert!(
+        !serde_json::to_string(&w.app.snapshot())
+            .unwrap()
+            .contains("**edited**")
+    );
+    let out = w.render(vec![]);
+    bounds(&out, "Save for review");
+    let save = w.control("Save for review");
+    assert!(
+        out.platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .all(|(_, n)| n.label() != Some("Run once"))
+    );
+    for name in ["Deny", "Cancel edit", "Save for review"] {
+        w.press(Key::Tab, Modifiers::NONE);
+        assert_eq!(w.focused(), name);
+    }
+    w.press(Key::Enter, Modifiers::NONE);
+    assert_eq!(w.focused(), "Deny");
+    let out = w.render(vec![]);
+    assert!(save.right() < w.control("Run once").left());
+    bounds(&out, "Run edited script?");
+    let literal = "echo original\necho '**edited**'";
+    assert_eq!(w.app.session().review().unwrap().command, literal);
+    assert!(
+        out.platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.value() == Some(literal))
+    );
+    assert!(w.app.workers.is_empty());
+    w.click_button("Edit");
+    assert_eq!(w.focused(), "Edit script");
+    w.press(Key::Escape, Modifiers::NONE);
+    assert!(w.app.session().review().is_none() && w.app.workers.is_empty());
+}
+
+#[test]
+fn review_invalid_edit_is_blocked_and_valid_save_needs_run_once() {
+    let mut w = reviewing();
+    w.app.prefs.light = true;
+    crate::art::style(&w.ctx, true);
+    w.click_button("Edit");
+    w.render(vec![Event::Paste("\u{202e}hidden".into())]);
+    let tree = w.render(vec![]).platform_output.accesskit_update.unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Save for review") && node.is_disabled())
+    );
+    w.click_button("Cancel edit");
+    assert_eq!(w.focused(), "Deny");
+    w.click_button("Edit");
+    w.render(vec![Event::Text(" changed".into())]);
+    w.click_button("Save for review");
+    assert_eq!(w.focused(), "Deny");
+    assert_eq!(
+        w.app.session().review().unwrap().command,
+        "echo original changed"
+    );
+    assert!(w.app.workers.is_empty());
+    for name in ["Edit", "Run once"] {
+        w.press(Key::Tab, Modifiers::NONE);
+        assert_eq!(w.focused(), name);
+    }
+    w.press(Key::Space, Modifiers::NONE);
+    assert!(w.app.session().review().is_none() && w.app.workers[&0].shell);
+    assert_eq!(
+        w.app.session().history.last().unwrap().text,
+        "echo original changed"
+    );
 }

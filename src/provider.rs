@@ -1,6 +1,5 @@
 //! One inference per request. Only the harness can turn a proposal into a reviewed job.
 mod api;
-pub(crate) use api::NativeCall;
 pub use api::{Gateway, KeyAction, Profile, Protocol, verify};
 mod codex;
 mod ollama;
@@ -360,6 +359,13 @@ impl Limit {
         })
     }
 }
+/// Replay the provider's original request, never a displayed or edited command.
+#[derive(Clone, Debug)]
+pub(crate) enum NativeCall {
+    Api(std::sync::Arc<api::Replay>),
+    Ollama(std::sync::Arc<ollama::Replay>),
+}
+
 #[derive(Debug, Default)]
 pub(crate) enum Intent {
     #[default]

@@ -78,10 +78,8 @@ pub(super) fn valid_id(id: &str) -> bool {
 
 // Opaque replay state belongs to a real result only. Never serialize it to disk
 // or to the editable transcript, and never accept a raw message as a replay.
-#[derive(Clone, Debug)]
-pub(crate) struct NativeCall(Arc<Replay>);
 #[derive(Debug)]
-struct Replay {
+pub(crate) struct Replay {
     model: Model,
     args: Args,
     correlation: Correlation,
@@ -140,7 +138,7 @@ fn parameters() -> Value {
 const DESCRIPTION: &str = "Propose one script for the indicated shell in the working directory.";
 const INVALID: &str =
     "Expected one complete API answer or a single valid shell call. No command was approved.";
-fn check_id(id: &str) -> Result<(), String> {
+pub(super) fn check_id(id: &str) -> Result<(), String> {
     if id.is_empty() || id.len() > 256 || !id.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(INVALID.into());
     }
@@ -148,7 +146,7 @@ fn check_id(id: &str) -> Result<(), String> {
 }
 fn shell(model: &Model, args: Args, correlation: Correlation) -> Completion {
     let mut reply = Completion::shell(args.command.clone(), args.timeout_s);
-    reply.native_call = Some(NativeCall(Arc::new(Replay {
+    reply.native_call = Some(NativeCall::Api(Arc::new(Replay {
         model: model.clone(),
         args,
         correlation,
@@ -167,7 +165,7 @@ fn history(protocol: Protocol, model: &Model, input: &Input) -> Vec<Value> {
     let mut messages = Vec::new();
     let mut entries = input.history.iter().peekable();
     while let Some(item) = entries.next() {
-        if let Some(NativeCall(call)) = &item.native_call
+        if let Some(NativeCall::Api(call)) = &item.native_call
             && call.model == *model
             && item.role == Role::Command
             && let Some(output) = entries.next_if(|e| e.role == Role::Output)
@@ -252,22 +250,20 @@ pub(super) fn ask(
         _ => return Err("No native API selected".into()),
     };
     let reply = decode(protocol, model, &text)?;
-    if let Some(call) = &reply.native_call
+    if let Some(NativeCall::Api(call)) = &reply.native_call
         && let Some(id) = call.id()
         && request.input.history.iter().any(|entry| {
-            entry
-                .native_call
-                .as_ref()
-                .is_some_and(|old| old.0.model == *model && old.id() == Some(id))
+            matches!(&entry.native_call, Some(NativeCall::Api(old))
+                if old.model == *model && old.id() == Some(id))
         })
     {
         return Err("API repeated a tool call ID. No new command was approved.".into());
     }
     Ok(reply)
 }
-impl NativeCall {
+impl Replay {
     fn id(&self) -> Option<&str> {
-        match &self.0.correlation {
+        match &self.correlation {
             Correlation::Messages { id, .. } | Correlation::Responses { call_id: id, .. } => {
                 Some(id)
             }
