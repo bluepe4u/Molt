@@ -339,6 +339,11 @@ impl Molt {
                         .size()
                         .y;
                     70. + measured.clamp(24., 118.)
+                        + if self.chats[self.active].attachments.is_empty() {
+                            0.
+                        } else {
+                            26.
+                        }
                 };
                 let top = if empty {
                     (main.center().y + (main.height() * 0.082).min(116.))
@@ -642,6 +647,8 @@ impl Molt {
                                     && !chat.pinned
                                     && (!chat.session.history.is_empty()
                                         || !chat.draft.is_empty()
+                                        || !chat.attachments.is_empty()
+                                        || !chat.session.boundaries.is_empty()
                                         || !chat.title.is_empty())
                             })
                             .map(|(id, chat)| (chat.updated, id))
@@ -914,6 +921,19 @@ impl Molt {
                                 } else {
                                     "Command output"
                                 };
+                                if let Some(reason) =
+                                    idx.checked_sub(1).and_then(|i| history[i].auto_approval())
+                                {
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(format!("Auto-approved · {reason}"))
+                                                .size(12.)
+                                                .color(c.muted),
+                                        )
+                                        .wrap()
+                                        .selectable(true),
+                                    );
+                                }
                                 if reply::command_row(ui, title, elapsed, c) {
                                     ScrollArea::vertical()
                                         .id_salt("command-detail")
@@ -936,6 +956,7 @@ impl Molt {
                                         });
                                 }
                             }
+                            Role::Notice if entry.auto_approval().is_some() => (),
                             Role::Notice => {
                                 ui.add(
                                     Label::new(
@@ -1092,7 +1113,22 @@ impl Molt {
             Stroke::new(1_f32, c.edge.lerp_to_gamma(c.faint, focus)),
             StrokeKind::Inside,
         );
-        let inner = Rect::from_min_max(r.min + vec2(13., 17.), r.max - vec2(10., 43.));
+        let mut inner = Rect::from_min_max(r.min + vec2(13., 17.), r.max - vec2(10., 43.));
+        let attached = &mut self.chats[self.active].attachments;
+        if !attached.is_empty() {
+            let mut bar = space(ui, Rect::from_min_size(inner.min, vec2(inner.width(), 24.)));
+            let remove = bar
+                .horizontal(|ui| {
+                    ui.weak(format!("Attached text · {} bytes", attached.len()));
+                    ui.small_button("Remove attachments").clicked()
+                })
+                .inner;
+            if remove {
+                attached.clear();
+                self.dirty();
+            }
+            inner.min.y += 26.;
+        }
         if ui
             .interact(
                 inner,
@@ -1137,7 +1173,8 @@ impl Molt {
         let ready = valid
             && !self.workspace_locked()
             && self.bench.confirm.is_none()
-            && !self.chats[self.active].draft.trim().is_empty();
+            && (!self.chats[self.active].draft.trim().is_empty()
+                || !self.chats[self.active].attachments.is_empty());
         let attach = row(
             ui,
             "attach",
@@ -1202,6 +1239,8 @@ impl Molt {
             vec2(
                 if policy == crate::Policy::Inspect {
                     111.
+                } else if policy == crate::Policy::Manual {
+                    78.
                 } else {
                     66.
                 },
@@ -1234,6 +1273,8 @@ impl Molt {
                 "Stopping…".into()
             } else if w.shell {
                 "Running command…".into()
+            } else if self.session().judging() {
+                "Reviewing script…".into()
             } else {
                 format!("{} working…", model.provider.name())
             }
@@ -1420,13 +1461,21 @@ impl Molt {
             return;
         }
         let chat = &mut self.chats[self.active];
-        if chat.draft.trim().is_empty() {
+        if chat.draft.trim().is_empty() && chat.attachments.is_empty() {
             return;
         }
         self.prefs.remember(&chat.session.model);
-        let job = chat
-            .session
-            .submit(std::mem::take(&mut chat.draft), consent);
+        chat.session.reviewer_id = self
+            .prefs
+            .reviewer_id(chat.session.model.provider)
+            .map(str::to_owned);
+        chat.session.task_worktree = chat.tree.is_some();
+        let job = chat.session.submit_with_attachments(
+            std::mem::take(&mut chat.draft),
+            &chat.attachments,
+            consent,
+        );
+        chat.attachments.clear();
         self.launch(ctx, self.active, job);
         self.focus = true;
     }
@@ -1472,6 +1521,13 @@ impl Molt {
         ScrollArea::vertical()
             .id_salt(review_id)
             .show_named(&mut area, "command review", |ui| {
+                if let Some(reason) = session.review_reason() {
+                    ui.add(
+                        Label::new(RichText::new(format!("Needs you · {reason}")).color(c.accent))
+                            .wrap()
+                            .selectable(true),
+                    );
+                }
                 for (label, text) in [("Working directory", cwd), ("Script", &request.command)] {
                     ui.label(RichText::new(label).font(bold(12.)).color(c.muted));
                     ui.add(
@@ -1864,6 +1920,38 @@ mod tests {
                 ],
             );
         }
+    }
+    #[test]
+    fn auto_is_explicit_checkpointed_and_escalates_in_activity() {
+        let (ctx, mut app) = fixture();
+        click(&mut app, &ctx, "Manual");
+        click(&mut app, &ctx, "Auto");
+        assert_eq!(app.session().policy, crate::Policy::Auto);
+        assert!(app.chats[0].checkpoint);
+        app.open(Dialog::Session);
+        click(&mut app, &ctx, "Auto boundaries…");
+        app.search = "No writes\nNo network".into();
+        click(&mut app, &ctx, "Save boundaries");
+        let s = &mut app.chats[0].session;
+        assert_eq!(s.boundaries, ["No writes", "No network"]);
+        s.submit("Auto fixture".into(), None);
+        assert!(
+            s.receive(Ok(Reply::Model(Completion::shell("sudo ls".into(), 5))))
+                .is_none()
+        );
+        app.activity();
+        click(&mut app, &ctx, "Needs you");
+        let out = frame(&mut app, &ctx, vec![]);
+        bounds(&out, "Needs you · Privilege, permissions or system change");
+        bounds(&out, "Waiting for your approval");
+        click(&mut app, &ctx, "Blocked");
+        assert_eq!(app.activity, Some(4));
+        assert!(app.session().review().is_some());
+        click(&mut app, &ctx, "Deny");
+        assert!(!app.busy());
+        let saved = serde_json::to_value(app.snapshot()).unwrap();
+        assert_eq!(saved["chats"][0]["session"]["policy"], "Ask");
+        assert!(saved["chats"][0].get("checkpoint").is_none());
     }
     #[test]
     fn anchored_picker_changes_provider_only_before_first_message() {
@@ -2259,7 +2347,7 @@ mod tests {
         frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
         assert!(app.dialog.is_none());
         assert_eq!(app.activity, Some(0));
-        click(&mut app, &ctx, "Needs review");
+        click(&mut app, &ctx, "Needs you");
         assert_eq!(app.activity, Some(2));
         assert!(app.workers.is_empty());
         assert_eq!(app.chats[0].draft, "do not send");
@@ -2473,7 +2561,8 @@ mod tests {
                 .contains("local-only fixture")
         );
         click(&mut app, &ctx, "Add text to draft");
-        assert!(app.chats[idx].draft.contains("local-only fixture"));
+        assert!(app.chats[idx].attachments.contains("local-only fixture"));
+        assert!(app.chats[idx].draft.is_empty());
         assert!(app.workers.is_empty());
     }
     #[test]

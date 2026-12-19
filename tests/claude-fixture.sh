@@ -3,15 +3,20 @@ set -eu
 effort=xhigh
 tools=
 if [[ $0 == ultra ]]; then effort=max; tools=Workflow; fi
-[[ $1 == --model && $2 == claude-fable-5-2 && $3 == --effort && $4 == "$effort" ]] || exit 10
-shift 4
+if [[ $0 == review ]]; then
+    [[ $1 == --model && $2 == claude-haiku-5-5 ]] || exit 10
+    shift 2
+else
+    [[ $1 == --model && $2 == claude-fable-5-2 && $3 == --effort && $4 == "$effort" ]] || exit 10
+    shift 4
+fi
 if [[ $0 == ultra ]]; then
     [[ $1 == --settings && $2 == '{"availableModels":["claude-fable-5-2"],"ultracode":true}' ]] || exit 18
     [[ $3 == --allowedTools && $4 == Workflow && $CLAUDE_CODE_SUBAGENT_MODEL == claude-fable-5-2 ]] || exit 19
     printf '%s\n' '{"type":"system","subtype":"init","tools":["Workflow"],"mcp_servers":[]}'
     shift 4
 fi
-if [[ $0 == ultra ]]; then
+if [[ $0 == ultra || $0 == review ]]; then
     [[ $# == 15 ]]
 else
     [[ $# == 16 && ${16} == --include-partial-messages ]]
@@ -26,6 +31,10 @@ input=$(cat)
 [[ $input == *'offline task'* ]] || exit 16
 result='{\"molt\":\"shell\",\"command\":\"echo offline-output\",\"timeout_s\":10}'
 case $0 in
+    review)
+        [[ ${14} == *'independent shell reviewer'* && ${14} != *MOLT_TRANSCRIPT* ]] || exit 20
+        [[ $input == *'"script":"echo offline-output"'* && $input != *'"history"'* ]] || exit 21
+        result='{\"verdict\":\"block\",\"reason\":\"not requested\"}' ;;
     failure) status=1 ;;
     invalid) result=$(printf '\377')$result ;;
     oversize) printf '%1048577s' ' ' ;;

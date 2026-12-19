@@ -1,4 +1,7 @@
-//! The only path from a model reply to a shell job is Session::approve.
+//! Only a one-shot decision at the host gate can reach Session::run_proposal.
+mod review;
+pub use review::Review;
+pub(crate) use review::ReviewCall;
 mod context;
 pub use crate::provider::Completion;
 use crate::{
@@ -34,21 +37,37 @@ pub struct Proposal {
 #[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Debug)]
 pub enum Policy {
     #[default]
-    Ask,
+    #[serde(rename = "Ask", alias = "Manual")]
+    Manual,
+    Auto,
     Plan,
     Inspect,
 }
 impl Policy {
+    // Compatibility with the original harness and saved Ask sessions.
+    #[allow(non_upper_case_globals)]
+    pub const Ask: Self = Self::Manual;
+    fn saved<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if *self == Self::Auto {
+            Self::Manual.serialize(serializer)
+        } else {
+            self.serialize(serializer)
+        }
+    }
     pub fn label(self) -> &'static str {
         match self {
-            Self::Ask => "Ask",
+            Self::Manual => "Manual",
+            Self::Auto => "Auto",
             Self::Plan => "Plan",
             Self::Inspect => "Auto inspect",
         }
     }
     pub fn description(self) -> &'static str {
         match self {
-            Self::Ask => "Review every shell command.",
+            Self::Manual => "Review every shell command.",
+            Self::Auto => {
+                "An independent reviewer can run scripts without asking. Extra calls may cost money. Enables checkpoints until restart."
+            }
             Self::Plan => "Answer only. No project reads or commands.",
             Self::Inspect => {
                 "Automatically share folder listings and requested source files with this provider. Ask before any shell execution. Resets on restart."
@@ -100,7 +119,9 @@ pub enum Role {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
-    // Only a real approval creates this marker. Disk and model edits are data,
+    #[serde(skip)]
+    transient: bool,
+    // Only the host creates this marker for a real call/result pair. Disk and model edits are data,
     // never synthetic provider tool events, even when they use the command role.
     #[serde(skip)]
     pub(crate) shell_timeout: Option<u64>,
@@ -108,6 +129,37 @@ pub struct Entry {
     pub(crate) native_call: Option<NativeCall>,
     pub role: Role,
     pub text: String,
+}
+
+impl Entry {
+    fn in_context(&self) -> bool {
+        !self.transient || self.role == Role::Output
+    }
+    pub fn auto_approval(&self) -> Option<&str> {
+        if self.transient && self.role == Role::Notice {
+            self.text.strip_prefix("Auto-approved: ")
+        } else {
+            None
+        }
+    }
+}
+// Preserve indices used by the working prefix without saving reviewer text.
+fn save_history<S: serde::Serializer>(history: &[Entry], serializer: S) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeSeq;
+    let mut seq = serializer.serialize_seq(Some(history.len()))?;
+    for entry in history {
+        if entry.transient {
+            let text = if entry.role == Role::Output {
+                "Not run."
+            } else {
+                "Command review."
+            };
+            seq.serialize_element(&serde_json::json!({"role":entry.role,"text":text}))?;
+        } else {
+            seq.serialize_element(entry)?;
+        }
+    }
+    seq.end()
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -125,6 +177,9 @@ pub struct Meter {
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Details {
+    pub review_calls: usize,
+    pub review_input: u64,
+    pub review_output: u64,
     pub calls: usize,
     pub input: u64,
     pub read: u64,
@@ -141,6 +196,9 @@ pub struct Details {
 }
 impl Details {
     pub fn add(&mut self, other: &Self) {
+        self.review_calls = self.review_calls.saturating_add(other.review_calls);
+        self.review_input = self.review_input.saturating_add(other.review_input);
+        self.review_output = self.review_output.saturating_add(other.review_output);
         self.calls = self.calls.saturating_add(other.calls);
         self.input = self.input.saturating_add(other.input);
         self.read = self.read.saturating_add(other.read);
@@ -160,10 +218,29 @@ impl Details {
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub model: Model,
+    #[serde(serialize_with = "Policy::saved")]
     pub policy: Policy,
+    #[serde(default)]
+    pub boundaries: Vec<String>,
+    // Byte boundary in the immutable visible user entry, never in Transcript.
+    #[serde(default)]
+    attachment_starts: BTreeMap<usize, usize>,
+    #[serde(skip)]
+    pub task_worktree: bool,
+    #[serde(skip)]
+    pub reviewer_id: Option<String>,
+    #[serde(skip)]
+    judging: Option<(Proposal, std::sync::Arc<ReviewCall>)>,
+    #[serde(skip)]
+    review_reason: Option<&'static str>,
+    #[serde(skip)]
+    consecutive_blocks: usize,
+    #[serde(default)]
+    blocks: usize,
     pub usage: BTreeMap<String, Meter>,
     pub limits: Vec<Limit>,
     cwd: PathBuf,
+    #[serde(serialize_with = "save_history")]
     pub history: Vec<Entry>,
     pub meter: Meter,
     #[serde(skip)]
@@ -197,10 +274,18 @@ impl Session {
             return Err("Invalid saved session".into());
         }
         self.bound = (!self.history.is_empty()).then_some(self.model.provider);
-        if self.policy == Policy::Inspect {
+        self.pending = None;
+        self.judging = None;
+        self.candidate = None;
+        self.consent = None;
+        self.turn_model = None;
+        if matches!(self.policy, Policy::Inspect | Policy::Auto) {
             self.policy = Policy::Ask;
         }
         Ok(())
+    }
+    pub fn blocked(&self) -> bool {
+        self.blocks != 0
     }
     pub fn cwd(&self) -> &std::path::Path {
         &self.cwd
@@ -213,11 +298,10 @@ impl Session {
         }
         let mut branch = Self {
             model: self.model.clone(),
-            policy: if self.policy == Policy::Plan {
-                Policy::Plan
-            } else {
-                Policy::Ask
-            },
+            policy: Policy::Manual,
+            boundaries: self.boundaries.clone(),
+            attachment_starts: self.attachment_starts.clone(),
+            task_worktree: self.task_worktree,
             history: self.history.clone(),
             memory: self.memory.clone(),
             from: self.from,
@@ -233,14 +317,31 @@ impl Session {
     }
     fn push(&mut self, role: Role, text: String) {
         self.history.push(Entry {
+            transient: false,
             role,
             text,
             shell_timeout: None,
             native_call: None,
         });
     }
+    fn transient(&mut self, role: Role, text: String) {
+        self.push(role, text);
+        self.history.last_mut().unwrap().transient = true;
+    }
     pub fn submit(&mut self, text: String, consent: Option<Consent>) -> Job {
+        self.submit_with_attachments(text, "", consent)
+    }
+    /// Keep the exact typed prefix separate even if a file contains forged
+    /// delimiters. The main model still sees the same inline attachment format.
+    pub fn submit_with_attachments(
+        &mut self,
+        mut text: String,
+        attachments: &str,
+        consent: Option<Consent>,
+    ) -> Job {
         self.pending = None;
+        self.judging = None;
+        self.review_reason = None;
         self.candidate = None;
         self.consent = None;
         self.turn_model = None;
@@ -257,6 +358,11 @@ impl Session {
         self.turn_model = Some(self.model.clone());
         self.consent = consent;
         self.steps = 0;
+        if !attachments.is_empty() {
+            self.attachment_starts
+                .insert(self.history.len(), text.len());
+            text.push_str(attachments);
+        }
         self.push(Role::User, text);
         self.ask()
     }
@@ -265,28 +371,47 @@ impl Session {
         let mut view = self.prefix.clone();
         if let Some(memory) = &self.memory {
             view.items.push(Entry {
+                transient: false,
                 role: Role::Notice,
                 text: memory.clone(),
                 shell_timeout: None,
                 native_call: None,
             });
         }
-        view.items.extend_from_slice(&self.history[self.from..]);
+        view.items.extend(
+            self.history[self.from..]
+                .iter()
+                .filter(|e| e.in_context())
+                .cloned(),
+        );
         view
     }
     pub fn context_len(&self) -> usize {
         self.prefix.items.len()
             + usize::from(self.memory.is_some())
-            + self.history.len().saturating_sub(self.from)
+            + self.history[self.from..]
+                .iter()
+                .filter(|e| e.in_context())
+                .count()
     }
     fn input(&self) -> Input {
         let (history, memory) = if let Some((prefix, from)) = &self.candidate {
             let mut items = prefix.items.clone();
-            items.extend_from_slice(&self.history[*from..]);
+            items.extend(
+                self.history[*from..]
+                    .iter()
+                    .filter(|e| e.in_context())
+                    .cloned(),
+            );
             (items, None)
         } else {
             let mut items = self.prefix.items.clone();
-            items.extend_from_slice(&self.history[self.from..]);
+            items.extend(
+                self.history[self.from..]
+                    .iter()
+                    .filter(|e| e.in_context())
+                    .cloned(),
+            );
             (items, self.memory.clone())
         };
         Input {
@@ -306,6 +431,7 @@ impl Session {
         input.calls_left = MAX_CALLS - 1;
         if !draft.is_empty() {
             input.history.push(Entry {
+                transient: false,
                 role: Role::User,
                 text: draft.to_owned(),
                 shell_timeout: None,
@@ -333,23 +459,31 @@ impl Session {
     pub fn approve(&mut self, call: usize) -> Option<Job> {
         if self.policy == Policy::Plan
             || call != self.meter.calls
-            || self.turn_model.as_ref().is_some_and(|m| m != &self.model)
+            || self.turn_model.as_ref() != Some(&self.model)
         {
             return None;
         }
         let p = self.pending.take()?;
-        let view = self.context();
-        self.remember(p.memory);
+        Some(self.run_proposal(p))
+    }
+    fn command_entry(&mut self, p: &Proposal) {
         self.history.push(Entry {
+            transient: false,
             role: Role::Command,
             text: p.command.clone(),
             shell_timeout: Some(p.timeout_s),
-            native_call: p.native_call,
+            native_call: p.native_call.clone(),
         });
-        Some(Job {
+    }
+    fn run_proposal(&mut self, mut p: Proposal) -> Job {
+        self.consecutive_blocks = 0;
+        let view = self.context();
+        self.remember(p.memory.take());
+        self.command_entry(&p);
+        Job {
             cwd: self.cwd.clone(),
             action: Action::Run(p.command, p.timeout_s, view),
-        })
+        }
     }
     fn remember(&mut self, memory: Option<String>) {
         if let Some(memory) = memory {
@@ -363,6 +497,7 @@ impl Session {
         }
     }
     pub fn end(&mut self, message: String) {
+        self.judging = None;
         self.consent = None;
         self.turn_model = None;
         if self.candidate.take().is_some() {
@@ -376,58 +511,78 @@ impl Session {
         }
         self.push(Role::Notice, message);
     }
+    fn record(&mut self, c: &mut Completion, model: &Model, review: bool) {
+        let equivalent = c.equivalent(model);
+        for limit in c.limits.drain(..) {
+            self.limits
+                .retain(|l| l.rate_limit_type != limit.rate_limit_type);
+            self.limits.push(limit);
+        }
+        let route = match model.provider {
+            Provider::Api(g) => format!("{} :{}", g.protocol.name(), g.port),
+            Provider::Direct(p) => format!("{} direct", p.name()),
+            p => p.name().to_owned(),
+        };
+        let key = format!("{route} / {}", model.id);
+        let u = &c.usage;
+        let reported = c.total_cost_usd.filter(|usd| usd.is_finite() && *usd >= 0.);
+        let estimate = if reported.is_none() {
+            model.estimate(u)
+        } else {
+            None
+        };
+        let details = Details {
+            review_calls: usize::from(review),
+            review_input: if review { u.context() } else { 0 },
+            review_output: if review { u.output_tokens } else { 0 },
+            calls: 1,
+            input: u.input_tokens,
+            read: u.cache_read_input_tokens,
+            write: u.cache_creation_input_tokens,
+            output: u.output_tokens,
+            reasoning: u.reasoning_tokens.unwrap_or_default(),
+            reasoning_calls: usize::from(u.reasoning_tokens.is_some()),
+            reported_calls: usize::from(reported.is_some()),
+            estimated_calls: usize::from(estimate.is_some()),
+            estimated_usd: estimate.unwrap_or_default(),
+            cli_calls: usize::from(matches!(
+                model.provider,
+                Provider::Claude | Provider::OpenAI
+            )),
+            equivalent_calls: usize::from(equivalent.is_some()),
+            equivalent_usd: equivalent.unwrap_or_default(),
+        };
+        for m in [&mut self.meter, self.usage.entry(key).or_default()] {
+            m.calls = m.calls.saturating_add(1);
+            if !review {
+                m.context = u.context();
+            }
+            m.tokens = m
+                .tokens
+                .saturating_add(u.context())
+                .saturating_add(u.output_tokens);
+            m.details.add(&details);
+            if let Some(cost) = reported {
+                *m.list_usd.get_or_insert(0.) += cost;
+            }
+        }
+    }
     pub fn receive(&mut self, result: Result<Reply, String>) -> Option<Job> {
+        self.receive_with_writer(result, false)
+    }
+    /// A desktop writer can veto an otherwise approved launch, never grant one.
+    pub fn receive_with_writer(
+        &mut self,
+        result: Result<Reply, String>,
+        writer_busy: bool,
+    ) -> Option<Job> {
+        if self.judging.is_some() {
+            return self.verdict(result, writer_busy);
+        }
         match result {
-            Ok(Reply::Model(c)) => {
-                let equivalent = c.equivalent(&self.model);
-                for limit in c.limits {
-                    self.limits
-                        .retain(|l| l.rate_limit_type != limit.rate_limit_type);
-                    self.limits.push(limit);
-                }
-                let route = match self.model.provider {
-                    Provider::Api(g) => format!("{} :{}", g.protocol.name(), g.port),
-                    Provider::Direct(p) => format!("{} direct", p.name()),
-                    p => p.name().to_owned(),
-                };
-                let key = format!("{route} / {}", self.model.id);
-                let u = &c.usage;
-                let reported = c.total_cost_usd.filter(|usd| usd.is_finite() && *usd >= 0.);
-                let estimate = if reported.is_none() {
-                    self.model.estimate(u)
-                } else {
-                    None
-                };
-                let details = Details {
-                    calls: 1,
-                    input: u.input_tokens,
-                    read: u.cache_read_input_tokens,
-                    write: u.cache_creation_input_tokens,
-                    output: u.output_tokens,
-                    reasoning: u.reasoning_tokens.unwrap_or_default(),
-                    reasoning_calls: usize::from(u.reasoning_tokens.is_some()),
-                    reported_calls: usize::from(reported.is_some()),
-                    estimated_calls: usize::from(estimate.is_some()),
-                    estimated_usd: estimate.unwrap_or_default(),
-                    cli_calls: usize::from(matches!(
-                        self.model.provider,
-                        Provider::Claude | Provider::OpenAI
-                    )),
-                    equivalent_calls: usize::from(equivalent.is_some()),
-                    equivalent_usd: equivalent.unwrap_or_default(),
-                };
-                for m in [&mut self.meter, self.usage.entry(key).or_default()] {
-                    m.calls = m.calls.saturating_add(1);
-                    m.context = u.context();
-                    m.tokens = m
-                        .tokens
-                        .saturating_add(m.context)
-                        .saturating_add(u.output_tokens);
-                    m.details.add(&details);
-                    if let Some(cost) = reported {
-                        *m.list_usd.get_or_insert(0.) += cost;
-                    }
-                }
+            Ok(Reply::Verdict(_)) => return None,
+            Ok(Reply::Model(mut c)) => {
+                self.record(&mut c, &self.model.clone(), false);
                 let next = match c.intent {
                     Intent::Bridge => proposal(&c.result),
                     Intent::Answer => Ok(None),
@@ -457,6 +612,7 @@ impl Session {
                             {
                                 self.remember(p.memory);
                                 self.history.push(Entry {
+                                    transient: false,
                                     role: Role::Command,
                                     text: format!("Native read: {}", p.command),
                                     shell_timeout: None,
@@ -466,6 +622,9 @@ impl Session {
                                     cwd: self.cwd.clone(),
                                     action: Action::Inspect(request),
                                 });
+                            }
+                            if self.policy == Policy::Auto {
+                                return self.judge(p);
                             }
                             self.pending = Some(p);
                         } else {
@@ -539,6 +698,7 @@ impl Input {
 pub struct Request<'a> {
     pub model: &'a Model,
     pub input: &'a Input,
+    pub review: Option<&'a Review>,
     pub(crate) encoded: Vec<u8>,
     pub cwd: &'a std::path::Path,
     pub(crate) consent: Option<Consent>,
@@ -560,11 +720,13 @@ pub struct Job {
 enum Action {
     Rejected,
     Ask(Box<Input>, Model, Option<Consent>),
+    Judge(Box<Review>, Model, Option<Consent>),
     Inspect(Inspect),
     Run(String, u64, Transcript),
 }
 pub enum Reply {
     Model(Completion),
+    Verdict(Completion),
     Output(String),
     Shell {
         output: String,
@@ -628,6 +790,7 @@ impl Job {
                     Request {
                         model: &model,
                         input: &input,
+                        review: None,
                         encoded: bytes,
                         cwd: &self.cwd,
                         consent,
@@ -635,6 +798,41 @@ impl Job {
                     stop,
                 )
                 .map(Reply::Model)
+            }
+            Action::Judge(review, model, consent) => {
+                let grant = consent.filter(|_| model.provider.protocol().is_some());
+                if !model.valid() || !model.authorized(grant) || model.ultracode || model.is_fable()
+                {
+                    return Err("Invalid reviewer or unconfirmed request.".into());
+                }
+                let encoded = serde_json::to_vec(&review).map_err(|e| e.to_string())?;
+                if encoded.len() > MAX_INPUT {
+                    return Err("Review input too large.".into());
+                }
+                // Keep the ordinary inference interface, but never construct a chat
+                // input from the session here. Only the Review is sent on the wire.
+                let input = Input {
+                    mode: Policy::Plan.label(),
+                    cwd: review.cwd.clone(),
+                    shell: SHELL,
+                    memory: None,
+                    history: vec![],
+                    meter: Meter::default(),
+                    calls_left: 0,
+                };
+                let mut completion = infer(
+                    Request {
+                        model: &model,
+                        input: &input,
+                        review: Some(&review),
+                        encoded,
+                        cwd: &self.cwd,
+                        consent,
+                    },
+                    stop,
+                )?;
+                completion.review_call = Some(review.call.clone());
+                Ok(Reply::Verdict(completion))
             }
             Action::Run(script, secs, view) => {
                 let workspace = Workspace::create(&view)?;
@@ -916,6 +1114,7 @@ mod tests {
                 input.encode().unwrap(),
                 &AtomicBool::new(false),
                 Some(std::sync::Arc::new(|_| {})),
+                provider::PROMPT,
             )
             .map(Reply::Model)
         };
@@ -939,6 +1138,33 @@ mod tests {
         assert!(last.role == Role::Assistant);
         assert_eq!(last.text, "all done");
         assert_eq!(session.meter.calls, 2);
+        session.policy = Policy::Auto;
+        session.submit("offline task".into(), None);
+        let judge = session.receive(fixture("start", &input)).unwrap();
+        let verdict = judge.run_with(&AtomicBool::new(false), |req, stop| {
+            let mut child = Command::new("/bin/bash");
+            child.env_remove("BASH_ENV").args([
+                "--noprofile",
+                "--norc",
+                "-c",
+                include_str!("../tests/claude-fixture.sh"),
+                "review",
+            ]);
+            provider::ask_claude(
+                child,
+                req.model,
+                req.cwd,
+                req.encoded,
+                stop,
+                None,
+                provider::REVIEW,
+            )
+        });
+        assert!(!session.receive(verdict).unwrap().running_shell());
+        assert_eq!(
+            session.history.last().unwrap().text,
+            "Not run. Auto review blocked: not requested"
+        );
     }
 
     #[test]

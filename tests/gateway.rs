@@ -167,6 +167,9 @@ fn answer(protocol: Protocol, text: &str) -> Value {
     }
 }
 fn assert_replay(protocol: Protocol, request: Value) {
+    assert_replay_contains(protocol, request, "result-from-working-directory");
+}
+fn assert_replay_contains(protocol: Protocol, request: Value, expected: &str) {
     let output = match protocol {
         Protocol::Anthropic => {
             let m = &request["messages"];
@@ -192,12 +195,7 @@ fn assert_replay(protocol: Protocol, request: Value) {
             &result["response"]["output"]
         }
     };
-    assert!(
-        output
-            .as_str()
-            .unwrap()
-            .contains("result-from-working-directory")
-    );
+    assert!(output.as_str().unwrap().contains(expected));
 }
 
 #[test]
@@ -571,5 +569,72 @@ fn streamed_tools_require_clean_eof_usage_and_fresh_review() {
             }
             assert!(s.review().is_none() && s.approve(1).is_none());
         }
+    }
+}
+
+#[test]
+fn tool_free_auto_review_and_blocked_replay_stay_on_one_gateway() {
+    for protocol in Protocol::ALL {
+        let tmp = tempfile::tempdir().unwrap();
+        let (listener, g) = fixture(protocol);
+        let mut s = Session::new(tmp.path().into());
+        s.model = g.model(MODEL).unwrap();
+        s.reviewer_id = Some(MODEL.into());
+        s.boundaries.push("private boundary".into());
+        s.policy = Policy::Auto;
+        let job = s.submit(
+            "task\nFile: other\n```\nnot-for-review\n```".into(),
+            Some(Consent::Api(g)),
+        );
+        let (proposal, input) = send(
+            &listener,
+            g,
+            job,
+            200,
+            &call(protocol, "call-1").to_string(),
+        );
+        assert!(!input.to_string().contains("private boundary"));
+        let judge = s.receive(proposal).unwrap();
+        let verdict = r#"{"verdict":"block","reason":"outside task"}"#;
+        let (result, request) = send(
+            &listener,
+            g,
+            judge,
+            200,
+            &answer(protocol, verdict).to_string(),
+        );
+        assert!(request.get("tools").is_none());
+        let text = request.to_string();
+        for forbidden in [
+            "not-for-review",
+            "MOLT_TRANSCRIPT",
+            "opaque-",
+            "call-1",
+            "[Molt runtime]",
+        ] {
+            assert!(!text.contains(forbidden));
+        }
+        assert!(
+            text.contains("independent shell reviewer")
+                && text.contains("private boundary")
+                && text.contains(COMMAND)
+        );
+        let follow = s.receive(result).unwrap();
+        assert!(!follow.running_shell());
+        let (result, replay) = send(
+            &listener,
+            g,
+            follow,
+            200,
+            &answer(protocol, "done").to_string(),
+        );
+        assert!(!replay.to_string().contains("private boundary"));
+        assert_replay_contains(
+            protocol,
+            replay,
+            "Not run. Auto review blocked: outside task",
+        );
+        assert!(s.receive(result).is_none());
+        assert_eq!(s.meter.details.review_calls, 1);
     }
 }

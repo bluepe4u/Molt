@@ -507,9 +507,12 @@ impl Workbench {
             return None;
         }
         if matches!(self.view, View::Checkpoints(_)) {
-            ui.checkbox(
-                &mut chat.checkpoint,
-                "Checkpoint before each approved shell",
+            ui.add_enabled(
+                chat.session.policy != crate::Policy::Auto,
+                Checkbox::new(
+                    &mut chat.checkpoint,
+                    "Checkpoint before each approved shell",
+                ),
             );
             ui.weak("This chat until restart. Shared local plaintext. Tracked text only · 128 KiB/file · 4 MiB total. Hidden, sensitive-name and build files skipped. Not a full backup.");
             ui.separator();

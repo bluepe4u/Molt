@@ -34,6 +34,8 @@ struct Chat {
     checkpoint: bool,
     session: Session,
     draft: String,
+    #[serde(default)]
+    attachments: String,
     elapsed: Duration,
     title: String,
     pinned: bool,
@@ -51,6 +53,7 @@ impl Chat {
             checkpoint: false,
             session: Session::new(cwd),
             draft: String::new(),
+            attachments: String::new(),
             elapsed: Duration::ZERO,
             title: String::new(),
             pinned: false,
@@ -59,6 +62,9 @@ impl Chat {
             unread: false,
             updated: now(),
         }
+    }
+    fn message(&self) -> String {
+        format!("{}{}", self.draft, self.attachments)
     }
     fn title(&self) -> &str {
         if !self.title.is_empty() {
@@ -82,6 +88,8 @@ struct Preferences {
     #[serde(default)]
     gateways: Vec<Model>,
     #[serde(default)]
+    reviewers: Vec<Model>,
+    #[serde(default)]
     favorites: Vec<Model>,
     #[serde(default)]
     recent: Vec<Model>,
@@ -98,6 +106,7 @@ impl Default for Preferences {
             plan: false,
             budget: 0,
             gateways: vec![],
+            reviewers: vec![],
             favorites: vec![],
             recent: vec![],
             compact: false,
@@ -105,12 +114,19 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    fn reviewer_id(&self, provider: provider::Provider) -> Option<&str> {
+        self.reviewers
+            .iter()
+            .find(|m| m.provider == provider)
+            .map(|m| m.id.as_str())
+    }
     fn enabled(&self, model: &Model) -> bool {
         model.valid()
             && (provider::Provider::ACTIVE.contains(&model.provider)
                 || self.gateways.iter().any(|m| m.same_route_model(model)))
     }
     fn forget_gateway(&mut self, model: &Model) {
+        self.reviewers.retain(|m| !m.same_route_model(model));
         self.gateways.retain(|m| !m.same_route_model(model));
         self.recent.retain(|m| !m.same_route_model(model));
         self.favorites.retain(|m| !m.same_route_model(model));
@@ -148,6 +164,7 @@ enum Dialog {
     Plan,
     Actions,
     Rename,
+    Boundaries,
     Session,
     Model,
     Project,
@@ -282,6 +299,9 @@ impl Molt {
                 && c.session.cwd() == cwd
                 && c.session.history.is_empty()
                 && c.draft.is_empty()
+                && c.attachments.is_empty()
+                && c.session.boundaries.is_empty()
+                && c.session.policy != Policy::Auto
                 && c.title.is_empty()
         }) {
             idx
@@ -392,7 +412,7 @@ impl Molt {
         let flag = stop.clone();
         let ctx = ctx.clone();
         let chat = &self.chats[idx];
-        let protected = shell && chat.checkpoint;
+        let protected = shell && (chat.checkpoint || chat.session.policy == Policy::Auto);
         let root = chat.session.cwd().to_owned();
         let vault = self.store.as_ref().map(|s| s.root.clone());
         // Never put the user's first prompt (the implicit chat title) in the file journal.
@@ -485,7 +505,17 @@ impl Molt {
                 self.interrupted
                     .insert(idx, std::mem::take(&mut worker.preview));
             }
-            if let Some(job) = self.chats[idx].session.receive(result) {
+            // A review can finish after another chat acquired the same folder.
+            // Discard the decision rather than queueing a grant for later.
+            let root = self.chats[idx].session.cwd();
+            let writer_busy = self.chats[idx].session.judging()
+                && (self.writer_at(root)
+                    || self.write.as_ref().is_some_and(|w| w.touches(root))
+                    || self.chats[idx].retired);
+            if let Some(job) = self.chats[idx]
+                .session
+                .receive_with_writer(result, writer_busy)
+            {
                 self.launch(ctx, idx, job)
             } else {
                 self.chats[idx].unread = idx != self.active;
@@ -529,10 +559,14 @@ impl Molt {
                 .is_some_and(|w| w.touches(self.session().cwd()))
     }
     fn writer(&self) -> bool {
-        self.bench.terminals.active(self.session().cwd())
-            || self.workers.iter().any(|(i, w)| {
-                w.shell && workbench::overlaps(self.chats[*i].session.cwd(), self.session().cwd())
-            })
+        self.writer_at(self.session().cwd())
+    }
+    fn writer_at(&self, root: &std::path::Path) -> bool {
+        self.bench.terminals.active(root)
+            || self
+                .workers
+                .iter()
+                .any(|(i, w)| w.shell && workbench::overlaps(self.chats[*i].session.cwd(), root))
     }
     fn occupied(&self, path: &std::path::Path) -> bool {
         self.bench.terminals.active(path)
@@ -554,7 +588,7 @@ impl Molt {
             self.bench
                 .panel(ui, &mut self.chats[self.active], vault.as_deref(), blocked)
         {
-            self.chats[self.active].draft.push_str(&text);
+            self.chats[self.active].attachments.push_str(&text);
             self.focus = true;
             self.dirty();
         }

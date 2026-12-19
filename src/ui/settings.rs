@@ -15,6 +15,12 @@ fn usage_details(ui: &mut Ui, d: &Details, calls: usize) {
             ui.add_space(8.);
         }
     });
+    if d.review_calls > 0 {
+        ui.weak(format!(
+            "Includes {} auto-review calls · {} input (with cache) · {} output",
+            d.review_calls, d.review_input, d.review_output
+        ));
+    }
     ui.weak(if d.reasoning_calls == 0 {
         "Reasoning tokens not reported".into()
     } else {
@@ -937,7 +943,7 @@ impl Molt {
                 } else {
                     ui.weak("Working transcript, runtime metadata and draft including attached text. Provider wrappers and system instructions are separate. Nothing is sent.");
                     ui.collapsing("Inspect input", |ui| {
-                        match self.session().preview(&self.chats[self.active].draft) {
+                        match self.session().preview(&self.chats[self.active].message()) {
                             Ok(body) => {
                                 if ui.small_button("Copy input").clicked() {
                                     ui.ctx().copy_text(body.clone());
@@ -1156,6 +1162,62 @@ impl Molt {
             self.prefs.forget_gateway(&model);
         }
     }
+    fn reviewers(&mut self, ui: &mut Ui) {
+        ui.add_space(16.);
+        ui.strong("Auto reviewers");
+        ui.weak("One model per connection. Review calls use the same billing route as the chat. Small local models are weak reviewers. Unavailable models require your decision.");
+        let mut routes = Provider::ACTIVE.to_vec();
+        for m in &self.prefs.gateways {
+            if !routes.contains(&m.provider) {
+                routes.push(m.provider);
+            }
+        }
+        for route in routes {
+            let Some(default) = route.reviewer(None) else {
+                continue;
+            };
+            let current = self.prefs.reviewer_id(route).map(str::to_owned);
+            let mut selected = current.clone();
+            let name = match route {
+                Provider::Api(g) => format!("{} :{}", route.name(), g.port),
+                Provider::Direct(_) => format!("{} direct", route.name()),
+                _ => route.name().to_owned(),
+            };
+            let default_label = format!("Default · {}", default.id);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(name);
+                ComboBox::from_id_salt(("reviewer", route))
+                    .selected_text(current.as_ref().unwrap_or(&default_label))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut selected, None, &default_label);
+                        let ids: std::collections::BTreeSet<_> = route
+                            .catalog()
+                            .map(str::to_owned)
+                            .chain(
+                                self.prefs
+                                    .gateways
+                                    .iter()
+                                    .chain(&self.prefs.recent)
+                                    .chain(&self.prefs.favorites)
+                                    .filter(|m| m.provider == route)
+                                    .map(|m| m.id.clone()),
+                            )
+                            .collect();
+                        for id in ids {
+                            if id != default.id && route.reviewer(Some(&id)).is_some() {
+                                ui.selectable_value(&mut selected, Some(id.to_owned()), id);
+                            }
+                        }
+                    });
+            });
+            if selected != current {
+                self.prefs.reviewers.retain(|m| m.provider != route);
+                if let Some(model) = selected.as_deref().and_then(|id| route.reviewer(Some(id))) {
+                    self.prefs.reviewers.push(model);
+                }
+            }
+        }
+    }
     fn models(&mut self, ui: &mut Ui) {
         if self.overlay.direct.is_some() {
             self.direct_settings(ui);
@@ -1265,6 +1327,7 @@ impl Molt {
                 ));
             }
             ui.weak("Connections are rechecked before sending. Model availability depends on your plan.");
+            self.reviewers(ui);
             return;
         }
         if !openai_ready {
@@ -1654,7 +1717,7 @@ impl Molt {
                 "Copy this draft to the clipboard.",
                 |ui| {
                     if ui.button("Copy draft").clicked() {
-                        ui.ctx().copy_text(self.chats[self.active].draft.clone());
+                        ui.ctx().copy_text(self.chats[self.active].message());
                     }
                 },
             );

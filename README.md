@@ -63,7 +63,7 @@ sudo apt install build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-0 
 ### Try a first review
 
 1. Choose **Work in** and open a trusted Git repository at its root. Click the branch icon to inspect changes locally.
-2. Pick a [provider and model](#connect-a-model) in the composer. Keep **Ask** selected.
+2. Pick a [provider and model](#connect-a-model) in the composer. Keep **Manual** selected.
 3. Try: *“Propose `git diff --stat` and summarize the changed files. Don't edit anything.”*
 4. If the model proposes a script, check the **actual** script, folder, shell and timeout. Choose **Run once** to send the result to that provider, or **Deny** to end the request.
 
@@ -75,7 +75,7 @@ Molt owns the loop, not the window or the model provider. It sends the working c
 
 | Route | Who does what? |
 | --- | --- |
-| **Direct · Ollama** | Molt sends native chat messages and a single `shell` function to the local endpoint. Use a model supporting tools for Ask or Auto inspect. Plan sends no tool definition. Text that looks like JSON is still an answer. |
+| **Direct · Ollama** | Molt sends native chat messages and a single `shell` function to the local endpoint. Use a model supporting tools for Manual, Auto or Auto inspect. Plan sends no tool definition. Text that looks like JSON is still an answer. |
 | **Native API · [Direct HTTPS](docs/direct-api.md)** | Molt sends Anthropic Messages, OpenAI Responses or Gemini generateContent over verified HTTPS. A separate OS-stored API key and explicit per-turn confirmation are required. |
 | **Native API · [local gateway](docs/api-gateways.md)** | You supply a trusted gateway for upstream access. No subscription fallback; no OS-stored key is sent to a gateway. |
 | **Subscription bridges · Claude Code and Codex** | Molt runs the outer loop and reviews scripts. The official CLIs handle inference and authentication. They use a strict text proposal rather than the direct tool protocol. They are not raw model APIs. |
@@ -115,7 +115,7 @@ Hover over a row to star it, or use **⌘D / Ctrl+D** on the highlighted result.
 
 The model lists are offline catalogs, not proof of access. A fresh install starts with Sonnet 5.5 at High. Older chats keep their saved aliases or exact model IDs. If the CLI rejects a version, choose one your account supports; Molt won’t retry with another model.
 
-**Fable billing on the Claude Code route.** [Claude Code print mode can spend usage credits without prompting](https://code.claude.com/docs/en/model-config#fable-and-usage-credits). Molt checks `claude auth status --json` before sending. **Max** users review their subscription route. **Pro** users must explicitly choose **Use credits for this turn**. Consent covers that message and its follow-ups (up to 32 Molt requests, excluding internal workflow calls), not the next message or any shell command. Cancel keeps the draft. Molt rechecks the tier before each call and blocks unverified plans, changed tiers and ambiguous API overrides. Claude controls actual limits, extra usage and charges; Molt cannot check a credit balance.
+**Fable billing on the Claude Code route.** [Claude Code print mode can spend usage credits without prompting](https://code.claude.com/docs/en/model-config#fable-and-usage-credits). Molt checks `claude auth status --json` before sending. **Max** users review their subscription route. **Pro** users must explicitly choose **Use credits for this turn**. Consent covers that message and its follow-ups (up to 32 agent requests plus up to 32 non-Fable Auto reviews, excluding internal workflow calls), not the next message or any shell command. Cancel keeps the draft. Molt rechecks the tier before each call and blocks unverified plans, changed tiers and ambiguous API overrides. Claude controls actual limits, extra usage and charges; Molt cannot check a credit balance.
 
 <details>
 <summary>See the Pro confirmation with a simulated account</summary>
@@ -181,9 +181,14 @@ Neither button sends a prompt or starts a model. No polling. Refresh after switc
 
 | Mode | What the model can do without a prompt |
 | --- | --- |
-| **Ask** · default | Answer using existing context. Every shell proposal needs a fresh **Run once** decision, even for an identical repeat. |
+| **Manual** · default | Answer using existing context. Every shell proposal needs a fresh **Run once** decision, even for an identical repeat. |
 | **Plan** | Answer using the conversation and attachments you provide. Tool requests are blocked. |
+| **Auto** · opt-in | Run a proposed script without asking you only after a separate reviewer approves that exact call. Enables checkpoints. Resets to Manual on restart and fork. |
 | **Auto inspect** · opt-in | Read limited directory listings and [supported source files](src/files.rs) through native Rust operations. Only literal `pwd`, `ls`, `ls relative/path` and `cat relative/file` requests qualify. Other scripts still need approval. Resets on restart. |
+
+In **Auto**, set **Auto boundaries…** in the conversation menu and pick a reviewer in **Settings → Models**. It uses the same connection and receives your messages, restrictions, exact proposal and folder details, not attachments, program results or editable context. Reviews may cost extra. The reviewer can make mistakes, especially with a small local model. Use Manual for sensitive work. Auto needs a working checkpoint store and eligible tracked files.
+
+**Activity → Needs you** shows scripts requiring personal review, including flagged operations and failed or interrupted reviews. **Blocked** shows chats with reviewer refusals. A refusal returns a reason to the agent without running anything. After three consecutive blocks or 20 total, the chat switches to Manual.
 
 A completed script's status and output go back to the selected provider. Output is capped at 32 KiB per stream. **Stop** or **Esc** cancels the active task or denies a pending review. Editing working context cannot grant approval or rewrite the visible transcript.
 

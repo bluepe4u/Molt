@@ -186,7 +186,11 @@ impl Molt {
         ui.add_space(6.);
         ui.separator();
         ui.add_space(4.);
-        if let Some(tab) = segments(ui, &["Running", "Failed", "Needs review", "All"], filter) {
+        if let Some(tab) = segments(
+            ui,
+            &["Running", "Failed", "Needs you", "All", "Blocked"],
+            filter,
+        ) {
             self.activity = Some(tab);
         }
         ui.add_space(16.);
@@ -202,6 +206,7 @@ impl Molt {
                                 && !matches!(e.text.as_str(), "Stopped" | "Command denied.")
                         }),
                         2 => chat.session.review().is_some(),
+                        4 => chat.session.blocked(),
                         _ => true,
                     }
             })
@@ -223,6 +228,7 @@ impl Molt {
                         "No failures",
                         "No commands awaiting review",
                         "No activity yet",
+                        "No auto review blocks",
                     ][filter],
                 );
             });
@@ -411,7 +417,9 @@ impl Molt {
             if chat.trashed
                 || (chat.session.history.is_empty()
                     && chat.title.is_empty()
-                    && chat.draft.is_empty())
+                    && chat.draft.is_empty()
+                    && chat.attachments.is_empty()
+                    && chat.session.boundaries.is_empty())
             {
                 continue;
             }

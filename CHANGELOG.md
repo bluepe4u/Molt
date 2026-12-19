@@ -4,6 +4,8 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+- **Auto** can run scripts without a click after a separate review on the chat’s connection. It enables checkpoints and can incur extra charges. Set restrictions in the conversation menu and choose reviewers in Settings → Models. Activity shows **Blocked** and **Needs you**. **Manual** (formerly Ask) stays the default; Auto resets on restart and fork.
+
 - Settings Close now works even when the page is scrolled. Tab reaches named controls in order, and dismissing a menu or dialog returns focus to the message, terminal input or Deny during command review.
 
 ### 0.8.0 install and access
