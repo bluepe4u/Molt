@@ -71,6 +71,10 @@ def exercise(folder, tmp):
         if sys.platform != 'win32':
             check(version == 'Molt ' + info['version'], 'wrong desktop version')
         check(marker.read_text() == 'preserve me', 'profile lost during install')
+    if sys.platform.startswith('linux'):
+        sp.run(['xvfb-run', '-a', '-s', '-screen 0 1600x1000x24', 'bash', '-c',
+                'openbox & sleep 1; python3 scripts/smoke-x11.py /usr/bin/molt'],
+               check=True, timeout=60)
     if sys.platform == 'darwin':
         shutil.rmtree(app)
     elif sys.platform == 'win32':

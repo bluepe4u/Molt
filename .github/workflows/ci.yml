@@ -75,8 +75,10 @@ jobs:
         with:
           name: molt-development-${{ runner.os }}
           path: artifacts
-      - name: Refresh Ubuntu package index
+      - name: Prepare isolated Linux display for the installed desktop
         if: runner.os == 'Linux'
-        run: sudo apt-get update
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth xdotool openbox libgl1-mesa-dri
       - name: Verify, install twice and remove on a fresh runner
         run: python scripts/test-package.py

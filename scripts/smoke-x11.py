@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess as sp
+import sys
 import tempfile
 import time
 
@@ -18,7 +19,8 @@ with tempfile.TemporaryDirectory() as tmp:
     project = Path(tmp) / 'empty'
     project.mkdir()
     env = dict(os.environ, HOME=tmp, MOLT_REDUCED_MOTION='1')
-    client = sp.Popen([Path('target/release/molt').resolve(), project], cwd=project, env=env)
+    binary = Path(sys.argv[1] if len(sys.argv) > 1 else 'target/release/molt').resolve()
+    client = sp.Popen([binary, project], cwd=project, env=env)
     try:
         time.sleep(4)
         (wid,) = xdo('search', '--onlyvisible', '--pid', str(client.pid)).split()
