@@ -231,13 +231,15 @@ Automatic sharing in Manual is **on for new desktop profiles, off on upgrade**. 
 
 Choose a reviewer for each connection in **Settings → Models → Auto reviewers**. In the conversation menu, use **Auto boundaries…** to describe limits such as “Keep changes local.” These are instructions to the reviewer, not a sandbox.
 
-1. **Molt checks the proposal first.** A flagged operation, such as the force push below, goes straight to **Needs you**. Read the literal script and folder. Warning labels are hints and can miss hazards.
+1. **Molt checks the proposal first.** A flagged operation, such as a force push, goes straight to **Needs you**. Read the literal script and folder. Warning labels are hints and can miss hazards.
 2. **A separate model reviews other proposals.** It receives your messages, boundaries, the exact script, shell, folder, timeout and worktree status. It does not receive file attachments, previous command output or the editable transcript. Reviews use the same connection and may cost extra.
 3. **An approval is good for one call.** Molt takes a [checkpoint](#recover-a-file-or-isolate-a-task) before running the script. If checkpoint capture fails, nothing runs. A reviewer refusal goes back to the agent with a reason and appears in **Activity → Blocked**. Missing or invalid verdicts require your decision. Three consecutive blocks or 20 total in a chat switch it to Manual.
 
-![Auto pauses a proposed force push in Harbor. The review shows the exact command, working directory, warning label and options to deny, edit or run once.](docs/auto-review.png)
+![Auto mode in the dark theme, showing the reviewer’s reason, the offline test command and its expanded output](docs/auto-approved.png)
 
-*To keep this change local, type “Show me the staged diff instead” and choose **Deny and continue**. The push won’t run. To end the turn without sending feedback, choose **Deny**.*
+*In this example, Auto approved one offline test run. Expand the command to inspect the script and output. A repeat needs a new decision.*
+
+If a proposed push goes to **Needs you**, type “Show me the diff instead” and choose **Deny and continue** to keep the change local. Choose **Deny** to end the turn without sending feedback.
 
 Reviewers can make mistakes. Use **Manual** for sensitive work. A completed script’s status and output go back to the selected provider, capped at 32 KiB per stream. **Stop** or **Esc** cancels the active task or denies a pending review. Editing working context cannot grant approval or rewrite the visible transcript.
 
@@ -318,11 +320,11 @@ The terminal keeps the current screen and up to 1,000 scrollback rows per folder
 
 ### Recover a file or isolate a task
 
-![Molt’s inbox, a one-time cargo test approval with checkpointing enabled, and the staged Rust diff](docs/workbench.png)
+![Recovery in the light theme, showing the read timeout changing from 10 to 30 seconds and the option to restore just that file](docs/file-recovery.png)
 
-*Review Harbor’s staged retry fix before deciding whether to run the test. Opening a diff never sends it to the model.*
+*The checkpoint contains two files. Expanding `src/timeout.rs` shows the exact change before you decide whether to restore it. The test file stays untouched.*
 
-**Example: fix the retry boundary in the screenshot.** Open **Git → Worktrees**, create `retry-tests` from the reviewed commit, and enable **Changes → Recovery** in the new chat. Ask for the change. Review each script and its folder before allowing it. Compare the working diff, stage only the intended hunk, and check **Staged** before committing. If you want to undo a working-file edit, use Recovery; if you only want to change what will be committed, **unstage** it instead.
+**Try this in isolation.** Open **Git → Worktrees**, create `timeout` from the reviewed commit and enable **Changes → Recovery** in the new chat. Ask for the timeout change and a test. Compare the working diff, stage only the intended hunk and check **Staged** before committing. Use **Recovery** to undo a working-file edit or **Unstage** to remove a change from the next commit without losing the edit.
 
 A failed workspace action stays in its folder’s drawer. Read or select the full message, or use **View details** to reopen the drawer. For a refused cleanup, check ignored and untracked files as well as your Git diff. Molt will not force removal.
 
