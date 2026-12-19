@@ -744,6 +744,7 @@ impl Workbench {
                                 empty_state(ui, Icon::Code, title, detail);
                             }
                             if let View::Preview(path) = &self.view
+                                && chat.session.policy != crate::Policy::ChatOnly
                                 && ui.button("Add text to draft").clicked()
                             {
                                 attach =

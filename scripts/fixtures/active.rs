@@ -41,7 +41,7 @@ impl eframe::App for Driver {
             }
             assert_eq!(signal, b'g');
             let mut chat = Chat::new(self.app.session().cwd().to_owned());
-            chat.session.policy = Policy::Plan;
+            chat.session.policy = Policy::ChatOnly;
             chat.session.model = Model::new(provider::Provider::Ollama).with_id("molt-fixture");
             self.started = Some(Instant::now());
             let job = chat.session.submit(

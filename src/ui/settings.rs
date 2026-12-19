@@ -720,8 +720,36 @@ impl Molt {
                     setting(
                         ui,
                         "Start in Plan mode",
-                        "New conversations answer without running commands.",
-                        |ui| switch(ui, "Start in Plan mode", &mut self.prefs.plan),
+                        "New chats share supported project reads, but never run shell scripts.",
+                        |ui| {
+                            switch(ui, "Start in Plan mode", &mut self.prefs.start_plan);
+                            if self.prefs.start_plan {
+                                self.prefs.start_chat_only = false;
+                            }
+                        },
+                    );
+                    setting(
+                        ui,
+                        "Start in Chat only",
+                        "New chats send no project data and use no tools.",
+                        |ui| {
+                            switch(ui, "Start in Chat only", &mut self.prefs.start_chat_only);
+                            if self.prefs.start_chat_only {
+                                self.prefs.start_plan = false;
+                            }
+                        },
+                    );
+                    setting(
+                        ui,
+                        "Share project reads automatically",
+                        "In Manual, send supported files, searches and Git results to the selected provider without review. Applies to new turns.",
+                        |ui| {
+                            switch(
+                                ui,
+                                "Share project reads automatically",
+                                &mut self.prefs.share_reads,
+                            )
+                        },
                     );
                     preview_toggle(
                         ui,
@@ -797,7 +825,7 @@ impl Molt {
                         }
                     }
                 });
-                ui.weak("Every shell script requires a new decision. Auto inspect is opt-in for one conversation and resets on restart.");
+                ui.weak("Every shell script requires a new decision. Plan and Chat only never run scripts.");
             }
             Appearance => {
                 section(ui, "Appearance");
@@ -937,7 +965,10 @@ impl Molt {
                 } else {
                     ui.weak("Working transcript, runtime metadata and draft including attached text. Provider wrappers and system instructions are separate. Nothing is sent.");
                     ui.collapsing("Inspect input", |ui| {
-                        match self.session().preview(&self.chats[self.active].draft) {
+                        match self.session().preview_with_reads(
+                            self.chats[self.active].draft(),
+                            self.prefs.share_reads,
+                        ) {
                             Ok(body) => {
                                 if ui.small_button("Copy input").clicked() {
                                     ui.ctx().copy_text(body.clone());
@@ -1654,7 +1685,7 @@ impl Molt {
                 "Copy this draft to the clipboard.",
                 |ui| {
                     if ui.button("Copy draft").clicked() {
-                        ui.ctx().copy_text(self.chats[self.active].draft.clone());
+                        ui.ctx().copy_text(self.chats[self.active].draft().clone());
                     }
                 },
             );

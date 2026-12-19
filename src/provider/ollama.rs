@@ -30,10 +30,10 @@ fn body(model: &Model, input: &Input) -> Value {
             _ => messages.push(json!({"role":"user","content":json!(item).to_string()})),
         }
     }
-    let runtime = json!({"mode":input.mode,"shell":input.shell,"cwd":input.cwd,"memory":input.memory,"meter":input.meter,"calls_left":input.calls_left});
+    let runtime = json!({"mode":input.mode,"native_reads":input.native_reads,"shell":input.shell,"cwd":input.cwd,"memory":input.memory,"meter":input.meter,"calls_left":input.calls_left});
     messages.push(json!({"role":"user","content":format!("[Molt runtime] {runtime}")}));
     let mut data = json!({"model":model.id,"stream":false,"messages":messages});
-    if input.mode != Policy::Plan.label() {
+    if input.mode != Policy::ChatOnly.label() {
         data["tools"] = json!([tool()]);
     }
     data
@@ -70,7 +70,7 @@ pub(super) fn ask(
     .map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err(format!(
-            "{} Use a tool-capable model or Plan mode.\n{}",
+            "{} Use a tool-capable model or Chat only.\n{}",
             Provider::Ollama.instructions(),
             out.stderr
         ));
@@ -199,7 +199,7 @@ mod tests {
         assert_eq!(s.review().unwrap().command, "echo hello");
         s.end("Denied".into());
         assert!(s.approve(1).is_none());
-        s.policy = Policy::Plan;
+        s.policy = Policy::ChatOnly;
         let job = s.submit("plan".into(), None);
         let result = job.run_with(&AtomicBool::new(false), |req, _| {
             assert!(body(req.model, req.input).get("tools").is_none());
@@ -207,7 +207,7 @@ mod tests {
         });
         assert!(s.receive(result).is_none());
         assert!(s.review().is_none());
-        s.policy = Policy::Ask;
+        s.policy = Policy::Manual;
         for bad in ["", "echo a\u{202e}b"] {
             let mut event = frame();
             event["message"]["tool_calls"][0]["function"]["arguments"]["command"] = json!(bad);

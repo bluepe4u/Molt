@@ -34,6 +34,8 @@ struct Chat {
     checkpoint: bool,
     session: Session,
     draft: String,
+    #[serde(default)]
+    chat_only_draft: String,
     elapsed: Duration,
     title: String,
     pinned: bool,
@@ -51,6 +53,7 @@ impl Chat {
             checkpoint: false,
             session: Session::new(cwd),
             draft: String::new(),
+            chat_only_draft: String::new(),
             elapsed: Duration::ZERO,
             title: String::new(),
             pinned: false,
@@ -59,6 +62,23 @@ impl Chat {
             unread: false,
             updated: now(),
         }
+    }
+    fn draft(&self) -> &String {
+        if self.session.policy == Policy::ChatOnly {
+            &self.chat_only_draft
+        } else {
+            &self.draft
+        }
+    }
+    fn draft_mut(&mut self) -> &mut String {
+        if self.session.policy == Policy::ChatOnly {
+            &mut self.chat_only_draft
+        } else {
+            &mut self.draft
+        }
+    }
+    fn has_draft(&self) -> bool {
+        !self.draft.is_empty() || !self.chat_only_draft.is_empty()
     }
     fn title(&self) -> &str {
         if !self.title.is_empty() {
@@ -77,7 +97,13 @@ struct Preferences {
     reduced: bool,
     font: u8,
     model: Model,
-    plan: bool,
+    #[serde(default, alias = "plan")]
+    start_chat_only: bool,
+    #[serde(default)]
+    start_plan: bool,
+    // A missing preference denotes an existing profile, never a new install.
+    #[serde(default)]
+    share_reads: bool,
     budget: u64,
     #[serde(default)]
     gateways: Vec<Model>,
@@ -95,7 +121,9 @@ impl Default for Preferences {
             reduced: false,
             font: 14,
             model: Model::default(),
-            plan: false,
+            start_chat_only: false,
+            start_plan: false,
+            share_reads: true,
             budget: 0,
             gateways: vec![],
             favorites: vec![],
@@ -105,6 +133,15 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    fn policy(&self) -> Policy {
+        if self.start_chat_only {
+            Policy::ChatOnly
+        } else if self.start_plan {
+            Policy::Plan
+        } else {
+            Policy::Manual
+        }
+    }
     fn enabled(&self, model: &Model) -> bool {
         model.valid()
             && (provider::Provider::ACTIVE.contains(&model.provider)
@@ -223,7 +260,10 @@ impl Molt {
                     app.store = Some(store);
                     saved = state;
                 }
-                Err(e) => app.warning = Some(format!("Not saving • {e}")),
+                Err(e) => {
+                    saved.prefs.share_reads = false;
+                    app.warning = Some(format!("Not saving • {e}"));
+                }
             }
         }
         app.prefs = saved.prefs;
@@ -281,7 +321,7 @@ impl Molt {
                 && !c.retired
                 && c.session.cwd() == cwd
                 && c.session.history.is_empty()
-                && c.draft.is_empty()
+                && !c.has_draft()
                 && c.title.is_empty()
         }) {
             idx
@@ -294,9 +334,7 @@ impl Molt {
             let mut chat = Chat::new(cwd);
             chat.tree = assigned;
             chat.session.model = self.prefs.model.clone();
-            if self.prefs.plan {
-                chat.session.policy = Policy::Plan;
-            }
+            chat.session.policy = self.prefs.policy();
             self.chats.push(chat);
             self.chats.len() - 1
         };
@@ -553,6 +591,7 @@ impl Molt {
         if let Some(text) =
             self.bench
                 .panel(ui, &mut self.chats[self.active], vault.as_deref(), blocked)
+            && self.session().policy != Policy::ChatOnly
         {
             self.chats[self.active].draft.push_str(&text);
             self.focus = true;
@@ -604,9 +643,7 @@ impl Molt {
                 chat.title = tree.branch();
                 chat.tree = Some(tree);
                 chat.session.model = self.prefs.model.clone();
-                if self.prefs.plan {
-                    chat.session.policy = Policy::Plan;
-                }
+                chat.session.policy = self.prefs.policy();
                 self.chats.push(chat);
                 if here && self.dialog.is_none() {
                     self.select(self.chats.len() - 1);
@@ -797,7 +834,7 @@ mod tests {
         let mut senders = vec![];
         for idx in 0..2 {
             let session = &mut app.chats[idx].session;
-            session.policy = Policy::Inspect;
+            session.policy = Policy::Plan;
             session.submit("offline task".into(), None);
             let (tx, inbox) = mpsc::sync_channel(1);
             senders.push(tx);

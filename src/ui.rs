@@ -335,7 +335,12 @@ impl Molt {
                     let font = FontId::proportional(self.prefs.font as f32 + 0.5);
                     let measured = ui
                         .painter()
-                        .layout(self.chats[self.active].draft.clone(), font, c.ink, w - 31.)
+                        .layout(
+                            self.chats[self.active].draft().clone(),
+                            font,
+                            c.ink,
+                            w - 31.,
+                        )
                         .size()
                         .y;
                     70. + measured.clamp(24., 118.)
@@ -641,7 +646,7 @@ impl Molt {
                                     && !chat.archived
                                     && !chat.pinned
                                     && (!chat.session.history.is_empty()
-                                        || !chat.draft.is_empty()
+                                        || chat.has_draft()
                                         || !chat.title.is_empty())
                             })
                             .map(|(id, chat)| (chat.updated, id))
@@ -1053,7 +1058,15 @@ impl Molt {
         let c = composer_colors(self.prefs.light);
         let reduced = self.reduced();
         let running = self.workers.contains_key(&self.active);
-        let id = Id::new(("draft", self.active));
+        let chat_only = self.session().policy == crate::Policy::ChatOnly;
+        let id = Id::new((
+            if chat_only {
+                "chat-only-draft"
+            } else {
+                "draft"
+            },
+            self.active,
+        ));
         if self.dialog.is_some() || self.bench.confirm.is_some() {
             ui.memory_mut(|m| m.surrender_focus(id));
         }
@@ -1069,7 +1082,7 @@ impl Molt {
         let send_key = self.dialog.is_none() && focused && ui.input(|i| {
             i.events.iter().any(|e|matches!(e,Event::Key{key:Key::Enter,pressed:true,repeat:false,modifiers,..} if modifiers.is_none()))
         });
-        let active = focused && !self.chats[self.active].draft.is_empty();
+        let active = focused && !self.chats[self.active].draft().is_empty();
         let focus = if reduced {
             f32::from(active)
         } else {
@@ -1109,7 +1122,7 @@ impl Molt {
             .id_salt(("editor", self.active))
             .show_named(&mut space(ui, inner), "message", |ui| {
                 ui.add(
-                    TextEdit::multiline(&mut chat.draft)
+                    TextEdit::multiline(chat.draft_mut())
                         .id(id)
                         .desired_width(f32::INFINITY)
                         .desired_rows(1)
@@ -1137,20 +1150,20 @@ impl Molt {
         let ready = valid
             && !self.workspace_locked()
             && self.bench.confirm.is_none()
-            && !self.chats[self.active].draft.trim().is_empty();
+            && !self.chats[self.active].draft().trim().is_empty();
         let attach = row(
             ui,
             "attach",
             Rect::from_center_size(pos2(left + 23., y), Vec2::splat(28.)),
-            true,
+            !chat_only,
         );
         let tint = chip(ui, &attach, reduced, c);
         named_button(ui, &attach, "Attach project text");
         icon(&p, attach.rect.center(), Icon::Plus, tint);
-        if attach.on_hover_text("Attach project text").clicked() {
+        if !chat_only && attach.on_hover_text("Attach project text").clicked() {
             self.work(ui.ctx(), View::Files(Default::default()));
         }
-        if !cfg!(test) {
+        if !cfg!(test) && !chat_only {
             self.bench
                 .branch_hint(ui.ctx(), self.chats[self.active].session.cwd());
         }
@@ -1200,10 +1213,10 @@ impl Molt {
         let rect = Rect::from_min_size(
             git.right_top() + vec2(3., 0.),
             vec2(
-                if policy == crate::Policy::Inspect {
-                    111.
-                } else {
-                    66.
+                match policy {
+                    crate::Policy::Manual => 80.,
+                    crate::Policy::Plan => 66.,
+                    crate::Policy::ChatOnly => 93.,
                 },
                 26.,
             ),
@@ -1211,7 +1224,7 @@ impl Molt {
         let access = row(ui, "access", rect, !running);
         named_button(ui, &access, &format!("Approval mode: {}", policy.label()));
         let control = chip(ui, &access, reduced, c);
-        let tint = if policy == crate::Policy::Ask {
+        let tint = if policy == crate::Policy::Manual {
             control
         } else {
             c.accent
@@ -1224,7 +1237,10 @@ impl Molt {
             12.,
             tint,
         );
-        if access.on_hover_text(policy.description()).clicked() {
+        if access
+            .on_hover_text(policy.description(self.prefs.share_reads))
+            .clicked()
+        {
             self.popup(Dialog::Policy, rect);
         }
         let model = &self.session().model;
@@ -1420,13 +1436,14 @@ impl Molt {
             return;
         }
         let chat = &mut self.chats[self.active];
-        if chat.draft.trim().is_empty() {
+        if chat.draft().trim().is_empty() {
             return;
         }
         self.prefs.remember(&chat.session.model);
+        let text = std::mem::take(chat.draft_mut());
         let job = chat
             .session
-            .submit(std::mem::take(&mut chat.draft), consent);
+            .submit_with_reads(text, consent, self.prefs.share_reads);
         self.launch(ctx, self.active, job);
         self.focus = true;
     }
@@ -1866,9 +1883,24 @@ mod tests {
         }
     }
     #[test]
+    fn chat_only_switch_keeps_the_project_draft_separate() {
+        let (ctx, mut app) = fixture();
+        app.chats[0].draft = "File: a.rs\n```\nproject contents\n```".into();
+        click(&mut app, &ctx, "Manual");
+        click(&mut app, &ctx, "Chat only");
+        assert_eq!(app.session().policy, crate::Policy::ChatOnly);
+        assert!(app.chats[0].draft().is_empty());
+        app.chats[0].draft_mut().push_str("plain question");
+        click(&mut app, &ctx, "Chat only");
+        click(&mut app, &ctx, "Plan");
+        assert_eq!(app.session().policy, crate::Policy::Plan);
+        assert!(app.chats[0].draft().contains("project contents"));
+        assert!(app.workers.is_empty());
+    }
+    #[test]
     fn anchored_picker_changes_provider_only_before_first_message() {
         let (ctx, mut app) = fixture();
-        app.chats[0].session.policy = crate::Policy::Inspect;
+        app.chats[0].session.policy = crate::Policy::Plan;
         click(&mut app, &ctx, "Claude Sonnet 5.5");
         assert!(app.dialog == Some(Dialog::Model));
         for _ in 0..4 {
@@ -1884,7 +1916,7 @@ mod tests {
             app.session().model.provider,
             crate::provider::Provider::Ollama
         );
-        assert_eq!(app.session().policy, crate::Policy::Ask);
+        assert_eq!(app.session().policy, crate::Policy::Plan);
         assert!(app.dialog.is_none());
         app.chats[0].session.submit("test".into(), None);
         app.chats[0].session.end("Stopped".into());
@@ -2345,7 +2377,7 @@ mod tests {
         for resize in [false, true] {
             let (ctx, mut app) = fixture();
             app.chats[0].draft = "unsent".into();
-            app.chats[0].session.policy = crate::Policy::Inspect;
+            app.chats[0].session.policy = crate::Policy::Plan;
             let original = app.session().model.clone();
             click(&mut app, &ctx, "Claude Sonnet 5.5");
             frame(&mut app, &ctx, vec![Event::Text("Ollama".into())]);
@@ -2360,7 +2392,7 @@ mod tests {
             }
             assert!(app.dialog.is_none());
             assert_eq!(app.session().model, original);
-            assert_eq!(app.session().policy, crate::Policy::Inspect);
+            assert_eq!(app.session().policy, crate::Policy::Plan);
             assert_eq!(app.chats[0].draft, "unsent");
             assert!(!app.busy());
         }

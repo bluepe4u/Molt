@@ -409,9 +409,7 @@ impl Molt {
             let chat = &self.chats[i];
             let path = folder(chat.session.cwd());
             if chat.trashed
-                || (chat.session.history.is_empty()
-                    && chat.title.is_empty()
-                    && chat.draft.is_empty())
+                || (chat.session.history.is_empty() && chat.title.is_empty() && !chat.has_draft())
             {
                 continue;
             }

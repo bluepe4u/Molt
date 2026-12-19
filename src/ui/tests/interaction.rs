@@ -208,6 +208,11 @@ fn tab_stays_inside_settings_and_visits_named_controls_in_order() {
     }
     assert_eq!(&stops[..3], ["Close settings", "General", "Appearance"]);
     assert!(stops.iter().any(|s| s == "Start in Plan mode"));
+    assert!(
+        stops
+            .iter()
+            .any(|s| s == "Share project reads automatically")
+    );
     assert!(!stops.iter().any(|s| s == "Message"));
     assert_eq!(w.focused(), "Close settings");
     w.press(Key::Tab, Modifiers::SHIFT);

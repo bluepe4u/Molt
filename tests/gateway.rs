@@ -258,7 +258,7 @@ fn native_round_trip_repeat_denial_and_restore() {
                 .is_err()
         );
         assert!(listener.accept().is_err());
-        restored.policy = Policy::Plan;
+        restored.policy = Policy::ChatOnly;
         let job = restored.submit("plan".into(), Some(Consent::Api(g)));
         let example = r#"{"molt":"shell","command":"echo text","timeout_s":10}"#;
         let (reply, request) = send(
@@ -391,13 +391,13 @@ fn malformed_or_ambiguous_tool_calls_cannot_reach_review() {
 }
 
 #[test]
-fn auto_inspect_returns_native_results_but_reusing_the_same_id_fails() {
+fn plan_returns_native_results_but_reusing_the_same_id_fails() {
     for protocol in Protocol::ALL {
         let tmp = tempfile::tempdir().unwrap();
         let (listener, g) = fixture(protocol);
         let mut s = Session::new(tmp.path().into());
         s.model = g.model(MODEL).unwrap();
-        s.policy = Policy::Inspect;
+        s.policy = Policy::Plan;
         let job = s.submit("inspect".into(), Some(Consent::Api(g)));
         let frame = call(protocol, "identical")
             .to_string()
