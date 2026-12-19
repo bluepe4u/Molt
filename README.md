@@ -14,7 +14,7 @@
 
 Molt takes the one-shell idea from [Microsoft Freehand](https://github.com/microsoft/FreeHand) and builds it into a native desktop. Rust manages the transcript, model context and command execution. There’s no Electron runtime, Python service, Molt account or background agent to keep running.
 
-> **0.7.0 · In development.** Build from source. The macOS arm64 build has been tested locally. [CI](https://github.com/bluepe4u/Molt/actions) targets macOS, Windows and Linux. Live provider compatibility, cross-platform desktop testing and matched CPU/RAM comparisons are still being verified. There are no official installers yet.
+> **0.7.0 · In development.** Build from source. The macOS arm64 build has been tested locally. [CI](https://github.com/bluepe4u/Molt/actions) targets macOS, Windows and Linux. [Automated desktop interactions](docs/performance.md#desktop-qualification--07-development) passed on all three. Manual platform checks and live provider qualification remain open. There are no official installers yet.
 
 ## What you can do
 
@@ -55,7 +55,7 @@ To open a specific trusted folder, use `cargo run --release --locked -- "/path/t
 On Ubuntu, install the build and desktop dependencies:
 
 ```sh
-sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev xdg-desktop-portal
+sudo apt install build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libx11-dev libgl1-mesa-dev xdg-desktop-portal
 ```
 
 </details>
@@ -247,7 +247,7 @@ Use **Terminal** when you want to run a test, answer a prompt or start a develop
 
 1. Open a trusted project and press **⌘ 3** or **Ctrl 3**. Opening the panel starts nothing. Type a command such as `cargo test` in the local field, not the chat composer.
 2. Choose **Review command…**. Check the complete script, shell and project path, then choose **Run once** or **Cancel**. Enter alone never runs the draft. Every run, including a repeat, starts a fresh `/bin/bash` or Windows PowerShell process in the reviewed folder. A previous `cd` or `export` does not carry over.
-3. Use **Send line** to answer a running program. Input may be echoed; don’t enter secrets. **Interrupt** sends Ctrl+C. **Stop** ends the supervised job. Closing the drawer leaves it running; use **Activity → Running** to return. A running terminal blocks overlapping shell and workbench writes in this window. Use a separate worktree for independent edits.
+3. Use **Send line** to answer a running program. Input may be echoed; don’t enter secrets. **Interrupt** sends Ctrl+C. A program can ignore it or keep running (observed with Windows PowerShell `Start-Sleep` under ConPTY). Use **Stop** to end the supervised job. Closing the drawer leaves it running; use **Activity → Running** to return. A running terminal blocks overlapping shell and workbench writes in this window. Use a separate worktree for independent edits.
 4. For a local server, switch to **Preview**, enter its port (for example `3000`) and choose **Open in browser**. Only `http://127.0.0.1:<port>/` is opened. Your browser handles cookies and redirects. Stop the server from Terminal when done.
 
 The terminal keeps the current screen and up to 1,000 scrollback rows per folder in memory. Chats in that folder share the panel. **Clear** discards the idle panel; restarting Molt does not restore it. There’s no raw keyboard forwarding, persistent interactive shell, timeout or automatic checkpoint. Commands run with your permissions and can affect files, use the network or start detached processes. Neither Stop nor quitting can undo those effects.
@@ -280,7 +280,9 @@ A failed workspace action stays in its folder’s drawer. Read or select the ful
 
 ## Development and performance
 
-The stripped macOS arm64 **0.5.0 client measured 8.10 MiB**, including the UI, fonts and harness. This excludes Claude Code, Codex, `curl`, gateways, local model servers and weights. See [measurements and methodology](docs/performance.md) for two matched macOS idle trials against Freehand and remaining qualification work.
+The stripped macOS arm64 **0.7.0 development client measured 8.53 MiB**, including the UI, fonts and harness. This excludes Claude Code, Codex, `curl`, gateways, local model servers and weights. In [matched hosted trials](docs/performance.md), Molt used less idle CPU and RSS than Freehand on Linux and, after the [cursor timer fix](docs/performance.md#idle-retest--selected-theme-pinned), macOS. Freehand 0.1.5 has no native Windows build for comparison.
+
+On macOS with Ollama installed, run `python3 scripts/active-macos.py` for the [offline inference benchmark](docs/performance.md#reproducible-active-inference--physical-apple-silicon). It generates a tiny deterministic model and measures a native streaming turn, including the model runner and `curl`, without using a paid account.
 
 The [roadmap](ROADMAP.md) tracks developer workbench qualification, packaging and compatibility. Remote Git operations and installers are not included. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
 

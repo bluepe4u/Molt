@@ -90,7 +90,7 @@ Include a read-only preview of the next model input and attachments. Add recover
 
 **User outcome:** run a local test or server without sharing terminal data with the model. Return through Activity, inspect referenced files on demand and open a chosen local port in the system browser. No embedded browser or resident preview service.
 
-**Exit test:** exercise Unix PTY and Windows ConPTY with real local processes, fresh review, resize, line input, interrupt, Stop and shutdown. Verify bounded scrollback, blocked overlapping writes, project switching, no model-to-terminal input or transcript sharing and no persistent execution state. [Process fixtures](src/terminal/tests.rs) and minimum-size desktop tests cover the automated checks. Verify interactive input, Ctrl+C, browser handoff, quit and idle resource use on clean hosts separately before release.
+**Exit test:** exercise Unix PTY and Windows ConPTY with real local processes, fresh review, resize, line input, interrupt, Stop and shutdown. Verify bounded scrollback, blocked overlapping writes, project switching, no model-to-terminal input or transcript sharing and no persistent execution state. [Process fixtures](src/terminal/tests.rs) and minimum-size desktop tests cover the automated checks. [Hosted qualification](docs/performance.md#desktop-qualification--07-development) passed automated window input, Ctrl+C delivery, Stop, browser handoff and quit on all three targets. The [idle retest](docs/performance.md#idle-retest--selected-theme-pinned) passed on hosted macOS after the cursor fix. Physical desktop sign-off and matched active comparisons remain open.
 
 ## Later — proposed feature milestones
 
