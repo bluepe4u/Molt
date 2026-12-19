@@ -48,7 +48,7 @@ impl Action {
 
     pub(super) fn describe(&self) -> String {
         match self {
-            Self::Terminal(_,script) => format!("{} · local terminal\nNo timeout or checkpoint. Runs with your permissions. Output stays out of chat.\n\n{script}",crate::agent::SHELL),
+            Self::Terminal(_,script) => format!("{} · local terminal\nRuns with your permissions. No timeout, checkpoints or chat sharing.\n\nScript\n{script}",crate::agent::SHELL),
             Self::Git(args) => format!("git {}",serde_json::to_string_pretty(args).unwrap()),
             Self::Hunk(h) => format!("git apply --cached --whitespace=nowarn {}-\n\n{}", if h.staged {"--reverse "}else{""},h.patch),
             Self::Create(tree,head) => format!(

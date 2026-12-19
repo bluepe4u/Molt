@@ -34,10 +34,33 @@ pub(super) fn item(ui: &mut Ui, title: &str, detail: &str, selected: bool) -> Re
     hit.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// A shared, non-interactive empty-state header for the native drawers.
+pub(crate) fn empty_state(ui: &mut Ui, glyph: Icon, title: &str, hint: &str) {
+    let c = colors(!ui.visuals().dark_mode);
+    ui.vertical_centered(|ui| {
+        ui.spacing_mut().item_spacing.y = 7.;
+        let (tile, _) = ui.allocate_exact_size(Vec2::splat(42.), Sense::hover());
+        ui.painter().rect_filled(tile, 12., c.hover);
+        icon(ui.painter(), tile.center(), glyph, c.muted);
+        ui.add_space(3.);
+        ui.label(RichText::new(title).font(bold(14.)));
+        ui.label(RichText::new(hint).size(12.5).color(c.muted));
+    });
+}
+
+pub(crate) fn primary(label: &str, light: bool) -> Button<'_> {
+    let c = colors(light);
+    Button::new(RichText::new(label).font(bold(12.5)).color(c.bg))
+        .fill(c.ink)
+        .stroke(Stroke::NONE)
+        .corner_radius(8.)
+}
+
 pub(crate) fn tool(ui: &mut Ui, kind: Icon, tip: &str) -> bool {
     let c = colors(!ui.visuals().dark_mode);
     let (r, hit) = ui.allocate_exact_size(Vec2::splat(28.), Sense::click());
-    if hit.hovered() {
+    hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), tip));
+    if hit.hovered() || hit.has_focus() {
         ui.painter().rect_filled(r, 7., c.hover);
     }
     icon(
@@ -100,6 +123,13 @@ pub(crate) fn segment_bar(
         } else {
             res.on_hover_text("Preview only")
         };
+        res.widget_info(|| {
+            WidgetInfo::selected(WidgetType::SelectableLabel, live, i == active, *label)
+        });
+        if live && res.has_focus() {
+            ui.painter()
+                .rect_stroke(segment, 7., Stroke::new(1_f32, c.muted), StrokeKind::Inside);
+        }
         if i == active || (live && res.hovered()) {
             ui.painter().rect_filled(
                 segment,
@@ -461,7 +491,7 @@ impl Molt {
                         Target::Settings => Icon::Settings,
                         Target::Activity => Icon::Activity,
                         Target::Drawer(View::Web) => Icon::Globe,
-                        Target::Drawer(View::Terminal) => Icon::Code,
+                        Target::Drawer(View::Terminal) => Icon::Terminal,
                         Target::Drawer(View::History) => Icon::Branch,
                         Target::Drawer(_) => Icon::Work,
                     };

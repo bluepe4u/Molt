@@ -4,14 +4,15 @@ mod checkpoints;
 pub(crate) use actions::{Action, Effect, Write, overlaps};
 pub(crate) use checkpoints::Capture;
 mod changes;
+mod diff_ui;
 mod panels;
 mod projects;
 use crate::{
-    art::Icon,
+    art::{self, Icon},
     files,
     process::capture,
     provider::executable,
-    ui::panels::{segments, tool},
+    ui::panels::{empty_state, segments, tool},
 };
 use eframe::egui::*;
 pub(crate) use projects::Tree;
@@ -39,8 +40,14 @@ pub enum View {
     Terminal,
     Git,
 }
+struct FileRow {
+    name: String,
+    directory: bool,
+    bytes: Option<u64>,
+}
+
 enum Data {
-    Files(Vec<(String, bool)>),
+    Files(Vec<FileRow>),
     Status(String, Vec<(String, String)>),
     Text(String),
     Points(Vec<checkpoints::Point>, Option<checkpoints::Pending>),
@@ -143,7 +150,31 @@ fn query(root: &Path, view: &View) -> Result<Data, String> {
     }
     Ok(match view {
         View::Web | View::Terminal => unreachable!(),
-        View::Files(path) => Data::Files(files::list(root, path)?),
+        View::Files(path) => {
+            // The native reader already checked the directory. Keep per-entry
+            // metadata on this worker and never follow a replaced file link.
+            let base = root.join(path);
+            let entries = files::list(root, path)?
+                .into_iter()
+                .map(|(name, directory)| {
+                    let bytes = if directory {
+                        None
+                    } else {
+                        base.join(&name)
+                            .symlink_metadata()
+                            .ok()
+                            .filter(|m| m.is_file())
+                            .map(|m| m.len())
+                    };
+                    FileRow {
+                        name,
+                        directory,
+                        bytes,
+                    }
+                })
+                .collect();
+            Data::Files(entries)
+        }
         View::Preview(path) => Data::Text(files::read(root, path, 65536)?),
         View::Changes | View::Git => {
             let raw = run(&[
@@ -314,7 +345,14 @@ impl Workbench {
             };
             let tabs = ui
                 .scope(|ui| {
-                    ui.set_max_width(ui.available_width() - 67.);
+                    ui.set_max_width(
+                        ui.available_width()
+                            - if matches!(self.view, View::Web | View::Terminal) {
+                                35.
+                            } else {
+                                67.
+                            },
+                    );
                     segments(
                         ui,
                         &["Changes", "Files", "Git", "Preview", "Terminal"],
@@ -403,7 +441,11 @@ impl Workbench {
                     );
                 }
             }
-            View::Web => panels::preview(ui, &mut self.preview_port),
+            View::Web => {
+                if panels::preview(ui, &mut self.preview_port) {
+                    next = Some(View::Terminal);
+                }
+            }
             View::Terminal => {
                 if self.confirm.is_none() {
                     self.confirm = self.terminals.panel(ui, &self.root, blocked);
@@ -444,37 +486,11 @@ impl Workbench {
                     .desired_width(f32::INFINITY),
             );
         }
-        if blocked {
+        if blocked && self.view != View::Web {
             ui.weak("Writes paused · finish active jobs and reviews first.");
         }
         if let Some(action) = &self.confirm {
-            ui.strong(action.heading());
-            if action.uses_git_hooks() {
-                ui.small(
-                    "Uses your Git configuration and hooks. Check the folder and details below.",
-                );
-            }
-            let mut cancel = false;
-            let mut apply = false;
-            ui.horizontal(|ui| {
-                cancel = ui.button("Cancel").clicked();
-                let label = if matches!(action, Action::Terminal(..)) {
-                    "Run once"
-                } else {
-                    "Apply once"
-                };
-                apply = ui.add_enabled(!blocked, Button::new(label)).clicked();
-            });
-            ScrollArea::vertical().show(ui, |ui| {
-                ui.add(
-                    Label::new(
-                        RichText::new(format!("{}\n\n{}", self.root.display(), action.describe()))
-                            .monospace(),
-                    )
-                    .selectable(true)
-                    .wrap(),
-                );
-            });
+            let (cancel, apply) = panels::review(ui, &self.root, action, blocked);
             if cancel {
                 self.confirm = None;
             } else if apply && !blocked {
@@ -491,7 +507,9 @@ impl Workbench {
             ui.weak("This chat until restart. Shared local plaintext. Tracked text only · 128 KiB/file · 4 MiB total. Hidden, sensitive-name and build files skipped. Not a full backup.");
             ui.separator();
         }
-        if let Some(Ok(Data::Status(branch, changes))) = &self.data {
+        if let Some(Ok(Data::Status(branch, changes))) = &self.data
+            && !changes.is_empty()
+        {
             let count = changes.len();
             let conflicts = changes
                 .iter()
@@ -596,12 +614,23 @@ impl Workbench {
                         }
                         Some(Ok(Data::Files(files))) => {
                             if files.is_empty() {
-                                ui.weak("Empty folder");
+                                ui.add_space(52.);
+                                empty_state(
+                                    ui,
+                                    Icon::Folder,
+                                    "Empty folder",
+                                    "There are no files to show here.",
+                                );
                             }
                             if let View::Files(base) = &self.view {
                                 let query = self.filter.to_lowercase();
                                 let mut matched = false;
-                                for (name, dir) in files {
+                                for FileRow {
+                                    name,
+                                    directory: dir,
+                                    bytes,
+                                } in files
+                                {
                                     if !name.to_lowercase().contains(&query) {
                                         continue;
                                     }
@@ -616,25 +645,32 @@ impl Workbench {
                                         p.rect_filled(r, 6., c.hover);
                                     }
                                     let at = r.left_center() + vec2(11., 0.);
-                                    if *dir {
-                                        crate::art::icon(
-                                            p,
-                                            at,
-                                            crate::art::Icon::Folder,
-                                            Color32::from_rgb(151, 126, 229),
-                                        );
+                                    let (glyph, color) = if *dir {
+                                        (
+                                            Icon::Folder,
+                                            if ui.visuals().dark_mode {
+                                                Color32::from_rgb(170, 148, 242)
+                                            } else {
+                                                Color32::from_rgb(109, 77, 184)
+                                            },
+                                        )
                                     } else {
-                                        p.rect_stroke(
-                                            Rect::from_center_size(at, vec2(10., 13.)),
-                                            2.,
-                                            Stroke::new(1_f32, c.muted),
-                                            StrokeKind::Inside,
+                                        (Icon::File, c.muted)
+                                    };
+                                    art::icon(p, at, glyph, color);
+                                    if let Some(bytes) = bytes {
+                                        p.text(
+                                            r.right_center() - vec2(6., 0.),
+                                            Align2::RIGHT_CENTER,
+                                            panels::file_size(*bytes),
+                                            FontId::proportional(11.5),
+                                            c.faint,
                                         );
                                     }
                                     crate::ui::line(
                                         p,
                                         r.left_center() + vec2(26., 0.),
-                                        r.width() - 33.,
+                                        r.width() - if bytes.is_some() { 110. } else { 33. },
                                         name,
                                         FontId::proportional(13.),
                                         c.ink,
@@ -652,65 +688,46 @@ impl Workbench {
                                     }
                                 }
                                 if !matched && !files.is_empty() {
-                                    ui.weak("No matching files or folders");
+                                    ui.add_space(52.);
+                                    empty_state(
+                                        ui,
+                                        Icon::Search,
+                                        "No matching files or folders",
+                                        "Try another filter.",
+                                    );
                                 }
                             }
                         }
                         Some(Ok(Data::Status(_, changes))) => {
                             if changes.is_empty() {
-                                ui.add_space(48.);
-                                ui.vertical_centered(|ui| {
-                                    ui.strong("Nothing to commit");
-                                    ui.weak("Working tree clean");
-                                });
+                                ui.add_space(58.);
+                                empty_state(
+                                    ui,
+                                    Icon::Check,
+                                    "Nothing to commit",
+                                    "Working tree clean",
+                                );
                             }
                             for (code, path) in changes {
-                                ui.horizontal(|ui| {
-                                    if changes::conflict(code) {
-                                        ui.colored_label(ui.visuals().warn_fg_color, code)
-                                            .on_hover_text(
-                                                "Unresolved conflict · resolve before staging",
-                                            );
-                                    } else {
-                                        ui.monospace(code);
-                                    }
-                                    ui.allocate_ui_with_layout(
-                                        vec2(ui.available_width() - 70., 24.),
-                                        Layout::left_to_right(Align::Center),
-                                        |ui| {
-                                            ui.add(Label::new(path).truncate()).on_hover_text(path);
-                                        },
-                                    );
-                                    if !code.ends_with(' ')
-                                        && ui
-                                            .small_button("+")
-                                            .on_hover_text("Stage file")
-                                            .clicked()
-                                    {
-                                        self.confirm = Some(Action::Git(vec![
-                                            "add".into(),
-                                            "--".into(),
-                                            path.clone(),
-                                        ]));
-                                    }
-                                    if !code.starts_with([' ', '?'])
-                                        && ui
-                                            .small_button("−")
-                                            .on_hover_text("Unstage file")
-                                            .clicked()
-                                    {
-                                        self.confirm = Some(Action::Git(vec![
-                                            "reset".into(),
-                                            "--".into(),
-                                            path.clone(),
-                                        ]));
-                                    }
-                                });
+                                if let Some(action) = panels::status_row(ui, code, path, blocked) {
+                                    self.confirm = Some(action);
+                                }
                             }
                         }
                         Some(Ok(Data::Text(text))) => {
                             if text.is_empty() {
-                                ui.weak("Nothing to display");
+                                ui.add_space(58.);
+                                let (title, detail) = match self.view {
+                                    View::Diff(true) => (
+                                        "No staged changes",
+                                        "Stage a file or a hunk to review it here.",
+                                    ),
+                                    View::Diff(false) => {
+                                        ("No working diff", "Status also lists untracked files.")
+                                    }
+                                    _ => ("Nothing to display", "This view is empty."),
+                                };
+                                empty_state(ui, Icon::Code, title, detail);
                             }
                             if let View::Preview(path) = &self.view
                                 && ui.button("Add text to draft").clicked()
@@ -735,61 +752,8 @@ impl Workbench {
                                         ]))
                                     }
                                 }
-                            } else if matches!(self.view, View::Diff(_)) {
-                                ui.spacing_mut().item_spacing.y = 0.;
-                                let hunks = changes::hunks(text);
-                                let staged = self.view == View::Diff(true);
-                                for (at, line) in text.lines().enumerate() {
-                                    if hunks.binary_search(&at).is_ok()
-                                        && ui
-                                            .small_button(if staged {
-                                                "Unstage hunk…"
-                                            } else {
-                                                "Stage hunk…"
-                                            })
-                                            .clicked()
-                                    {
-                                        self.confirm = changes::Hunk::select(text, at, staged)
-                                            .map(Action::Hunk);
-                                    }
-                                    let dark = ui.visuals().dark_mode;
-                                    let color = if line.starts_with('+') {
-                                        if dark {
-                                            Color32::from_rgb(103, 209, 152)
-                                        } else {
-                                            Color32::from_rgb(13, 101, 61)
-                                        }
-                                    } else if line.starts_with('-') {
-                                        if dark {
-                                            Color32::from_rgb(250, 131, 128)
-                                        } else {
-                                            Color32::from_rgb(166, 40, 44)
-                                        }
-                                    } else {
-                                        ui.visuals().text_color()
-                                    };
-                                    let fill = if line.starts_with(['+', '-']) {
-                                        color.gamma_multiply(0.15)
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    };
-                                    Frame::new()
-                                        .fill(fill)
-                                        .inner_margin(Margin::symmetric(7, 1))
-                                        .show(ui, |ui| {
-                                            ui.set_min_width(ui.available_width());
-                                            ui.add(
-                                                Label::new(
-                                                    RichText::new(line)
-                                                        .monospace()
-                                                        .size(12.)
-                                                        .color(color),
-                                                )
-                                                .selectable(true)
-                                                .wrap(),
-                                            );
-                                        });
-                                }
+                            } else if let View::Diff(staged) = self.view {
+                                diff_ui::show(ui, text, staged, blocked, &mut self.confirm);
                             } else {
                                 ui.add(
                                     Label::new(RichText::new(text).monospace().size(12.))

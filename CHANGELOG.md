@@ -6,6 +6,9 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ### 0.7.0 developer workbench
 
+- Read numbered, horizontally scrollable Git hunks with per-file additions and deletions. Expand patch metadata when needed. Files now shows file sizes, and Git status distinguishes staged, unstaged and partially staged files.
+- Keep narrow-window model versions readable, expand a timed command row for literal output, and copy a reply or fork from the latest settled answer. Preview can open the Terminal panel without running a command.
+- Review the full script above the decision buttons. Local commands that cannot be rendered in the review font cannot run.
 - Run a personally reviewed command in a project terminal with bounded scrollback, line input, resize, interrupt and Stop. Return to running terminals from Activity. Commands and output are separate from chat, checkpoints and session storage.
 - Open a chosen local server port in your system browser from Preview. Molt does not start a server or scan ports.
 - Open supported relative source paths mentioned in completed replies in the read-only Files panel. Attaching text remains a separate action.

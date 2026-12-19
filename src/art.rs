@@ -411,6 +411,7 @@ pub enum Icon {
     Check,
     Right,
     SidebarRight,
+    Terminal,
     Code,
     File,
     Globe,
@@ -502,6 +503,10 @@ pub fn icon(p: &Painter, c: Pos2, glyph: Icon, color: Color32) {
             ring(c, 6.);
             path(&[(-6., 0.), (6., 0.)]);
             p.add(Shape::ellipse_stroke(c, vec2(2.7, 6.), stroke));
+        }
+        Icon::Terminal => {
+            path(&[(-6., -5.), (-1., 0.), (-6., 5.)]);
+            path(&[(1., 5.), (7., 5.)]);
         }
         Icon::Code => {
             path(&[(-3., -4.), (-7., 0.), (-3., 4.)]);

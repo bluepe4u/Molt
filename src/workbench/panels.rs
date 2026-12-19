@@ -2,8 +2,169 @@ use super::{
     Action, Tree,
     checkpoints::{Pending, Point},
 };
-use crate::Chat;
+use crate::{
+    Chat,
+    art::{self, Icon},
+    ui::panels::{empty_state, primary},
+};
 use eframe::egui::*;
+
+pub(super) fn status_row(ui: &mut Ui, code: &str, path: &str, blocked: bool) -> Option<Action> {
+    let c = art::colors(!ui.visuals().dark_mode);
+    let conflict = super::changes::conflict(code);
+    let untracked = code == "??";
+    let staged = !code.starts_with([' ', '?']);
+    let unstaged = !code.ends_with(' ');
+    let (label, color) = if conflict {
+        ("Conflict", ui.visuals().warn_fg_color)
+    } else if untracked {
+        ("New", ui.visuals().hyperlink_color)
+    } else if staged && unstaged {
+        ("Partial", c.accent)
+    } else if staged {
+        ("Staged", c.ink)
+    } else if code.ends_with('D') {
+        ("Deleted", c.accent)
+    } else {
+        ("Changed", c.muted)
+    };
+    let mut action = None;
+    ui.horizontal(|ui| {
+        let (badge, hit) = ui.allocate_exact_size(vec2(61., 22.), Sense::hover());
+        ui.painter()
+            .rect_filled(badge, 5., color.gamma_multiply(0.09));
+        ui.painter().text(
+            badge.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(11.5),
+            color,
+        );
+        hit.on_hover_text(format!("Git status: {code}"));
+        let width = ui.available_width() - if staged && unstaged { 68. } else { 36. };
+        ui.allocate_ui_with_layout(
+            vec2(width, 24.),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.add(Label::new(RichText::new(path).monospace().size(12.)).truncate())
+                    .on_hover_text(path);
+            },
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            for (show, label, tip, verb) in [
+                (unstaged, "+", "Stage file", "add"),
+                (staged, "−", "Unstage file", "reset"),
+            ] {
+                if show
+                    && ui
+                        .add_enabled(
+                            !blocked,
+                            Button::new(label).small().min_size(vec2(25., 22.)),
+                        )
+                        .on_hover_text(tip)
+                        .clicked()
+                {
+                    action = Some(Action::Git(vec![verb.into(), "--".into(), path.into()]));
+                }
+            }
+        });
+    });
+    action
+}
+
+/// Keep the exact reviewed text selectable, with decisions outside its scroll area.
+pub(super) fn review(
+    ui: &mut Ui,
+    root: &std::path::Path,
+    action: &Action,
+    blocked: bool,
+) -> (bool, bool) {
+    let c = art::colors(!ui.visuals().dark_mode);
+    let terminal = matches!(action, Action::Terminal(..));
+    let literal = format!("{}\n\n{}", root.display(), action.describe());
+    let font = FontId::monospace(12.5);
+    let readable = !terminal
+        || (root
+            .to_str()
+            .is_some_and(|s| !s.chars().any(char::is_control))
+            && ui.fonts_mut(|f| {
+                literal
+                    .chars()
+                    .all(|ch| matches!(ch, '\n' | '\t') || f.has_glyph(&font, ch))
+            }));
+    let enabled = !blocked && readable;
+    let mut cancel = false;
+    let mut apply = false;
+    Frame::new()
+        .corner_radius(12)
+        .fill(c.raised)
+        .stroke(Stroke::new(
+            1_f32,
+            if terminal { art::CORAL } else { c.edge },
+        ))
+        .inner_margin(12)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(18.), Sense::hover());
+                art::icon(ui.painter(), r.center(), Icon::Shield, c.accent);
+                ui.label(RichText::new(action.heading()).font(art::bold(14.)));
+            });
+            if action.uses_git_hooks() {
+                ui.small(
+                    "Uses your Git configuration and hooks. Check the folder and details below.",
+                );
+            }
+            if !readable {
+                ui.colored_label(
+                    c.accent,
+                    "Cannot display the full command or path. Run disabled.",
+                );
+            }
+            Frame::new()
+                .fill(c.bg)
+                .corner_radius(8)
+                .inner_margin(9)
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ScrollArea::vertical()
+                        .id_salt(("review", &literal))
+                        .max_height((ui.available_height() - 60.).max(48.))
+                        .show(ui, |ui| {
+                            ui.add(
+                                Label::new(RichText::new(&literal).font(font))
+                                    .selectable(true)
+                                    .wrap(),
+                            );
+                        });
+                });
+            ui.add_space(3.);
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), 30.),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    let button = if terminal {
+                        Button::new(
+                            RichText::new("Run once")
+                                .font(art::bold(13.))
+                                .color(art::COAL),
+                        )
+                        .fill(art::CORAL)
+                        .stroke(Stroke::NONE)
+                    } else {
+                        primary("Apply once", !ui.visuals().dark_mode)
+                    };
+                    apply = ui
+                        .add_enabled(enabled, button.min_size(vec2(92., 30.)))
+                        .clicked();
+                    cancel = ui
+                        .add(Button::new("Cancel").min_size(vec2(72., 30.)))
+                        .clicked();
+                },
+            );
+        });
+    (cancel, apply && enabled)
+}
 
 /// Keep remediation steps visible even when the content below is scrolled.
 pub(super) fn write_error(ui: &mut Ui, message: &str) -> bool {
@@ -178,6 +339,20 @@ pub(super) fn worktrees(
     }
 }
 
+pub(super) fn file_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut n = bytes as f64;
+    for unit in ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"] {
+        n /= 1024.;
+        if n < 1024. {
+            return format!("{n:.1} {unit}");
+        }
+    }
+    unreachable!()
+}
+
 fn preview_url(input: &str) -> Option<String> {
     if input.len() > 5 || !input.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -185,26 +360,73 @@ fn preview_url(input: &str) -> Option<String> {
     let port = input.parse::<std::num::NonZeroU16>().ok()?;
     Some(format!("http://127.0.0.1:{port}/"))
 }
-pub(super) fn preview(ui: &mut Ui, port: &mut String) {
-    ui.strong("Preview a local site");
-    ui.weak("Start your trusted server separately. Molt does not scan ports or start a service.");
-    ui.horizontal(|ui| {
-        ui.monospace("http://127.0.0.1:");
-        ui.add(
-            TextEdit::singleline(port)
-                .hint_text("3000")
-                .desired_width(72.),
-        );
-    });
+/// Returns true only for an explicit switch to the local terminal.
+pub(super) fn preview(ui: &mut Ui, port: &mut String) -> bool {
+    let light = !ui.visuals().dark_mode;
+    let c = art::colors(light);
+    let available = ui.available_width();
+    Frame::new()
+        .stroke(Stroke::new(1_f32, c.edge))
+        .corner_radius(8.)
+        .inner_margin(Margin::symmetric(10, 5))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(16.), Sense::hover());
+                art::icon(ui.painter(), r.center(), Icon::Globe, c.muted);
+                ui.label(
+                    RichText::new("http://127.0.0.1:")
+                        .monospace()
+                        .color(c.muted),
+                );
+                ui.add(
+                    TextEdit::singleline(port)
+                        .font(TextStyle::Monospace)
+                        .frame(false)
+                        .hint_text("3000")
+                        .desired_width(ui.available_width())
+                        .id_salt("preview-port"),
+                );
+            });
+        });
     let url = preview_url(port);
-    if ui
-        .add_enabled(url.is_some(), Button::new("Open in browser"))
-        .clicked()
-        && let Some(url) = url
-    {
-        ui.ctx().open_url(OpenUrl::new_tab(url));
+    let invalid = !port.is_empty() && url.is_none();
+    ui.add_space(((ui.available_height() - 184.) * 0.45).max(0.));
+    empty_state(
+        ui,
+        Icon::Globe,
+        "Preview a local site",
+        "Start a server in Terminal, then enter its port above.\nOnly local addresses open in your browser.",
+    );
+    ui.add_space(6.);
+    let mut terminal = false;
+    ui.horizontal(|ui| {
+        let gap = 8.;
+        let width = (((available - gap) / 2.).floor()).min(124.);
+        ui.spacing_mut().item_spacing.x = gap;
+        ui.add_space(((available - 2. * width - gap) / 2.).max(0.));
+        let size = vec2(width, 30.);
+        terminal = ui
+            .add(Button::new("Open terminal").min_size(size))
+            .clicked();
+        let open = ui
+            .add_enabled(
+                url.is_some(),
+                primary("Open in browser", light).min_size(size),
+            )
+            .on_hover_text("Your browser handles cookies and redirects.");
+        if open.clicked()
+            && let Some(url) = url
+        {
+            ui.ctx().open_url(OpenUrl::new_tab(url));
+        }
+    });
+    if invalid {
+        ui.vertical_centered(|ui| {
+            ui.colored_label(c.accent, "Enter a port from 1 to 65535.");
+        });
     }
-    ui.weak("Use a port from 1 to 65535. Your browser handles cookies and redirects.");
+    terminal
 }
 #[cfg(test)]
 #[test]

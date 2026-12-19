@@ -193,6 +193,59 @@ fn table_start(header: &str, separator: &str) -> Option<usize> {
         }))
     .then_some(cells.len())
 }
+/// A one-line command timeline. Use measured width rather than a character
+/// count so a long command can never displace the time or disclosure arrow.
+pub(super) fn command_row(
+    ui: &mut Ui,
+    label: &str,
+    elapsed: Option<&std::time::Duration>,
+    c: Palette,
+) -> bool {
+    let id = ui.id().with("command-open");
+    let mut open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
+    let (rect, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
+    let p = ui.painter();
+    hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    if hit.hovered() || hit.has_focus() {
+        p.rect_filled(rect, 6., c.side);
+    }
+    if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(id, open));
+    }
+    p.circle_stroke(
+        rect.left_center() + vec2(8., 0.),
+        4.,
+        Stroke::new(1.3_f32, c.faint),
+    );
+    icon(
+        p,
+        rect.right_center() - vec2(11., 0.),
+        if open { Icon::Down } else { Icon::Right },
+        c.faint,
+    );
+    let mut right = rect.right() - 26.;
+    if let Some(t) = elapsed {
+        let time = p.text(
+            pos2(right, rect.center().y),
+            Align2::RIGHT_CENTER,
+            format!("{:.1}s", t.as_secs_f32()),
+            FontId::proportional(12.),
+            c.faint,
+        );
+        right = time.left() - 12.;
+    }
+    line(
+        p,
+        rect.left_center() + vec2(21., 0.),
+        right - rect.left() - 21.,
+        label,
+        FontId::proportional(13.),
+        c.muted,
+    );
+    open
+}
+
 // Command text and process output never pass through the prose formatter.
 pub(super) fn literal(ui: &mut Ui, name: &str, value: &str, c: Palette) {
     ui.horizontal(|ui| {
@@ -269,19 +322,54 @@ pub(super) fn show(ui: &mut Ui, body: &str, size: f32, c: Palette) {
             lines.next();
             let mut current = line;
             let mut heading = true;
+            // A short identifier beside a description shouldn't consume
+            // half of the reading lane. Keep wider tables evenly spaced.
+            let gap = 12.;
+            let width = ui.available_width() - gap * (n - 1) as f32;
+            let narrow = n == 2
+                && matches!(
+                    line.trim_matches('|')
+                        .split('|')
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "commit" | "id" | "hash" | "sha" | "status"
+                );
+            let first = if narrow {
+                (width * 0.25).clamp(86., 116.)
+            } else {
+                width / n as f32
+            };
             loop {
                 let cells = table_cells(current).unwrap();
-                ui.columns(n, |cols| {
-                    for (column, cell) in cols.iter_mut().zip(cells) {
-                        if heading {
-                            column.label(RichText::new(cell).font(bold(size - 1.)).color(c.muted));
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for (idx, cell) in cells.into_iter().enumerate() {
+                        let w = if idx == 0 {
+                            first
                         } else {
-                            column.add(
-                                Label::new(inline(cell, size - 1., c))
-                                    .selectable(true)
-                                    .wrap(),
-                            );
-                        }
+                            (width - first) / (n - 1) as f32
+                        };
+                        ui.allocate_ui_with_layout(
+                            vec2(w, 20.),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(w);
+                                if heading {
+                                    ui.label(
+                                        RichText::new(cell).font(bold(size - 1.)).color(c.muted),
+                                    );
+                                } else {
+                                    ui.add(
+                                        Label::new(inline(cell, size - 1., c))
+                                            .selectable(true)
+                                            .wrap(),
+                                    );
+                                }
+                            },
+                        );
                     }
                 });
                 ui.separator();

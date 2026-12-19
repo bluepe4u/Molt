@@ -1,7 +1,11 @@
 //! Human-only terminal state. Never serialized or referenced by the harness.
 mod process;
 mod screen;
-use crate::workbench::{Action, overlaps};
+use crate::{
+    art::{self, Icon},
+    ui::panels::{empty_state, primary},
+    workbench::{Action, overlaps},
+};
 use eframe::egui::*;
 use portable_pty::PtySize;
 use process::Process;
@@ -66,14 +70,46 @@ impl Terminals {
         let mut action = None;
         let mut clear = false;
         ui.push_id(("terminal", root), |ui| {
+            let c = art::colors(!ui.visuals().dark_mode);
+            let running = tab.process.is_some();
             ui.horizontal(|ui| {
-                ui.strong("Terminal");
-                ui.weak(crate::agent::SHELL);
-                clear = tab.process.is_none() && ui.small_button("Clear").clicked();
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(20.), Sense::hover());
+                art::icon(ui.painter(), r.center(), Icon::Terminal, c.muted);
+                ui.label(RichText::new(crate::agent::SHELL).font(art::bold(13.)));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !running && (tab.display.is_some() || !tab.command.is_empty()) {
+                        clear = ui
+                            .small_button("Clear")
+                            .on_hover_text("Clear command and output")
+                            .clicked();
+                    }
+                    if !running && tab.status.starts_with("Exit ") {
+                        let color = if tab.status == "Exit 0" {
+                            c.muted
+                        } else {
+                            c.accent
+                        };
+                        ui.label(RichText::new(&tab.status).size(12.).color(color));
+                    }
+                });
             });
             let path = root.display().to_string();
-            ui.add(Label::new(RichText::new(&path).size(12.).weak()).truncate()).on_hover_text(path);
-            ui.weak("Local only · no chat sharing or checkpoints. Hiding this panel does not stop a command.");
+            let folder = root
+                .file_name()
+                .map(|s| s.to_string_lossy())
+                .unwrap_or_else(|| path.as_str().into());
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(20.), Sense::hover());
+                art::icon(ui.painter(), r.center(), Icon::Folder, c.faint);
+                ui.add(
+                    Label::new(RichText::new(folder.as_ref()).size(12.5).color(c.muted)).truncate(),
+                )
+                .on_hover_text(&path);
+            });
+            if !running && !tab.status.is_empty() && !tab.status.starts_with("Exit ") {
+                ui.add(Label::new(RichText::new(&tab.status).color(c.accent)).truncate())
+                    .on_hover_text(&tab.status);
+            }
             tab.output(ui);
             if tab.process.is_some() {
                 tab.input(ui, root);
@@ -110,7 +146,10 @@ impl Tab {
             } else {
                 "Running"
             })
-            .on_hover_text(&self.command);
+            .on_hover_text(format!(
+                "{}\nHiding the terminal does not stop this command.",
+                self.command
+            ));
             if ui
                 .button("Interrupt")
                 .on_hover_text("Send Ctrl+C")
@@ -130,6 +169,7 @@ impl Tab {
         ui.add(
             TextEdit::singleline(&mut self.reply)
                 .id(input_id(root, true))
+                .margin(vec2(10., 7.))
                 .hint_text("Input for running process")
                 .font(TextStyle::Monospace)
                 .desired_width(f32::INFINITY)
@@ -140,7 +180,10 @@ impl Tab {
                 || (!self.reply.contains(['\n', '\r'])
                     && molt::agent::reviewable_script(&self.reply));
             if ui
-                .add_enabled(valid && !self.stopping, Button::new("Send line"))
+                .add_enabled(
+                    valid && !self.stopping,
+                    primary("Send line", !ui.visuals().dark_mode),
+                )
                 .clicked()
             {
                 let mut bytes = self.reply.as_bytes().to_vec();
@@ -158,10 +201,6 @@ impl Tab {
         });
     }
     fn review(&mut self, ui: &mut Ui, root: &Path, blocked: bool) -> bool {
-        if !self.status.is_empty() {
-            ui.add(Label::new(&self.status).truncate())
-                .on_hover_text(&self.status);
-        }
         ScrollArea::vertical()
             .id_salt("command")
             .max_height(65.)
@@ -171,6 +210,7 @@ impl Tab {
                         .id(input_id(root, false))
                         .font(TextStyle::Monospace)
                         .desired_width(f32::INFINITY)
+                        .margin(vec2(10., 8.))
                         .desired_rows(2)
                         .char_limit(8193)
                         .hint_text("Enter a local command"),
@@ -178,21 +218,30 @@ impl Tab {
             });
         let valid = molt::agent::reviewable_script(&self.command);
         ui.horizontal(|ui| {
-            let review = ui
-                .add_enabled(valid && !blocked, Button::new("Review command…"))
-                .clicked();
             if !valid && !self.command.trim().is_empty() {
                 ui.weak("Check length or controls");
             } else if blocked {
                 ui.weak("Folder busy");
+            } else {
+                ui.label(RichText::new("Local only").weak().size(12.))
+                    .on_hover_text("No chat sharing or recovery checkpoints");
             }
-            review
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_enabled(
+                    valid && !blocked,
+                    primary("Review command…", !ui.visuals().dark_mode),
+                )
+                .clicked()
+            })
+            .inner
         })
         .inner
     }
 
     fn output(&mut self, ui: &mut Ui) {
-        let height = (ui.available_height() - 150.).max(48.);
+        let running = self.process.is_some();
+        let height = (ui.available_height() - if running { 120. } else { 114. }).max(50.);
+        let c = art::colors(!ui.visuals().dark_mode);
         let font = FontId::monospace(12.);
         let (w, h) = ui.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font)));
         let size = PtySize {
@@ -214,13 +263,24 @@ impl Tab {
             }
         }
         Frame::new()
-            .fill(ui.visuals().faint_bg_color)
+            .fill(c.side)
+            .stroke(Stroke::new(1_f32, c.edge))
             .corner_radius(8)
             .inner_margin(8)
             .show(ui, |ui| {
                 ui.set_min_size(vec2(ui.available_width(), height - 16.));
                 if self.lines.is_empty() {
-                    ui.weak("Output will appear here.");
+                    if height > 144. {
+                        ui.add_space((height - 134.) / 2.);
+                        empty_state(
+                            ui,
+                            Icon::Terminal,
+                            "Local terminal",
+                            "Review a command below to start.\nOutput stays out of chat.",
+                        );
+                    } else {
+                        ui.weak("Output stays out of chat.");
+                    }
                     return;
                 }
                 ui.spacing_mut().item_spacing.y = 0.;
