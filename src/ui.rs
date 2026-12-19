@@ -1509,14 +1509,33 @@ mod tests {
     #[test]
     fn idle_window_has_no_repaint_timer() {
         let (ctx, mut app) = fixture();
-        for _ in 0..20 {
-            frame(&mut app, &ctx, vec![]);
+        // Native integrations may report the OS appearance after Molt::new,
+        // then change it while the composer still has focus.
+        for light in [false, true, false] {
+            app.prefs.light = light;
+            crate::art::style(&ctx, light);
+            for system_theme in [Some(Theme::Light), Some(Theme::Dark), None] {
+                let mut draw = || {
+                    let input = RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(810., 580.))),
+                        system_theme,
+                        ..Default::default()
+                    };
+                    ctx.run(input, |ctx| app.show(ctx))
+                };
+                for _ in 0..20 {
+                    draw();
+                }
+                let output = draw();
+                assert!(ctx.memory(|m| m.has_focus(Id::new(("draft", app.active)))));
+                assert_eq!(ctx.style().visuals.dark_mode, !light);
+                assert!(!ctx.style().visuals.text_cursor.blink);
+                assert_eq!(
+                    output.viewport_output[&ViewportId::ROOT].repaint_delay,
+                    std::time::Duration::MAX
+                );
+            }
         }
-        let output = frame(&mut app, &ctx, vec![]);
-        assert_eq!(
-            output.viewport_output[&ViewportId::ROOT].repaint_delay,
-            std::time::Duration::MAX
-        );
     }
     #[test]
     fn intro_skips_and_drafts_stay_with_their_chat() {
