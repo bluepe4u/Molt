@@ -13,6 +13,7 @@ from pathlib import Path
 from psutil import Process, NoSuchProcess, wait_procs
 
 MAC = sys.platform == 'darwin'
+SIZE = (900, 640) if MAC else (1280, 840)
 MOLT = Path('target/release/molt').resolve()
 FREEHAND = Path(sys.argv[1]).resolve(strict=True)
 
@@ -28,7 +29,7 @@ def geometry(pid):
             row = sp.check_output(['xdotool', 'getwindowgeometry', '--shell', wid], text=True)
             windows.append(tuple(map(int, re.findall(r'(?:WIDTH|HEIGHT)=(\d+)', row))))
     print('Visible window sizes:', windows)
-    if (1280, 840) not in windows:
+    if SIZE not in windows:
         raise RuntimeError('No matched window')
 
 
@@ -51,7 +52,7 @@ def trial(app, base, project):
         profile = home / 'profile'
         profile.mkdir()
         (profile / 'state.json').write_text(json.dumps({
-            'folder': str(project), 'bounds': {'width': 1280, 'height': 840, 'x': 0, 'y': 30}}))
+            'folder': str(project), 'bounds': {'width': SIZE[0], 'height': SIZE[1], 'x': 0, 'y': 30}}))
         env['FREEHAND_HOME'] = str(home / '.freehand')
         args = [FREEHAND, f'--user-data-dir={profile}']
     print('Starting', app)
@@ -59,6 +60,8 @@ def trial(app, base, project):
     roots = [Process(client.pid)]
     try:
         time.sleep(15)
+        if client.poll() is not None:
+            raise RuntimeError(f"{app} exited with {client.returncode}")
         if app == 'Freehand':
             state = json.loads((home / '.freehand/web.json').read_text())
             service = Process(state['pid'])

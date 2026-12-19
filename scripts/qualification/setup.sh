@@ -18,7 +18,7 @@ else
     curl -fsSL "$base/freehand-desktop_0.1.5_amd64.deb" -o target/freehand.deb
     echo '8dca7c486ace526dfb3828b4ba7b0e4c83cec694bea736cf3605bdd3f6eecec7  target/freehand.deb' | sha256sum -c -
     sudo apt-get install -y ./target/freehand.deb xvfb xdotool libgl1-mesa-dri
-    binary=$(find /opt -iname freehand -type f -executable -not -path '*/resources/*' | head -1)
+    binary=/opt/Freehand/freehand-desktop
 fi
 test -x "$binary"
 echo "REFERENCE=$binary" >> "$GITHUB_ENV"
