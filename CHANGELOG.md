@@ -6,6 +6,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ### Project website
 
+- Pip waves once from the seaside when you open the homepage. With reduced motion enabled, Pip stays at the keyboard. The seaside illustrations have new pine-covered headlands, and Pip wears a skipper’s cap at the helm in the footer.
 - The production Pages address redirects to [moltharness.dev](https://moltharness.dev/), keeping paths and query parameters. Branch previews remain separate.
 - Look for pixel-art Pip at the laptop in the website header and footer, browser tabs and saved home-screen shortcuts.
 - Explore [Molt’s website](https://moltharness.dev/) to compare the agent loop with Microsoft Freehand, inspect full-resolution views of the 0.7 development workbench and follow Harbor’s retry fix from the staged diff to two test runs. Compare the model’s working context before and after a simulated edit without losing the original chat.

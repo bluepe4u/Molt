@@ -50,7 +50,10 @@ const shareImage = Astro.site ? new URL(sharePath, Astro.site) : sharePath;
             <a class="button" href="#demo"><Icon name="terminal" size={20} /> Try the demo</a>
           </div>
         </div>
-        <img class="coast" src={`${import.meta.env.BASE_URL}coast.png`} alt="Pip the crab coding on a seaside cliff at sunset" width="848" height="232" fetchpriority="high" />
+        <picture>
+          <source media="(prefers-reduced-motion: no-preference)" srcset={`${import.meta.env.BASE_URL}coast-wave.png`} />
+          <img class="coast" src={`${import.meta.env.BASE_URL}coast.png`} alt="Pip the crab coding on a seaside cliff at sunset" width="848" height="232" fetchpriority="high" />
+        </picture>
       </section>
       <Architecture repo={repo} />
       <Desktop repo={repo} />

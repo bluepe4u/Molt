@@ -28,6 +28,26 @@ test('tab and home screen icons decode under the site base path', async ({ page 
   }
 });
 
+test('Pip waves once on arrival unless the visitor prefers reduced motion', async ({ page }) => {
+  const base = process.env.BASE_PATH || '/';
+  for (const [reducedMotion, name] of [['reduce', 'coast.png'], ['no-preference', 'coast-wave.png']]) {
+    await page.emulateMedia({ reducedMotion });
+    await page.goto(base);
+    const hero = page.locator('.hero .coast');
+    await hero.evaluate(img => img.decode());
+    expect(await hero.evaluate(img => new URL(img.currentSrc).pathname)).toBe(`${base}${name}`);
+    const png = await (await page.request.get(`${base}${name}`)).body();
+    const control = png.indexOf('acTL'); // APNG frame count and play count
+    if (reducedMotion === 'reduce') {
+      expect(control).toBe(-1);
+    } else {
+      expect(control).toBeGreaterThan(0);
+      expect(png.readUInt32BE(control + 4)).toBeGreaterThan(1);
+      expect(png.readUInt32BE(control + 8)).toBe(1);
+    }
+  }
+});
+
 for (const [width, height] of [[320, 568], [390, 844], [1440, 900]]) {
   test(`navigation and layout at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height });
