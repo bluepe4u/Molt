@@ -6,7 +6,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ### Project website
 
-- Updated coastal artwork and Captain Pip now load on a normal revisit, even if earlier scenes are cached. Pip and the laptop sit on a wider, sunlit rock.
+- Updated coastal artwork and Captain Pip now load on a normal revisit, even if earlier scenes are cached. Pip and the laptop sit on a wider, sunlit rock beside an uneven ridge of coastal boulders.
 - Pip waves once from the seaside when you open the homepage. With reduced motion enabled, Pip stays at the keyboard. The seaside illustrations have new pine-covered headlands, and Pip wears a skipper’s cap at the helm in the footer.
 - The production Pages address redirects to [moltharness.dev](https://moltharness.dev/), keeping paths and query parameters. Branch previews remain separate.
 - Look for pixel-art Pip at the laptop in the website header and footer, browser tabs and saved home-screen shortcuts.
