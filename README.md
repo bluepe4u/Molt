@@ -8,9 +8,7 @@
 
 [Quick start](#quick-start) · [Features](#what-you-can-do) · [Terminal](#run-a-local-command) · [Recovery and worktrees](#recover-a-file-or-isolate-a-task) · [Harness](#the-independent-harness) · [Providers](#connect-a-model) · [Command approvals](#command-approvals) · [Privacy](#what-leaves-your-machine) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
 
-![Molt’s inbox, a one-time cargo test approval with checkpointing enabled, and the staged Rust diff](docs/workbench.png)
-
-*Molt 0.8 development build on macOS, using a sample project and conversation. Review Harbor’s staged retry fix on the right before deciding whether to run the test. Opening a diff never sends it to the model.*
+![Molt’s New conversation screen on macOS with Pip, the project sidebar, and Claude Opus 5.5 selected in Ask mode](docs/desktop.png)
 
 Molt takes the one-shell idea from [Microsoft Freehand](https://github.com/microsoft/FreeHand) and builds it into a native desktop. Rust manages the transcript, model context and command execution. There’s no Electron runtime, Python service, Molt account or background agent to keep running.
 
@@ -221,8 +219,6 @@ Under **Settings → Workspaces**, when all jobs and reviews are idle:
 
 ## Around the desktop
 
-![Molt’s welcome screen with Pip, the Harbor project picker, and options to set up models or explore files offline](docs/desktop.png)
-
 Molt is named for the way a crab sheds its old shell. **Pip** splits the shell and carries the wordmark into the sidebar. Click Pip to wave. Skip the intro with a click or key, or use **Settings → Appearance** for dark/light themes, message size, replay and reduced motion. `MOLT_REDUCED_MOTION=1` skips the intro too.
 
 - **Projects and sessions:** use the sidebar **+** to open a folder. Click the conversation title to rename, pin, copy or archive it. Right-click a sidebar conversation to manage it without switching chats. Go anywhere searches sessions, projects and actions, including archived chats. Open an archive to restore it. Use **Settings → Trash** to restore a trashed chat. **Activity** shows running tasks and pending approvals across chats. Use separate folders or worktrees to avoid conflicting edits.
@@ -254,6 +250,10 @@ Use **Terminal** when you want to run a test, answer a prompt or start a develop
 The terminal keeps the current screen and up to 1,000 scrollback rows per folder in memory. Chats in that folder share the panel. **Clear** discards the idle panel; restarting Molt does not restore it. There’s no raw keyboard forwarding, persistent interactive shell, timeout or automatic checkpoint. Commands run with your permissions and can affect files, use the network or start detached processes. Neither Stop nor quitting can undo those effects.
 
 ### Recover a file or isolate a task
+
+![Molt’s inbox, a one-time cargo test approval with checkpointing enabled, and the staged Rust diff](docs/workbench.png)
+
+*Review Harbor’s staged retry fix before deciding whether to run the test. This example uses a sample project and conversation. Opening a diff never sends it to the model.*
 
 **Example: fix the retry boundary in the screenshot.** Open **Git → Worktrees**, create `retry-tests` from the reviewed commit, and enable **Changes → Recovery** in the new chat. Ask for the change. Review each script and its folder before allowing it. Compare the working diff, stage only the intended hunk, and check **Staged** before committing. If you want to undo a working-file edit, use Recovery; if you only want to change what will be committed, **unstage** it instead.
 
