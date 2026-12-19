@@ -1,22 +1,38 @@
 # Molt
 
+**More from your model. Less from your harness.**
+
+Molt is a minimal AI harness for frontier models, written in Rust. It gives the model **one shell tool**, a [short runtime description](src/prompt.txt), a usage meter and **control over its own working context**. The model decides how to solve the task. You decide which scripts run.
+
+[Try the interactive demo](https://moltharness.dev/#demo) · [Watch the 40-second walkthrough](https://moltharness.dev/#walkthrough) · [Quick start](#quick-start) · [Run headless](#the-independent-harness) · [Website](https://moltharness.dev/)
+
 [![Native builds](https://github.com/bluepe4u/Molt/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bluepe4u/Molt/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-ff917a)](LICENSE)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024-282930?logo=rust)](Cargo.toml)
 
-**An independent one-shell Rust harness with a native desktop.** Run conversations in parallel, inspect Git changes beside the chat and decide exactly which scripts can run.
+## Why a minimal harness?
 
-[Quick start](#quick-start) · [Features](#what-you-can-do) · [Terminal](#run-a-local-command) · [Recovery and worktrees](#recover-a-file-or-isolate-a-task) · [Harness](#the-independent-harness) · [Providers](#connect-a-model) · [Command approvals](#command-approvals) · [Privacy](#what-leaves-your-machine) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
+Can frontier models solve more tasks in less time and at lower cost if the harness gives them fewer instructions?
 
-![Molt showing project sessions, a one-time cargo test approval with checkpointing enabled, and a staged Rust diff](docs/workbench.png)
+[Microsoft Freehand](https://github.com/microsoft/FreeHand) tested that idea. Across 11 frontier-model settings, Freehand [scored 5.1 points higher and cost 45% less](https://github.com/microsoft/FreeHand/tree/f0e2395f46d07c3b55b51c285fd200db9df9979c#results) on average than the model providers’ own harnesses. It also had the shortest average time per task. Smaller models sometimes benefited from more guidance. These are [Freehand’s findings](https://arxiv.org/abs/2612.02442), not benchmark results for Molt.
 
-*Molt 0.6 on macOS, using a synthetic project and conversation. Review the staged retry fix on the right while deciding whether to run its test. Opening a diff never sends it to the model.*
+Molt independently implements that approach. Instead of following a prescribed plan or relying on an automatic summarizer, the model can use the shell to [edit its working context](#working-context-is-not-history). After a test run, for example, it can keep the failing assertion and drop pages of logs from the next request. **Your full chat stays visible.** [Try the simulated context edit →](https://moltharness.dev/#context)
 
-Molt takes the one-shell idea from [Microsoft Freehand](https://github.com/microsoft/FreeHand) and builds it into a native desktop. Rust manages the transcript, model context and command execution. There’s no Electron runtime, Python service, Molt account or background agent to keep running.
+## What Molt changes
+
+- **A native Rust runtime.** The [harness](src/lib.rs) runs with or without the desktop. To simplify packaging and updates, Molt bundles the harness and desktop in one executable. There’s no Electron runtime or Python service to ship.
+- **A smaller desktop footprint.** In a [matched macOS arm64 idle test](docs/performance.md#idle-retest--selected-theme-pinned), Molt 0.7 development averaged **108 MiB** of summed RSS versus **494 MiB** for Freehand 0.1.5, including helper processes. This measures idle memory, not inference speed or cost.
+- **Review before execution.** Check the exact shell script and working directory every time, even on a repeat. Approved scripts run with your permissions. [Review is not a sandbox.](#command-approvals)
 
 > **0.7.0 · In development.** Build from source. The macOS arm64 build has been tested locally. [CI](https://github.com/bluepe4u/Molt/actions) targets macOS, Windows and Linux. [Automated desktop interactions](docs/performance.md#desktop-qualification--07-development) passed on all three. Manual platform checks and live provider qualification remain open. There are no official installers yet.
 
 ## What you can do
+
+[Providers](#connect-a-model) · [Terminal](#run-a-local-command) · [Recovery and worktrees](#recover-a-file-or-isolate-a-task) · [Privacy](#what-leaves-your-machine) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
+
+![Molt showing project sessions, a one-time cargo test approval with checkpointing enabled, and a staged Rust diff](docs/workbench.png)
+
+*Molt 0.6 on macOS, using a synthetic project and conversation. Review the staged retry fix on the right while deciding whether to run its test. Opening a diff never sends it to the model.*
 
 | I want to… | Where to start | What happens |
 | --- | --- | --- |
