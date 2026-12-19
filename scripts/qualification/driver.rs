@@ -9,7 +9,7 @@ const LINE: &str = "Set-Content pid $PID; $x=Read-Host; Write-Output received:$x
 #[cfg(unix)]
 const WAIT: &str = "trap 'exit 42' INT; echo $$ > pid; read -r x";
 #[cfg(windows)]
-const WAIT: &str = "Set-Content pid $PID; Start-Sleep -Seconds 90";
+const WAIT: &str = "[Console]::TreatControlCAsInput=$true; Set-Content pid $PID; $k=[Console]::ReadKey($true); if ([int]$k.KeyChar -eq 3) { exit 42 }; exit 43";
 
 pub struct Driver {
     app: Molt,
@@ -172,7 +172,6 @@ impl eframe::App for Driver {
                 }
                 let exit = labels.keys().find(|s| s.starts_with("Exit ")).unwrap();
                 eprintln!("Interrupt: {exit}");
-                #[cfg(unix)]
                 assert_eq!(exit, "Exit 42");
                 fs::remove_file(pid).unwrap();
             }
