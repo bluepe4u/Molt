@@ -46,6 +46,9 @@ pub fn colors(light: bool) -> Palette {
     }
 }
 pub fn style(ctx: &Context, light: bool) {
+    // egui stores separate styles per theme. Select Molt's preference before
+    // styling so a later OS theme event cannot restore the blinking caret.
+    ctx.set_theme(if light { Theme::Light } else { Theme::Dark });
     let c = colors(light);
     let mut v = if light {
         Visuals::light()

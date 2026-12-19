@@ -6,6 +6,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ### 0.7.0 developer workbench
 
+- Keep the selected appearance and steady text cursor when the operating system reports a different theme. This removes periodic idle redraws in a focused composer.
 - Read numbered, horizontally scrollable Git hunks with per-file additions and deletions. Expand patch metadata when needed. Files now shows file sizes, and Git status distinguishes staged, unstaged and partially staged files.
 - Keep narrow-window model versions readable, expand a timed command row for literal output, and copy a reply or fork from the latest settled answer. Preview can open the Terminal panel without running a command.
 - Review the full script above the decision buttons. Local commands that cannot be rendered in the review font cannot run.
