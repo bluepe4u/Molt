@@ -30,13 +30,14 @@ test('tab and home screen icons decode under the site base path', async ({ page 
 
 test('Pip waves once on arrival unless the visitor prefers reduced motion', async ({ page }) => {
   const base = process.env.BASE_PATH || '/';
-  for (const [reducedMotion, name] of [['reduce', 'coast.png'], ['no-preference', 'coast-wave.png']]) {
+  for (const [reducedMotion, name] of [['reduce', 'coast'], ['no-preference', 'coast-wave']]) {
     await page.emulateMedia({ reducedMotion });
     await page.goto(base);
     const hero = page.locator('.hero .coast');
     await hero.evaluate(img => img.decode());
-    expect(await hero.evaluate(img => new URL(img.currentSrc).pathname)).toBe(`${base}${name}`);
-    const png = await (await page.request.get(`${base}${name}`)).body();
+    const src = await hero.evaluate(img => img.currentSrc);
+    expect(new URL(src).pathname.slice(base.length)).toMatch(new RegExp(`^_astro/${name}[.][\\w-]+[.]png$`));
+    const png = await (await page.request.get(src)).body();
     const control = png.indexOf('acTL'); // APNG frame count and play count
     if (reducedMotion === 'reduce') {
       expect(control).toBe(-1);
@@ -46,6 +47,16 @@ test('Pip waves once on arrival unless the visitor prefers reduced motion', asyn
       expect(png.readUInt32BE(control + 8)).toBe(1);
     }
   }
+});
+
+test('the skipper scene has a versioned URL and loads at the bottom of the page', async ({ page }) => {
+  const base = process.env.BASE_PATH || '/';
+  await page.goto(base);
+  const harbor = page.locator('img.harbor');
+  await harbor.scrollIntoViewIfNeeded();
+  await harbor.evaluate(img => img.decode());
+  const src = await harbor.evaluate(img => img.currentSrc);
+  expect(new URL(src).pathname.slice(base.length)).toMatch(/^_astro\/harbor-coast\.[\w-]+\.png$/);
 });
 
 for (const [width, height] of [[320, 568], [390, 844], [1440, 900]]) {

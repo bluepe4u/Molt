@@ -267,9 +267,11 @@ def coast():
         (high, 60), (mid, 60), (low, 60), (rest, 100),
     )
     still, *wave = map(frame, poses)
-    still.save(WEB / 'coast.png', optimize=True)
+    # Keep scene files under src so Astro fingerprints them on each art change.
+    scenes = ROOT / 'website/src/assets'
+    still.save(scenes / 'coast.png', optimize=True)
     # APNG stores only changed rectangles. One play, ending on the still.
-    still.save(WEB / 'coast-wave.png', save_all=True, append_images=wave, loop=1,
+    still.save(scenes / 'coast-wave.png', save_all=True, append_images=wave, loop=1,
                duration=durations)
 
 
