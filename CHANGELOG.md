@@ -4,6 +4,10 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+## 0.8.0 — 2026-12-19
+
+**Apple Silicon Mac release.** [Download the signed and notarized ZIP](https://github.com/bluepe4u/Molt/releases/tag/v0.8.0). Windows and Linux builds remain development packages.
+
 - Projects stay visible when all their chats are in **Needs you**, **Working** or **Pinned**. Those chats now show their project name, and the folder’s **+** still starts a conversation there.
 - Codex progress updates no longer interrupt a turn before its final answer or command proposal. A separate, muted progress card keeps these updates distinct from the final response. Progress is preview-only; command approval rules are unchanged.
 - Codex errors now identify malformed or interrupted replies, unsupported phases, unexpected tools and token usage problems, with the event number when available.

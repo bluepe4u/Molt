@@ -1,6 +1,6 @@
 # Molt roadmap
 
-**Current: 0.8.0 in development · Install and access.**
+**0.8.0 · Apple Silicon Mac release.** Cross-platform qualification remains open.
 
 Molt should let someone open a repository, understand a proposed change, authorize it once, inspect the result and recover if it goes wrong. It should cost little to leave the window open. The desktop and terminal host share a Rust runtime. The goal is to reproduce Freehand’s core control loop independently of any provider harness.
 
@@ -17,7 +17,7 @@ Molt should let someone open a repository, understand a proposed change, authori
 | 0.5.0 · Live conversations | Internal milestone, not released | Bounded desktop streaming, reviewed command output, input inspection, local exports and backup recovery. |
 | 0.6.0 · Recovery and parallel projects | Internal milestone, not released | Opt-in checkpoints, per-file recovery, isolated task worktrees, conversation forks and Git hunk review. |
 | 0.7.0 · Developer workbench | Internal milestone, not released | Reviewed local PTY commands, Activity navigation, source previews and loopback browser handoff. |
-| 0.8.0 · Install and access | Current source, not released | Development packages, installation checks, accessible controls, opt-in notifications, per-message budgets and Manual, Auto, Plan and Chat only modes. |
+| 0.8.0 · Install and access | Apple Silicon Mac only | Development packages, installation checks, accessible controls, opt-in notifications, per-message budgets and Manual, Auto, Plan and Chat only modes. |
 | 0.9.0 · Compatibility beta | Proposed | Compatibility and upgrade qualification. |
 | 1.0.0 · Stable desktop | Conditional on evidence | A supported workflow across Windows, Linux and macOS, with documented upgrade guarantees. |
 
@@ -108,7 +108,9 @@ Include a read-only preview of the next model input and attachments. Add recover
 
 **Exit test:** exercise Unix PTY and Windows ConPTY with real local processes, fresh review, resize, line input, interrupt, Stop and shutdown. Verify bounded scrollback, blocked overlapping writes, project switching, no model-to-terminal input or transcript sharing and no persistent execution state. [Process fixtures](src/terminal/tests.rs) and minimum-size desktop tests cover the automated checks. [Hosted qualification](docs/performance.md#desktop-qualification--07-development) passed automated window input, Ctrl+C delivery, Stop, browser handoff and quit on all three targets. The [idle retest](docs/performance.md#idle-retest--selected-theme-pinned) passed on hosted macOS after the cursor fix. Physical desktop sign-off and matched active comparisons remain open.
 
-## Now — 0.8.0 · Install and access
+## 0.8.0 · Install and access
+
+The [Mac release](https://github.com/bluepe4u/Molt/releases/tag/v0.8.0) is a platform-specific exception, not completion of the three-platform qualification below.
 
 [Package instructions](docs/install.md) · [Implementation contract](docs/implementation.md#08--install-and-access)
 

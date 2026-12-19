@@ -28,7 +28,7 @@ Molt independently implements that approach. Instead of following a prescribed p
 - **A smaller desktop footprint.** In a [matched macOS arm64 idle test](docs/performance.md#idle-retest--selected-theme-pinned), Molt 0.7 development averaged **108 MiB** of summed RSS versus **494 MiB** for Freehand 0.1.5, including helper processes. This measures idle memory, not inference speed or cost.
 - **Review before execution.** Manual asks you to check each exact script and working directory, even on a repeat. Opt-in Auto delegates individual decisions to a separate reviewer. Approved scripts run with your permissions. [Review is not a sandbox.](#command-approvals)
 
-> **0.8.0 · In development.** Build from source or [verify a native test package](docs/install.md). The macOS arm64 build has been tested locally. [CI](https://github.com/bluepe4u/Molt/actions) targets macOS, Windows and Linux. [Automated desktop interactions](docs/performance.md#desktop-qualification--07-development) passed on all three. Manual platform checks and live provider qualification remain open. CI packages are for testing, not signed releases.
+> **0.8.0 · Apple Silicon Mac.** [Download the signed and notarized app](https://github.com/bluepe4u/Molt/releases/tag/v0.8.0) or [verify the package](docs/install.md). Windows and Linux remain source and development builds. Full platform, upgrade and live provider qualification remain open.
 
 ## What you can do
 
@@ -364,7 +364,7 @@ The stripped macOS arm64 **0.7.0 development client measured 8.53 MiB**, includi
 
 On macOS with Ollama installed, run `python3 scripts/active-macos.py` for the [offline inference benchmark](docs/performance.md#reproducible-active-inference--physical-apple-silicon). It generates a tiny deterministic model and measures a native streaming turn, including the model runner and `curl`, without using a paid account.
 
-The [roadmap](ROADMAP.md) tracks developer workbench qualification, packaging and compatibility. Public distribution and remote Git operations are not included. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
+The [roadmap](ROADMAP.md) tracks developer workbench qualification, packaging and compatibility. Remote Git operations are not included. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
 
 ```sh
 cargo fmt --check

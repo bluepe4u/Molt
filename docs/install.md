@@ -1,8 +1,16 @@
-# Installing a Molt development build
+# Installing Molt
+
+## Apple Silicon Mac · 0.8.0
+
+Download `molt-v0.8.0-aarch64-apple-darwin.zip`, `build.json` and `SHA256SUMS` from the [GitHub release](https://github.com/bluepe4u/Molt/releases/tag/v0.8.0) into a new folder. In that folder run `shasum -a 256 -c SHA256SUMS`. Both files must pass. Extract the ZIP and run `spctl --assess --type execute --verbose=4 Molt.app`. Expect **accepted** and **Notarized Developer ID**. Do not bypass a macOS warning.
+
+Quit Molt before replacing it. Back up `~/.molt` if upgrading, then move the entire `Molt.app` into Applications using Finder. Replace rather than merge app contents. Open Molt and choose a project. To uninstall, remove just the app; projects and your profile stay in place.
+
+## Development packages only
 
 These are **test artifacts**, not published releases. Use only builds from a trusted commit in [bluepe4u/Molt](https://github.com/bluepe4u/Molt). The Mac bundle has an ad-hoc integrity signature, not Developer ID or notarization. Windows and Debian packages are unsigned. Do not disable platform protections; if blocked, use the source build or wait for signed distribution.
 
-## Obtain and verify
+## Obtain and verify a development package
 
 Download the native CI artifact for the right host, extract the outer Actions archive and open its directory. Compare `build.json` with the exact run's commit, OS, architecture and version. Require `dirty: false` for CI. The file records the toolchain, lockfile digest, executable digest and signing state. Verify **both** files below before installing. A checksum supplied alongside an artifact detects corruption, not a malicious publisher; these are not cryptographic provenance attestations.
 
