@@ -414,18 +414,13 @@ impl Molt {
         let active_count = (0..self.chats.len())
             .filter(|&i| !self.chats[i].archived && (self.running(i) || self.chats[i].unread))
             .count();
-        pip(
-            &p,
-            LANDING,
-            0.35,
-            if self.session().review().is_some() {
-                0.9
-            } else {
-                0.
-            },
-            0.,
-            Vec2::ZERO,
-        );
+        if self.session().review().is_some() {
+            // Keep Pip's raised-claw cue while a command awaits a decision.
+            pip(&p, LANDING, 0.35, 0.9, 0., Vec2::ZERO);
+        } else {
+            let size = Vec2::splat(28.);
+            Image::new((self.brand.id(), size)).paint_at(ui, Rect::from_center_size(LANDING, size));
+        }
         p.text(
             pos2(53., 50.),
             Align2::LEFT_CENTER,
@@ -1544,6 +1539,31 @@ mod tests {
         app.splash = None;
         frame(&mut app, &ctx, vec![]);
         (ctx, app)
+    }
+    #[test]
+    fn sidebar_setup_and_about_reuse_the_window_artwork() {
+        let (ctx, mut app) = fixture();
+        let brand = app.brand.id();
+        for (dialog, size) in [
+            (None, 28.),
+            (Some(Dialog::Setup), 36.),
+            (Some(Dialog::Settings), 56.),
+        ] {
+            app.dialog = dialog;
+            app.page = Page::About;
+            frame(&mut app, &ctx, vec![]);
+            let output = frame(&mut app, &ctx, vec![]);
+            assert!(
+                output.shapes.iter().any(|s| {
+                    let bounds = s.shape.visual_bounding_rect();
+                    s.shape.texture_id() == brand
+                        && bounds.size() == Vec2::splat(size)
+                        && s.clip_rect.contains_rect(bounds)
+                }),
+                "missing or clipped {size} pt brand image"
+            );
+            assert!(!output.textures_delta.set.iter().any(|(id, _)| *id == brand));
+        }
     }
     #[test]
     fn reading_scrollback_does_not_follow_new_text_until_jump() {

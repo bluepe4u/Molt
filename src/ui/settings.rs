@@ -1570,8 +1570,10 @@ impl Molt {
     }
     fn about(&self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(64., 60.), Sense::hover());
-            pip(ui.painter(), r.center(), 0.64, 0.3, 0., Vec2::ZERO);
+            let (slot, _) = ui.allocate_exact_size(vec2(64., 60.), Sense::hover());
+            let size = Vec2::splat(56.);
+            Image::new((self.brand.id(), size))
+                .paint_at(ui, Rect::from_center_size(slot.center(), size));
             ui.vertical(|ui| {
                 ui.label(
                     RichText::new(format!("Molt {}", env!("CARGO_PKG_VERSION"))).font(bold(15.)),

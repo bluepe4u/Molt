@@ -163,6 +163,7 @@ struct Molt {
     shell_times: BTreeMap<(usize, usize), Duration>,
     summaries: BTreeMap<usize, (usize, String)>,
     acknowledged: Option<(usize, Instant)>,
+    brand: TextureHandle,
     splash: Option<Instant>,
     wave: Option<Instant>,
     sidebar: bool,
@@ -195,6 +196,7 @@ impl Molt {
             shell_times: BTreeMap::new(),
             summaries: BTreeMap::new(),
             acknowledged: None,
+            brand: art::icon_texture(ctx),
             splash: Some(Instant::now()),
             wave: None,
             sidebar: true,
@@ -753,9 +755,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Keep the bundle's multi-resolution, inset Dock icon when launched as a Mac app.
     let icon = if bundled {
-        IconData::default()
+        Default::default()
     } else {
-        eframe::icon_data::from_png_bytes(include_bytes!("../assets/icons/128.png"))?
+        art::APP_ICON.clone()
     };
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()

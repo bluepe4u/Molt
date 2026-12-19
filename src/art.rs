@@ -1,5 +1,24 @@
 //! Molt's vector mascot, palette and small line icons.
 use eframe::egui::*;
+use std::sync::{Arc, LazyLock};
+
+pub static APP_ICON: LazyLock<Arc<IconData>> = LazyLock::new(|| {
+    Arc::new(
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/icons/128.png"))
+            .expect("embedded Molt icon must be a valid PNG"),
+    )
+});
+
+pub fn icon_texture(ctx: &Context) -> TextureHandle {
+    let icon = &*APP_ICON;
+    let size = [icon.width as usize, icon.height as usize];
+    ctx.load_texture(
+        "Molt",
+        ColorImage::from_rgba_unmultiplied(size, &icon.rgba),
+        TextureOptions::LINEAR.with_mipmap_mode(Some(TextureFilter::Linear)),
+    )
+}
+
 const fn rgb(n: u32) -> Color32 {
     Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8)
 }

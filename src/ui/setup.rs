@@ -147,8 +147,7 @@ impl Molt {
         self.setup.poll(ui.ctx());
         ui.spacing_mut().item_spacing.y = 7.;
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(50., 38.), Sense::hover());
-            pip(ui.painter(), r.center(), 0.51, 0.65, 0., Vec2::ZERO);
+            ui.image((self.brand.id(), Vec2::splat(36.)));
             ui.label(RichText::new("Choose a connection").font(bold(18.)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui

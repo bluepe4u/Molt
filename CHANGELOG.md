@@ -6,6 +6,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ### 0.8.0 install and access
 
+- Find the same Pip icon in the sidebar, setup guide and About panel as on the macOS bundle, Windows executable and installer, and Linux desktop entry.
 - Press F6 to focus the message or, during a model command review, Deny. Navigate with visible focus rings and native accessibility labels on conversation, model and settings controls.
 - Verify checksums and build metadata for native development packages. Install a Mac app, a per-user Windows build or a Debian package without building Rust. GUI shortcuts ask for a project before opening a chat. Cancel to exit without choosing a default project.
 

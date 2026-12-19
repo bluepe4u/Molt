@@ -108,6 +108,7 @@ Include a read-only preview of the next model input and attachments. Add recover
 
 [Package instructions](docs/install.md) · [Implementation contract](docs/implementation.md#08--install-and-access)
 
+- Check Pip’s raised claw and face at tab, launcher and Dock sizes on light and dark backgrounds. Verify that opening the app preserves its installed identity and that subdirectory previews use the same favicon.
 - Native development packages: macOS app archive, Debian amd64 and Windows x64 per-user setup. Test the installed payload and file hashes independently of the build checkout. Same-version reinstall is **not** a cross-version upgrade test.
 - Qualify keyboard setup, command review and cancellation, focus visibility, assistive technology, contrast, scaling and reduced motion. Keep publisher signing, notarization, trusted provenance and a real upgrade rehearsal open until verified.
 - Carry forward manual physical-desktop, provider qualification and matched active inference checks. [0.7 measurements](docs/performance.md) describe those builds only; remeasure after accessibility and packaging changes.
