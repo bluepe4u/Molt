@@ -35,6 +35,30 @@ fn shorten(s: &str, n: usize) -> String {
         s.into()
     }
 }
+// Painter-only controls still need a semantic name and a focus indicator.
+fn focus_ring(ui: &Ui, hit: &Response) {
+    if hit.has_focus() {
+        if hit.gained_focus() && !ui.clip_rect().contains_rect(hit.rect) {
+            hit.scroll_to_me_animation(None, style::ScrollAnimation::none());
+        }
+        ui.painter().rect_stroke(
+            hit.rect.expand(1.),
+            8.,
+            Stroke::new(1.5_f32, colors(!ui.visuals().dark_mode).accent),
+            StrokeKind::Outside,
+        );
+    }
+}
+fn named_button(ui: &Ui, hit: &Response, label: &str) {
+    hit.widget_info(|| {
+        WidgetInfo::labeled(
+            WidgetType::Button,
+            hit.enabled() && hit.sense.senses_click(),
+            label,
+        )
+    });
+    focus_ring(ui, hit);
+}
 fn row(ui: &Ui, id: impl std::hash::Hash, r: Rect, enabled: bool) -> Response {
     ui.interact(
         r,
@@ -83,7 +107,6 @@ pub(crate) fn line(p: &Painter, at: Pos2, width: f32, label: &str, font: FontId,
 fn composer_colors(light: bool) -> Palette {
     let mut c = colors(light);
     if !light {
-        c.faint = Color32::from_rgb(107, 107, 117);
         c.ink = Color32::from_rgb(237, 237, 239);
         c.muted = Color32::from_rgb(155, 155, 164);
         c.edge = Color32::from_rgb(39, 39, 45);
@@ -154,6 +177,7 @@ fn provider_icon(p: &Painter, dot: Pos2, provider: crate::provider::Provider, c:
 fn glyph(ui: &mut Ui, center: Pos2, id: &str, kind: Icon, c: Palette) -> bool {
     let r = Rect::from_center_size(center, Vec2::splat(28.));
     let res = row(ui, id, r, true);
+    named_button(ui, &res, id);
     if res.hovered() {
         ui.painter().rect_filled(r, 7., c.hover);
     }
@@ -283,6 +307,7 @@ impl Molt {
                     }
                     let offset = (top - 112.).clamp(160., 215.);
                     let mark = welcome(ui, pos2(x, top - offset), progress, c);
+                    named_button(ui, &mark, "Wave at Pip");
                     if mark.clicked() && !self.reduced() {
                         self.wave = Some(Instant::now());
                         ctx.request_repaint();
@@ -301,6 +326,7 @@ impl Molt {
                         Rect::from_center_size(pos2(x, top - 39.), vec2(119. + name.size().x, 30.));
                     let picker =
                         row(ui, "project", r, true).on_hover_text(cwd.display().to_string());
+                    named_button(ui, &picker, &format!("Choose project: {}", cwd.display()));
                     let p = ui.painter();
                     if picker.hovered() {
                         p.rect_filled(r, 8., c.hover);
@@ -348,7 +374,9 @@ impl Molt {
                         12.,
                         c.accent,
                     );
-                    if row(ui, "warning", r, true).on_hover_text(warning).clicked() {
+                    let alert = row(ui, "warning", r, true);
+                    named_button(ui, &alert, warning);
+                    if alert.on_hover_text(warning).clicked() {
                         if show_error {
                             self.work(ctx, View::Changes);
                         } else {
@@ -402,6 +430,7 @@ impl Molt {
         {
             let r = Rect::from_min_size(pos2(10., 84. + n as f32 * 41.), vec2(BAR - 20., 37.));
             let res = row(ui, label, r, true);
+            named_button(ui, &res, label);
             if res.hovered() || (n == 2 && self.activity.is_some()) {
                 p.rect_filled(r, 7., c.hover);
             }
@@ -498,6 +527,15 @@ impl Molt {
                         ui.painter().rect_filled(hit, 7., c.hover);
                     }
                     let folded = self.collapsed.contains(&path);
+                    named_button(
+                        ui,
+                        &res,
+                        &format!(
+                            "{} {}",
+                            if folded { "Expand" } else { "Collapse" },
+                            path.display()
+                        ),
+                    );
                     let color = if self.session().cwd() == path {
                         c.ink
                     } else {
@@ -576,6 +614,7 @@ impl Molt {
         let r = Rect::from_min_size(pos2(10., h - 47.), vec2(107., 33.));
         let plan = r.translate(vec2(113., 0.));
         let hit = row(ui, "plan", plan, true);
+        named_button(ui, &hit, "Plan limits");
         if hit.hovered() {
             p.rect_filled(plan, 8., c.hover);
         }
@@ -595,6 +634,7 @@ impl Molt {
             self.popup(Dialog::Plan, plan)
         }
         let res = row(ui, "settings", r, true);
+        named_button(ui, &res, "Settings");
         if res.hovered() {
             p.rect_filled(r, 7., c.hover);
         }
@@ -609,6 +649,9 @@ impl Molt {
         let chat = &self.chats[idx];
         let (r, _) = ui.allocate_exact_size(vec2(BAR - 20., 28.), Sense::hover());
         let show_more = ui.rect_contains_pointer(r)
+            || ui.memory(|m| {
+                m.has_focus(ui.id().with(("chat", idx))) || m.has_focus(ui.id().with(("menu", idx)))
+            })
             || (self.dialog == Some(Dialog::Session) && self.overlay.session == Some(idx));
         let mut target = r;
         if show_more {
@@ -620,6 +663,7 @@ impl Molt {
             chat.session.model.provider.name(),
             chat.session.cwd().display()
         ));
+        named_button(ui, &response, chat.title());
         let p = ui.painter();
         if show_more || idx == self.active {
             p.rect_filled(r, 7., c.hover);
@@ -653,6 +697,7 @@ impl Molt {
                 Rect::from_center_size(right, Vec2::splat(27.)),
                 true,
             );
+            named_button(ui, &hit, "Conversation actions");
             icon(
                 p,
                 right,
@@ -961,10 +1006,10 @@ impl Molt {
             ui.memory_mut(|m| m.surrender_focus(id));
         }
         let p = ui.painter().clone();
-        let restore_focus = self.focus
-            && self.dialog.is_none()
+        let restore_focus = self.dialog.is_none()
             && self.bench.confirm.is_none()
-            && !self.bench.terminal_open();
+            && (ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F6))
+                || (self.focus && !self.bench.terminal_open()));
         if restore_focus {
             ui.memory_mut(|m| m.request_focus(id));
         }
@@ -996,7 +1041,12 @@ impl Molt {
             StrokeKind::Inside,
         );
         let inner = Rect::from_min_max(r.min + vec2(13., 17.), r.max - vec2(10., 43.));
-        if row(ui, ("editor-background", self.active), inner, true)
+        if ui
+            .interact(
+                inner,
+                ui.id().with(("editor-background", self.active)),
+                Sense::click() - Sense::focusable_noninteractive(),
+            )
             .on_hover_cursor(CursorIcon::Text)
             .clicked()
         {
@@ -1018,6 +1068,8 @@ impl Molt {
                 )
             })
             .inner;
+        ui.ctx()
+            .accesskit_node_builder(editor.id, |node| node.set_label("Message"));
         // On the first frame after a modal closes egui still guards its layer.
         // Request after registration as well, so the next keystroke goes to the draft.
         if restore_focus {
@@ -1041,6 +1093,7 @@ impl Molt {
             Rect::from_center_size(center, Vec2::splat(30.)),
             ready || running,
         );
+        named_button(ui, &send, if running { "Stop" } else { "Send" });
         p.rect_filled(
             send.rect,
             9.,
@@ -1070,6 +1123,7 @@ impl Molt {
             true,
         );
         let tint = chip(ui, &attach, reduced, c);
+        named_button(ui, &attach, "Attach project text");
         icon(&p, attach.rect.center(), Icon::Plus, tint);
         if attach.on_hover_text("Attach project text").clicked() {
             self.work(ui.ctx(), View::Files(Default::default()));
@@ -1098,6 +1152,11 @@ impl Molt {
         };
         let git = Rect::from_min_size(pos2(left + 43., y - 13.), vec2(branch_w, 26.));
         let branch_select = row(ui, "branch", git, true);
+        named_button(
+            ui,
+            &branch_select,
+            &format!("Git status and branches: {branch}"),
+        );
         let tint = chip(ui, &branch_select, reduced, c);
         icon(&p, git.left_center() + vec2(15., 0.), Icon::Branch, tint);
         line(
@@ -1128,6 +1187,7 @@ impl Molt {
             ),
         );
         let access = row(ui, "access", rect, !running);
+        named_button(ui, &access, &format!("Approval mode: {}", policy.label()));
         let control = chip(ui, &access, reduced, c);
         let tint = if policy == crate::Policy::Ask {
             control
@@ -1196,6 +1256,11 @@ impl Molt {
         let width = (name.size().x + 53. + effort_w).min(available);
         let picker = Rect::from_min_size(pos2(right - width, y - 13.), vec2(width, 26.));
         let pick = row(ui, "model", picker, !running);
+        named_button(
+            ui,
+            &pick,
+            &format!("Model: {} · {}", model.provider.name(), model.label()),
+        );
         chip(ui, &pick, reduced, c);
         provider_icon(&p, picker.left_center() + vec2(17., 0.), model.provider, c);
         let at = picker.left_center() + vec2(30., 0.);
@@ -1265,14 +1330,15 @@ impl Molt {
             c.faint,
         );
         let stats = Rect::from_min_size(r.right_bottom() + vec2(-153., 4.), vec2(153., 24.));
-        if m.calls > 0
-            && row(ui, "usage", stats, true)
-                .on_hover_text(format!(
-                    "{} calls · {} last input tokens · View usage",
-                    m.calls, m.context
-                ))
-                .clicked()
-        {
+        if m.calls > 0 && {
+            let info = row(ui, "usage", stats, true);
+            named_button(ui, &info, "View usage");
+            info.on_hover_text(format!(
+                "{} calls · {} last input tokens · View usage",
+                m.calls, m.context
+            ))
+            .clicked()
+        } {
             self.page = Page::Usage;
             self.open(Dialog::Settings);
         }
@@ -1374,26 +1440,29 @@ impl Molt {
         let mut deny = false;
         controls.push_id(("buttons", review_id), |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                run = ui
-                    .add_enabled(
-                        !blocked
-                            && readable
-                            && self.dialog.is_none()
-                            && self.bench.confirm.is_none(),
-                        Button::new(RichText::new("Run once").font(bold(14.)).color(COAL))
-                            .fill(if self.prefs.light { CORAL } else { c.accent })
-                            .corner_radius(9.)
-                            .min_size(vec2(104., 34.)),
-                    )
-                    .clicked();
-                deny = ui
-                    .add_sized(
-                        [78., 34.],
-                        Button::new(RichText::new("Deny").font(bold(14.)).color(c.ink))
-                            .fill(c.side)
-                            .corner_radius(9.),
-                    )
-                    .clicked();
+                let allow = ui.add_enabled(
+                    !blocked && readable && self.dialog.is_none() && self.bench.confirm.is_none(),
+                    Button::new(RichText::new("Run once").font(bold(14.)).color(COAL))
+                        .fill(if self.prefs.light { CORAL } else { c.accent })
+                        .corner_radius(9.)
+                        .min_size(vec2(104., 34.)),
+                );
+                focus_ring(ui, &allow);
+                run = allow.clicked();
+                let reject = ui.add_sized(
+                    [78., 34.],
+                    Button::new(RichText::new("Deny").font(bold(14.)).color(c.ink))
+                        .fill(c.side)
+                        .corner_radius(9.),
+                );
+                if self.dialog.is_none()
+                    && self.bench.confirm.is_none()
+                    && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F6))
+                {
+                    reject.request_focus();
+                }
+                focus_ring(ui, &reject);
+                deny = reject.clicked();
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let note = if blocked {
                         "Folder busy · wait for writer."
@@ -1575,6 +1644,81 @@ mod tests {
         app.select(0);
         app.stop();
         assert!(!app.busy());
+    }
+    #[test]
+    fn text_and_focus_colors_contrast_in_both_themes() {
+        // WCAG relative luminance, opaque text on solid panel backgrounds.
+        fn luminance(color: Color32) -> f32 {
+            let [r, g, b, _] = Rgba::from(color).to_array();
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+        for palette in [
+            colors(true),
+            colors(false),
+            composer_colors(true),
+            composer_colors(false),
+        ] {
+            for fg in [palette.ink, palette.muted, palette.faint, palette.accent] {
+                for bg in [palette.bg, palette.side, palette.raised, palette.hover] {
+                    let (a, b) = (luminance(fg), luminance(bg));
+                    let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(ratio >= 4.5, "{fg:?} on {bg:?}: {ratio}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn accessible_composer_and_keyboard_review_default_to_no_execution() {
+        let (ctx, mut app) = fixture();
+        ctx.enable_accesskit();
+        let tree = frame(&mut app, &ctx, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        for name in [
+            "Settings",
+            "Plan limits",
+            "Attach project text",
+            "Send",
+            "Message",
+        ] {
+            assert!(
+                tree.nodes.iter().any(|(_, n)| n.label() == Some(name)),
+                "missing {name}"
+            );
+        }
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Send") && n.is_disabled())
+        );
+        let session = &mut app.chats[0].session;
+        session.submit("offline".into(), None);
+        let text = json!({"molt":"shell","command":"echo literal **review**","timeout_s":4});
+        let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
+        session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+        frame(&mut app, &ctx, vec![]);
+        frame(&mut app, &ctx, vec![key(Key::F6, Modifiers::NONE)]);
+        let tree = frame(&mut app, &ctx, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(id, n)| *id == tree.focus && n.label() == Some("Deny"))
+        );
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.value() == Some("echo literal **review**"))
+        );
+        assert!(app.session().review().is_some());
+        press_enter(&mut app, &ctx);
+        assert!(app.session().review().is_none() && app.workers.is_empty());
+        frame(&mut app, &ctx, vec![key(Key::Tab, Modifiers::NONE)]);
+        frame(&mut app, &ctx, vec![key(Key::F6, Modifiers::NONE)]);
+        assert!(ctx.memory(|m| m.has_focus(Id::new(("draft", 0usize)))));
     }
     #[test]
     fn review_needs_a_separate_decision() {
@@ -1902,8 +2046,18 @@ mod tests {
         click(&mut app, &ctx, "OpenAI");
         click(&mut app, &ctx, "New API key");
         let secret = "sk-proj-ui-test-only";
-        frame(&mut app, &ctx, vec![Event::Paste(secret.into())]);
+        ctx.enable_accesskit();
+        let pasted = frame(&mut app, &ctx, vec![Event::Paste(secret.into())]);
         let out = frame(&mut app, &ctx, vec![]);
+        for frame in [&pasted, &out] {
+            let tree = frame.platform_output.accesskit_update.as_ref().unwrap();
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.role() == accesskit::Role::PasswordInput)
+            );
+            assert!(!format!("{tree:?}").contains(secret));
+        }
         assert!(
             !out.shapes
                 .iter()

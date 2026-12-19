@@ -25,11 +25,11 @@ pub fn colors(light: bool) -> Palette {
             side: rgb(0xf5f4f1),
             raised: Color32::WHITE,
             ink: rgb(0x262524),
-            muted: rgb(0x696966),
+            muted: rgb(0x62625e),
             edge: rgb(0xe4e2dc),
             hover: rgb(0xeae8e3),
-            accent: rgb(0xbf482d),
-            faint: rgb(0x72716e),
+            accent: rgb(0xb33f25),
+            faint: rgb(0x686864),
         }
     } else {
         Palette {
@@ -41,7 +41,7 @@ pub fn colors(light: bool) -> Palette {
             edge: rgb(0x29292d),
             hover: rgb(0x27272c),
             accent: rgb(0xff917a),
-            faint: rgb(0x858590),
+            faint: rgb(0x8f8f99),
         }
     }
 }

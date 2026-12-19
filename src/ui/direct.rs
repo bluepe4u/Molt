@@ -126,6 +126,8 @@ impl DirectForm {
                 .id_salt(("hosted-key", service))
                 .desired_width((ui.available_width() - 174.).max(90.))
                 .show(ui);
+            ui.ctx()
+                .accesskit_node_builder(edit.response.id, |node| node.set_label("New API key"));
             // An egui password widget masks rendering, not undo snapshots.
             let mut state = edit.state;
             state.clear_undoer();

@@ -140,6 +140,15 @@ impl ModelPicker {
         let expanded = self.expanded.contains(&provider);
         let (bounds, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
         let more = row(ui, ("more", provider), bounds, true);
+        named_button(
+            ui,
+            &more,
+            if expanded {
+                "Fewer models"
+            } else {
+                "More models"
+            },
+        );
         let tint = chip(ui, &more, reduced, c);
         icon(
             ui.painter(),
@@ -199,6 +208,7 @@ impl ModelPicker {
             FontId::proportional(11.5),
             if hit.hovered() { c.ink } else { c.muted },
         );
+        named_button(ui, &hit, label);
         if hit.on_hover_text(tip).clicked() {
             let (tx, rx) = mpsc::channel();
             self.loading = Some(rx);
@@ -386,6 +396,10 @@ impl ModelPicker {
                         Rect::from_min_max(r.right_top() - vec2(29., 0.), r.max),
                         true,
                     );
+                    hit.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, hit.enabled(), same(selected,model), format!("{} · {}", model.provider.name(), model.label())));
+                    bookmark.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, bookmark.enabled(), option.favorite, format!("Favorite {}", model.label())));
+                    focus_ring(ui, &hit);
+                    focus_ring(ui, &bookmark);
                     if (moved || hit.clicked() || bookmark.clicked())
                         && !reveal
                         && (hit.hovered() || bookmark.hovered())
@@ -563,6 +577,10 @@ fn effort_bar(ui: &mut Ui, model: &Model, c: Palette, reduced: bool) -> Option<M
         let rect = Rect::from_min_size(r.right_top() + vec2(-104., 3.), vec2(100., 24.));
         let active = model.ultracode;
         let hit = row(ui, "ultracode", rect, true);
+        hit.widget_info(|| {
+            WidgetInfo::selected(WidgetType::Checkbox, hit.enabled(), active, "Ultracode")
+        });
+        focus_ring(ui, &hit);
         let tint = chip(ui, &hit, reduced, c);
         let at = rect.left_center() + vec2(16., 0.);
         p.rect_filled(
@@ -616,6 +634,15 @@ fn effort_bar(ui: &mut Ui, model: &Model, c: Palette, reduced: bool) -> Option<M
         );
         let hit = row(ui, ("effort", level), rect, true);
         let active = level == model.effort;
+        hit.widget_info(|| {
+            WidgetInfo::selected(
+                WidgetType::SelectableLabel,
+                hit.enabled(),
+                active,
+                format!("Reasoning effort: {level}"),
+            )
+        });
+        focus_ring(ui, &hit);
         if active {
             p.rect_filled(
                 rect.translate(vec2(0., 1.)),

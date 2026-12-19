@@ -37,6 +37,7 @@ impl Overlay {
 fn action(ui: &mut Ui, kind: Icon, label: &str) -> Response {
     let c = colors(!ui.visuals().dark_mode);
     let (r, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 31.), Sense::click());
+    named_button(ui, &hit, label);
     let p = ui.painter();
     if hit.hovered() {
         p.rect_filled(r, 7., c.hover);

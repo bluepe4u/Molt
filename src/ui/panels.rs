@@ -10,6 +10,10 @@ pub(super) fn item(ui: &mut Ui, title: &str, detail: &str, selected: bool) -> Re
         ),
         Sense::click(),
     );
+    hit.widget_info(|| {
+        WidgetInfo::selected(WidgetType::SelectableLabel, hit.enabled(), selected, title)
+    });
+    focus_ring(ui, &hit);
     let p = ui.painter();
     if selected || hit.hovered() {
         p.rect_filled(r, 7., c.hover);
@@ -59,7 +63,7 @@ pub(crate) fn primary(label: &str, light: bool) -> Button<'_> {
 pub(crate) fn tool(ui: &mut Ui, kind: Icon, tip: &str) -> bool {
     let c = colors(!ui.visuals().dark_mode);
     let (r, hit) = ui.allocate_exact_size(Vec2::splat(28.), Sense::click());
-    hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), tip));
+    named_button(ui, &hit, tip);
     if hit.hovered() || hit.has_focus() {
         ui.painter().rect_filled(r, 7., c.hover);
     }

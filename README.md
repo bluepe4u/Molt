@@ -239,6 +239,7 @@ Molt is named for the way a crab sheds its old shell. **Pip** splits the shell a
 | Files / Git / Terminal / Activity | `⌘ 1` … `⌘ 4` | `Ctrl 1` … `Ctrl 4` |
 | Settings | `⌘ ,` | `Ctrl ,` |
 | Send / insert a line | `Enter` / `Shift Enter` | `Enter` / `Shift Enter` |
+| Focus message, or **Deny** during a command review | `F6` | `F6` |
 | Close dialog, stop or deny | `Esc` | `Esc` |
 
 ### Run a local command
