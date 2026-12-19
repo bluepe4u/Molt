@@ -8,6 +8,10 @@ Static Astro site for the [Molt harness](../README.md), separate from the Rust b
 
 `src/harbor.ts` supplies both the simulated reviews and the earlier transcript in `ContextMap.astro`. Each earlier turn contains a question, two command/output pairs and an answer. The example removes those eight command/output entries from the model’s working copy only. Counts exclude the current turn, and are **not** token counts. The simulation assumes a successful edit and follow-up, as described in the [harness contract](../docs/implementation.md#independent-harness-before-streaming). Before/After only switches snapshots. Keep all commands literal, selectable and inert.
 
+## Tab and home-screen icons
+
+Use the [desktop icon source and export instructions](../assets/icons/README.md) for the favicon and Apple touch icon. The generator also copies the vector master to `public/molt.svg` for the header and footer. After building with `BASE_PATH=/Molt/`, run `BASE_PATH=/Molt/ npx playwright test -g 'tab and home screen'` to check the subdirectory links.
+
 ## Desktop captures
 
 The gallery shows the [0.7 development workbench at 4e833cc](https://github.com/bluepe4u/Molt/tree/4e833cc096c4ef01ed313d646051406bba6c6727), not the older README image. It uses a synthetic conversation and a staged diff from a disposable Rust project. No model or approved command is involved.
