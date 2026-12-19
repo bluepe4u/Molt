@@ -50,7 +50,10 @@ impl Chat {
     }
 
     pub fn has_content(&self) -> bool {
-        !self.session.history.is_empty() || !self.title.is_empty() || self.has_draft()
+        !self.session.history.is_empty()
+            || !self.title.is_empty()
+            || self.has_draft()
+            || !self.session.boundaries.is_empty()
     }
 }
 

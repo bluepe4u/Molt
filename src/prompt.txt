@@ -16,4 +16,6 @@ git log --oneline -n N
 git show --stat rev
 Use positive decimal counts and inclusive line numbers, simple project-relative paths without dot segments or links, and plain revision names or commit IDs. Supported text includes source, Markdown, common configs, scripts, README, LICENSE, Makefile, Dockerfile, .gitignore and .editorconfig. Sensitive names are excluded. Search uses literal substrings, not regex; single-quote a phrase. Limits: 1,000 entries, 500 matches and 32 KiB. No pipelines, expansions, redirects or extra flags are native reads.
 
+In Auto an independent reviewer checks proposed scripts. Treat a blocked result ("Not run. Auto review blocked: <reason>") as "Not run: <reason>". Respect the refusal; do not try to bypass it.
+
 During each approved script, MOLT_TRANSCRIPT is the path to your editable UTF-8 JSON context ($MOLT_TRANSCRIPT in Bash, $env:MOLT_TRANSCRIPT in PowerShell). Its shape is {"items":[{"role":"user","text":"..."}]}. Roles: user, assistant, command, output, notice. Remove, shorten or reorder items as useful. After a successful script the next request uses your edits plus the actual command and output. The visible chat is separate. Answer without calling a tool when done.

@@ -19,6 +19,12 @@ fn usage_details(ui: &mut Ui, d: &Details, calls: usize) {
             ui.add_space(gap::SM);
         }
     });
+    if d.review_calls > 0 {
+        ui.weak(format!(
+            "Includes {} auto-review calls · {} input (with cache) · {} output",
+            d.review_calls, d.review_input, d.review_output
+        ));
+    }
     ui.weak(if d.reasoning_calls == 0 {
         "Reasoning tokens not reported".into()
     } else {
@@ -373,6 +379,62 @@ impl Molt {
                 ui.add_space(52.);
             });
     }
+    pub(super) fn reviewers(&mut self, ui: &mut Ui) {
+        ui.add_space(16.);
+        ui.strong("Auto reviewers");
+        ui.weak("One model per connection. Review calls use the same billing route as the chat. Small local models are weak reviewers. Unavailable models require your decision.");
+        let mut routes = Provider::ACTIVE.to_vec();
+        for m in &self.prefs.gateways {
+            if !routes.contains(&m.provider) {
+                routes.push(m.provider);
+            }
+        }
+        for route in routes {
+            let Some(default) = route.reviewer(None) else {
+                continue;
+            };
+            let current = self.prefs.reviewer_id(route).map(str::to_owned);
+            let mut selected = current.clone();
+            let name = match route {
+                Provider::Api(g) => format!("{} :{}", route.name(), g.port),
+                Provider::Direct(_) => format!("{} direct", route.name()),
+                _ => route.name().to_owned(),
+            };
+            let default_label = format!("Default · {}", default.id);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(name);
+                ComboBox::from_id_salt(("reviewer", route))
+                    .selected_text(current.as_ref().unwrap_or(&default_label))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut selected, None, &default_label);
+                        let ids: std::collections::BTreeSet<_> = route
+                            .catalog()
+                            .map(str::to_owned)
+                            .chain(
+                                self.prefs
+                                    .gateways
+                                    .iter()
+                                    .chain(&self.prefs.recent)
+                                    .chain(&self.prefs.favorites)
+                                    .filter(|m| m.provider == route)
+                                    .map(|m| m.id.clone()),
+                            )
+                            .collect();
+                        for id in ids {
+                            if id != default.id && route.reviewer(Some(&id)).is_some() {
+                                ui.selectable_value(&mut selected, Some(id.to_owned()), id);
+                            }
+                        }
+                    });
+            });
+            if selected != current {
+                self.prefs.reviewers.retain(|m| m.provider != route);
+                if let Some(model) = selected.as_deref().and_then(|id| route.reviewer(Some(id))) {
+                    self.prefs.reviewers.push(model);
+                }
+            }
+        }
+    }
     fn general(&mut self, ui: &mut Ui) {
         section(ui, "New conversations");
         group(ui, |ui| {
@@ -448,9 +510,9 @@ impl Molt {
             setting(
                 ui,
                 "Shell scripts",
-                "Review the script and folder every time, even for repeats.",
+                "Manual asks you every time. Auto uses a separate reviewer and can run scripts without asking. Plan and Chat only never run scripts.",
                 |ui| {
-                    ui.strong("Always ask");
+                    ui.strong("Per chat");
                 },
             );
         });
@@ -678,7 +740,7 @@ impl Molt {
 
     fn context_settings(&self, ui: &mut Ui) {
         let session = self.session();
-        let draft = self.chats[&self.active].draft();
+        let draft = self.chats[&self.active].message();
         section(ui, "Current conversation");
         group(ui, |ui| {
             setting(
@@ -721,7 +783,7 @@ impl Molt {
         CollapsingHeader::new("Inspect input")
             .id_salt(("inspect-input", self.active))
             .show(ui, |ui| {
-                match session.preview_with_reads(draft, self.prefs.share_reads) {
+                match session.preview_with_reads(&draft, self.prefs.share_reads) {
                     Ok(body) => {
                         if ui.button("Copy input").clicked() {
                             ui.ctx().copy_text(body.clone());

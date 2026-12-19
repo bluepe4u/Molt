@@ -61,7 +61,7 @@ impl Molt {
             });
         });
         let body = Rect::from_min_max(
-            r.min + vec2(12., 44.),
+            r.min + vec2(12., 40.),
             r.max - vec2(12., if editing { 76. } else { 98. }),
         );
         ui.painter().rect_filled(body, 9., c.side);
@@ -71,10 +71,18 @@ impl Molt {
                 .chain(request.command.chars())
                 .all(|c| matches!(c, '\t' | '\n') || f.has_glyph(&font, c))
         });
-        let mut area = space(ui, body.shrink(8.));
+        let mut area = space(ui, body.shrink2(vec2(8., 5.)));
         ScrollArea::vertical()
             .id_salt(review_id)
             .show_named(&mut area, "command review", |ui| {
+                ui.spacing_mut().item_spacing.y = 3.;
+                if let Some(reason) = chat.session.review_reason() {
+                    ui.add(
+                        Label::new(RichText::new(format!("Needs you · {reason}")).color(c.accent))
+                            .wrap()
+                            .selectable(true),
+                    );
+                }
                 if let Some(script) = &mut draft.script {
                     let edit = ui.add(
                         TextEdit::multiline(script)

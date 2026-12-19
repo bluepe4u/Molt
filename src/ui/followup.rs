@@ -20,7 +20,7 @@ impl Molt {
             && !self.workspace_locked()
             && self.prefs.enabled(&chat.session.model)
             && self.setup.blocked(chat.session.model.provider).is_none();
-        let has_text = !chat.draft().trim().is_empty();
+        let has_text = !chat.draft().trim().is_empty() && !chat.has_attachments();
         let can_queue = ready && has_text && queued.is_none();
         let can_steer = ready && has_text && chat.session.can_steer();
         let mut queue = false;
@@ -76,6 +76,8 @@ impl Molt {
                         format!("Queued: {}", shorten(text, 80))
                     } else if let Some(text) = steering {
                         format!("After output: {}", shorten(text, 80))
+                    } else if chat.has_attachments() {
+                        "Queue and Steer accept text only".into()
                     } else if review {
                         "Steer skips this command".into()
                     } else if chat.session.can_steer() {

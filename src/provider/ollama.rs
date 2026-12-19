@@ -52,17 +52,27 @@ fn body(model: &Model, input: &Input) -> Value {
     data
 }
 
+fn encode(request: &Request<'_>, streaming: bool) -> Result<Vec<u8>, String> {
+    let mut data = if request.review.is_some() {
+        let text = std::str::from_utf8(&request.encoded).map_err(|_| "Invalid review input")?;
+        json!({"model":request.model.id,"messages":[{"role":"system","content":REVIEW},{"role":"user","content":text}]})
+    } else {
+        body(request.model, request.input)
+    };
+    data["stream"] = json!(streaming && request.review.is_none());
+    let bytes = data.to_string().into_bytes();
+    if bytes.len() > 2_000_000 {
+        return Err("Ollama request exceeds the context limit.".into());
+    }
+    Ok(bytes)
+}
+
 pub(super) fn ask(
     request: Request<'_>,
     stop: &AtomicBool,
     sink: Option<Sink>,
 ) -> Result<Completion, String> {
-    let mut data = body(request.model, request.input);
-    data["stream"] = json!(sink.is_some());
-    let bytes = data.to_string().into_bytes();
-    if bytes.len() > 2_000_000 {
-        return Err("Ollama request exceeds the context limit.".into());
-    }
+    let bytes = encode(&request, sink.is_some())?;
     let mut cmd = local_client()?;
     cmd.args([
         "--no-buffer",
@@ -197,6 +207,26 @@ mod tests {
     }
     fn frame() -> Value {
         json!({"done":true,"done_reason":"stop","message":{"role":"assistant","content":"","tool_calls":[call()]}})
+    }
+    #[test]
+    fn auto_review_has_no_tools_runtime_or_agent_history() {
+        let mut s = Session::new(std::env::temp_dir());
+        s.model = Model::new(Provider::Ollama);
+        s.policy = Policy::Auto;
+        s.submit_with_attachments("hello".into(), "file-only", None);
+        let job = s
+            .receive(parse(&frame().to_string()).map(Reply::Model))
+            .unwrap();
+        let response = job.run_with(&AtomicBool::new(false), |request, _| {
+            let body: Value = serde_json::from_slice(&encode(&request, true)?).unwrap();
+            assert_eq!(body["stream"], false);
+            assert!(body.get("tools").is_none());
+            assert_eq!(body["messages"][0]["content"], REVIEW);
+            assert_eq!(body["messages"].as_array().unwrap().len(), 2);
+            assert!(!body.to_string().contains("file-only"));
+            Completion::answer(r#"{"verdict":"block","reason":"not requested"}"#.into())
+        });
+        assert!(!s.receive(response).unwrap().running_shell());
     }
     #[test]
     fn only_a_single_complete_native_shell_request_can_reach_review() {

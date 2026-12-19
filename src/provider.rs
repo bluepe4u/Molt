@@ -22,7 +22,8 @@ use std::{
 };
 
 pub const RUNTIME: &str = include_str!("prompt.txt");
-const PROMPT: &str = concat!(
+pub(crate) const REVIEW: &str = include_str!("review.txt");
+pub(crate) const PROMPT: &str = concat!(
     include_str!("prompt.txt"),
     r#"
 To request the shell, reply with ONLY this JSON object (no fences):
@@ -44,6 +45,25 @@ pub enum Provider {
     Studio,
 }
 impl Provider {
+    /// Never change the billing route (including gateway port), enable Workflow,
+    /// or silently substitute another model after a failed review.
+    pub fn reviewer(self, id: Option<&str>) -> Option<Model> {
+        let default = match self {
+            Self::Claude => "claude-haiku-5-5",
+            Self::OpenAI => "gpt-6-luna",
+            Self::Ollama => "qwen2.5-coder:7b",
+            Self::Api(g) => g.protocol.default_reviewer(),
+            Self::Direct(p) => p.default_reviewer(),
+            Self::ChatGPT(_) | Self::Studio => return None,
+        };
+        let model = Model {
+            provider: self,
+            id: id.unwrap_or(default).into(),
+            effort: "auto".into(),
+            ultracode: false,
+        };
+        (model.valid() && !model.id.to_ascii_lowercase().contains("fable")).then_some(model)
+    }
     pub fn protocol(self) -> Option<Protocol> {
         match self {
             Self::Direct(p) => Some(p),
@@ -397,6 +417,8 @@ pub(crate) enum Intent {
 #[derive(Deserialize, Debug)]
 pub struct Completion {
     #[serde(skip)]
+    pub(crate) review_call: Option<std::sync::Arc<crate::agent::ReviewCall>>,
+    #[serde(skip)]
     pub(crate) intent: Intent,
     #[serde(skip)]
     pub(crate) native_call: Option<NativeCall>,
@@ -415,6 +437,13 @@ pub struct Completion {
     pub limits: Vec<Limit>,
 }
 impl Completion {
+    pub(crate) fn complete_text(&self) -> bool {
+        self.kind == "result"
+            && self.subtype == "success"
+            && !self.is_error
+            && self.stop_reason.as_deref() == Some("end_turn")
+            && !matches!(self.intent, Intent::Shell { .. })
+    }
     /// Text from a native model is never parsed as a command.
     pub fn answer(text: String) -> Result<Self, String> {
         if text.trim().is_empty() || text.contains('\u{fffd}') || text.len() > 1_048_576 {
@@ -429,6 +458,7 @@ impl Completion {
     fn native(intent: Intent, result: String) -> Self {
         Self {
             intent,
+            review_call: None,
             native_call: None,
             kind: "result".into(),
             subtype: "success".into(),
@@ -655,6 +685,9 @@ pub(crate) fn ask(
     stop: &AtomicBool,
     sink: Option<Sink>,
 ) -> Result<Completion, String> {
+    let reviewing = request.review.is_some();
+    let sink = if reviewing { None } else { sink };
+    let prompt = if reviewing { REVIEW } else { PROMPT };
     let model = request.model;
     let cwd = request.cwd;
     let consent = request.consent;
@@ -670,10 +703,18 @@ pub(crate) fn ask(
             if let Some(Consent::Fable(tier) | Consent::Workflows(Some(tier))) = consent {
                 fable::verify(Some(tier), fable::status(&cli, cwd, stop)?)?;
             }
-            ask_claude(Command::new(cli), model, cwd, request.encoded, stop, sink)
+            ask_claude(
+                Command::new(cli),
+                model,
+                cwd,
+                request.encoded,
+                stop,
+                sink,
+                prompt,
+            )
         }
         Provider::Ollama => ollama::ask(request, stop, sink),
-        Provider::OpenAI => codex::ask(model, request.encoded, stop, sink),
+        Provider::OpenAI => codex::ask(model, request.encoded, stop, sink, prompt),
         Provider::Api(_) | Provider::Direct(_) => api::ask(request, stop, sink),
         Provider::ChatGPT(_) | Provider::Studio => Err(model.provider.instructions().into()),
     }
@@ -686,6 +727,7 @@ pub(crate) fn ask_claude(
     bytes: Vec<u8>,
     stop: &AtomicBool,
     sink: Option<Sink>,
+    prompt: &str,
 ) -> Result<Completion, String> {
     // Legacy aliases must not be redirected to a billable Fable model by an environment override.
     for var in [
@@ -708,6 +750,9 @@ pub(crate) fn ask_claude(
             .arg("--settings")
             .arg(json!({"ultracode":true,"availableModels":[model.id]}).to_string())
             .args(["--allowedTools", "Workflow"]);
+    } else if prompt == REVIEW {
+        workspace = tempfile::tempdir().map_err(|e| format!("Reviewer workspace: {e}"))?;
+        cmd.current_dir(workspace.path());
     } else {
         cmd.current_dir(cwd);
     }
@@ -725,7 +770,7 @@ pub(crate) fn ask_claude(
         "--disable-slash-commands",
         "--no-session-persistence",
         "--system-prompt",
-        PROMPT,
+        prompt,
         "--verbose",
     ]);
     let watch = if !model.ultracode && sink.is_some() {

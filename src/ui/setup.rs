@@ -211,6 +211,9 @@ impl Molt {
         let welcome = self.blank_welcome_chat() && self.setup.blocked(model.provider).is_none();
         if welcome {
             let session = &mut self.chats[&self.active].session;
+            if session.model.provider != model.provider && session.policy == crate::Policy::Auto {
+                session.policy = crate::Policy::Manual;
+            }
             session.model = model.clone();
         }
         self.prefs.remember(&model);
@@ -376,6 +379,7 @@ impl Molt {
                 "Git not found · Install Git for branches and diffs."
             });
         }
+        self.reviewers(ui);
     }
 
     fn choose_default(&mut self, ui: &mut Ui) {

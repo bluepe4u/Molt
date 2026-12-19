@@ -197,12 +197,13 @@ pub(crate) fn risk_chips(ui: &mut Ui, hints: &[Risk]) {
     }
     let c = colors(!ui.visuals().dark_mode);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(5., 4.);
+        ui.spacing_mut().item_spacing = vec2(4., 2.);
+        ui.spacing_mut().interact_size.y = 18.;
         for hint in hints {
             let text =
                 ui.painter()
                     .layout_no_wrap(hint.label.into(), FontId::proportional(12.), c.ink);
-            let (rect, hit) = ui.allocate_exact_size(text.size() + vec2(14., 5.), Sense::hover());
+            let (rect, hit) = ui.allocate_exact_size(text.size() + vec2(10., 3.), Sense::hover());
             ui.painter().rect_filled(rect, 6., c.hover);
             ui.painter()
                 .galley(rect.center() - text.size() * 0.5, text, c.ink);
@@ -429,6 +430,9 @@ impl Molt {
                 );
                 if review {
                     editor_height = editor_height.min(124.);
+                }
+                if self.chats[&self.active].has_attachments() {
+                    editor_height += 26.;
                 }
                 let above = if let Some(hints) = &hints {
                     (284. + 26. * hints.len().div_ceil(3).min(5) as f32)
@@ -826,6 +830,19 @@ impl Molt {
                                 } else {
                                     "Command output"
                                 };
+                                if let Some(reason) =
+                                    idx.checked_sub(1).and_then(|i| history[i].auto_approval())
+                                {
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(format!("Auto-approved · {reason}"))
+                                                .size(12.)
+                                                .color(c.muted),
+                                        )
+                                        .wrap()
+                                        .selectable(true),
+                                    );
+                                }
                                 if reply::command_row(ui, title, elapsed, c) {
                                     ScrollArea::vertical()
                                         .id_salt("command-detail")
@@ -848,6 +865,7 @@ impl Molt {
                                         });
                                 }
                             }
+                            Role::Notice if entry.auto_approval().is_some() => (),
                             Role::Notice => {
                                 ui.add(
                                     Label::new(
@@ -1031,7 +1049,22 @@ impl Molt {
             Stroke::new(1. + 0.5 * focus, c.edge.lerp_to_gamma(c.faint, focus)),
             StrokeKind::Inside,
         );
-        let inner = r - layout::EDITOR_INSET;
+        let mut inner = r - layout::EDITOR_INSET;
+        let attached = &mut self.chats[&self.active].attachments;
+        if !chat_only && !attached.is_empty() {
+            let mut bar = space(ui, Rect::from_min_size(inner.min, vec2(inner.width(), 24.)));
+            let remove = bar
+                .horizontal(|ui| {
+                    ui.weak(format!("Attached text · {} bytes", attached.len()));
+                    ui.small_button("Remove attachments").clicked()
+                })
+                .inner;
+            if remove {
+                attached.clear();
+                self.dirty();
+            }
+            inner.min.y += 26.;
+        }
         if ui
             .interact(
                 inner,
@@ -1116,7 +1149,8 @@ impl Molt {
             && blocked.is_none()
             && !self.workspace_locked()
             && self.bench.confirm.is_none()
-            && !self.chats[&self.active].draft().trim().is_empty();
+            && (!self.chats[&self.active].draft().trim().is_empty()
+                || self.chats[&self.active].has_attachments());
         let attach = row(
             ui,
             "attach",
@@ -1147,6 +1181,8 @@ impl Molt {
             let w = &self.workers[&self.active];
             if w.stop.load(Ordering::Relaxed) {
                 "Stopping…".into()
+            } else if self.session().judging() {
+                "Reviewing script…".into()
             } else if w.shell {
                 "Running command…".into()
             } else {
@@ -1232,7 +1268,7 @@ impl Molt {
             self.work(ui.ctx(), View::Changes);
         }
         let rect = Rect::from_min_size(git.right_top() + vec2(3., 0.), vec2(policy_width, 26.));
-        let access = row(ui, "access", rect, !running);
+        let access = row(ui, "access", rect, !self.running(self.active));
         named_button(ui, &access, &format!("Approval mode: {}", policy.label()));
         let control = chip(ui, &access, reduced, c);
         let tint = if policy == crate::Policy::Manual {
@@ -2018,6 +2054,38 @@ mod tests {
         assert!(app.workers.is_empty());
     }
     #[test]
+    fn auto_is_explicit_checkpointed_and_escalates_in_activity() {
+        let (ctx, mut app) = fixture();
+        click(&mut app, &ctx, "Manual");
+        click(&mut app, &ctx, "Auto");
+        assert_eq!(app.session().policy, crate::Policy::Auto);
+        assert!(app.chats[0].checkpoint);
+        app.open(Dialog::Session);
+        click(&mut app, &ctx, "Auto boundaries…");
+        app.search = "No writes\nNo network".into();
+        click(&mut app, &ctx, "Save boundaries");
+        let s = &mut app.chats[0].session;
+        assert_eq!(s.boundaries, ["No writes", "No network"]);
+        s.submit("Auto fixture".into(), None);
+        assert!(
+            s.receive(Ok(Reply::Model(Completion::shell("sudo ls".into(), 5))))
+                .is_none()
+        );
+        app.activity();
+        click(&mut app, &ctx, "Needs you");
+        let out = frame(&mut app, &ctx, vec![]);
+        bounds(&out, "Needs you · Privilege, permissions or system change");
+        bounds(&out, "Waiting for your approval");
+        click(&mut app, &ctx, "Blocked");
+        assert_eq!(app.activity, Some(4));
+        assert!(app.session().review().is_some());
+        click(&mut app, &ctx, "Deny");
+        assert!(!app.busy());
+        let saved = serde_json::to_value(app.snapshot()).unwrap();
+        assert_eq!(saved["chats"][0]["session"]["policy"], "Ask");
+        assert!(saved["chats"][0].get("checkpoint").is_none());
+    }
+    #[test]
     fn anchored_picker_changes_provider_only_before_first_message() {
         let (ctx, mut app) = fixture();
         app.chats[0].session.policy = crate::Policy::Plan;
@@ -2517,7 +2585,7 @@ mod tests {
         frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
         assert!(app.dialog.is_none());
         assert_eq!(app.activity, Some(0));
-        click(&mut app, &ctx, "Needs review");
+        click(&mut app, &ctx, "Needs you");
         assert_eq!(app.activity, Some(2));
         assert!(app.workers.is_empty());
         assert_eq!(app.chats[0].draft, "do not send");
@@ -2734,7 +2802,8 @@ mod tests {
                 .contains("local-only fixture")
         );
         click(&mut app, &ctx, "Add text to draft");
-        assert!(app.chats[&idx].draft.contains("local-only fixture"));
+        assert!(app.chats[&idx].attachments.contains("local-only fixture"));
+        assert!(app.chats[&idx].draft.is_empty());
         assert!(app.workers.is_empty());
     }
     #[test]

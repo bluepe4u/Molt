@@ -20,13 +20,12 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 - First-run setup, **Manage models** and Settings now open one Models page. See saved models, setup options and unverified access separately, compare plan and API billing, and choose a default without switching an open draft.
 - The model picker groups choices by billing route, prioritizes configured models over examples and keeps search and management controls in place as results narrow.
 
-- Settings now puts new-chat defaults and command review rules in General. Removed placeholder controls for notifications, suggestions, editors, MCP servers, Skills and Git remotes.
+- Settings now puts new-chat defaults and command review rules in General. Removed placeholder controls for suggestions, editors, MCP servers, Skills and Git remotes.
 - Updated Appearance, grouped keyboard shortcuts by task and moved **Copy draft** to Context. Usage separates reported prices from estimates and shows each model’s share of tokens. About now distinguishes temporary windows from saved profiles.
 - Settings uses consistent controls, spacing and feedback in both themes. Direct API key actions fit the minimum window width.
 
 - In command review, enter a reason and choose **Deny and continue** to ask the same provider for another approach without running the script. **Deny** and **Esc** still end the request without sending a reason.
 - Choose **Edit** to change a proposed script. **Save for review** shows the exact replacement and requires a fresh **Run once**. History marks your edit, and the provider receives the edited script with its output.
-
 
 - Command reviews now highlight patterns such as force pushes, recursive deletes and running a download. Hover over a label or use a screen reader for details. These hints can miss hazards; always read the full script before choosing **Run once**.
 
@@ -35,6 +34,8 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 - **Manual** replaces Ask. In Settings → General, **Share project reads automatically** lets Manual answer supported reads without a click. It’s on for new profiles and off on upgrade. Old Auto inspect chats open in Manual. Every real shell script still requires a fresh decision.
 - **Plan** can read project files and Git information but cannot run shell scripts. **Chat only** uses a separate draft and conversation context without project data or tools. Existing Plan chats and the old Plan startup preference become Chat only.
 - Native reads now support common configuration and text files, line ranges, literal project search, and bounded Git status, diffs, log and commit statistics. Sensitive names are excluded; review the sharing setting before working with private projects.
+
+- **Auto** can run scripts without a click after a separate review on the chat’s connection. It enables checkpoints and can incur extra charges. Set restrictions in the conversation menu and choose reviewers in Settings → Models. Activity shows **Blocked** and **Needs you**. **Manual** (formerly Ask) stays the default; Auto resets on restart and fork.
 
 - Settings Close now works even when the page is scrolled. Tab reaches named controls in order, and dismissing a menu or dialog returns focus to the message, terminal input or Deny during command review.
 

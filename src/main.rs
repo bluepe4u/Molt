@@ -50,6 +50,8 @@ struct Chat {
     queued: Option<String>,
     #[serde(default)]
     chat_only_draft: String,
+    #[serde(default)]
+    attachments: String,
     elapsed: Duration,
     title: String,
     pinned: bool,
@@ -79,6 +81,7 @@ impl Chat {
             draft: String::new(),
             queued: None,
             chat_only_draft: String::new(),
+            attachments: String::new(),
             elapsed: Duration::ZERO,
             title: String::new(),
             pinned: false,
@@ -133,7 +136,17 @@ impl Chat {
         }
     }
     fn has_draft(&self) -> bool {
-        !self.draft.is_empty() || !self.chat_only_draft.is_empty()
+        !self.draft.is_empty() || !self.chat_only_draft.is_empty() || !self.attachments.is_empty()
+    }
+    fn has_attachments(&self) -> bool {
+        self.session.policy != Policy::ChatOnly && !self.attachments.is_empty()
+    }
+    fn message(&self) -> String {
+        if self.has_attachments() {
+            format!("{}{}", self.draft, self.attachments)
+        } else {
+            self.draft().clone()
+        }
     }
     fn title(&self) -> &str {
         if !self.title.is_empty() {
@@ -172,6 +185,8 @@ struct Preferences {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     chatgpt: Vec<PreviewChoice>,
     #[serde(default)]
+    reviewers: Vec<Model>,
+    #[serde(default)]
     favorites: Vec<Model>,
     #[serde(default)]
     recent: Vec<Model>,
@@ -194,6 +209,7 @@ impl Default for Preferences {
             budget: 0,
             gateways: vec![],
             chatgpt: vec![],
+            reviewers: vec![],
             favorites: vec![],
             recent: vec![],
             compact: false,
@@ -211,6 +227,12 @@ impl Preferences {
             Policy::Manual
         }
     }
+    fn reviewer_id(&self, provider: provider::Provider) -> Option<&str> {
+        self.reviewers
+            .iter()
+            .find(|m| m.provider == provider)
+            .map(|m| m.id.as_str())
+    }
     fn enabled(&self, model: &Model) -> bool {
         if model.provider.retired() {
             return false;
@@ -220,6 +242,7 @@ impl Preferences {
                 || self.gateways.iter().any(|m| m.same_route_model(model)))
     }
     fn forget_gateway(&mut self, model: &Model) {
+        self.reviewers.retain(|m| !m.same_route_model(model));
         self.gateways.retain(|m| !m.same_route_model(model));
         self.recent.retain(|m| !m.same_route_model(model));
         self.favorites.retain(|m| !m.same_route_model(model));
@@ -265,6 +288,7 @@ enum Dialog {
     Actions,
     Rename,
     Snooze,
+    Boundaries,
     Session,
     Model,
     Project,
@@ -441,6 +465,8 @@ impl Molt {
                 && c.session.cwd() == cwd
                 && c.session.history.is_empty()
                 && !c.has_draft()
+                && c.session.boundaries.is_empty()
+                && c.session.policy != Policy::Auto
                 && c.title.is_empty()
         }) {
             chat.id
@@ -557,7 +583,8 @@ impl Molt {
         }
         let chat = &mut self.chats[&id];
         let text = chat.queued.as_ref().unwrap_or_else(|| chat.draft());
-        if text.trim().is_empty() {
+        let attach = delivery != Delivery::Queued && chat.has_attachments();
+        if text.trim().is_empty() && !attach {
             return false;
         }
         self.prefs.remember(&chat.session.model);
@@ -565,9 +592,19 @@ impl Molt {
             .queued
             .take()
             .unwrap_or_else(|| std::mem::take(chat.draft_mut()));
+        let attachments = if attach {
+            std::mem::take(&mut chat.attachments)
+        } else {
+            String::new()
+        };
+        chat.session.reviewer_id = self
+            .prefs
+            .reviewer_id(chat.session.model.provider)
+            .map(str::to_owned);
+        chat.session.task_worktree = chat.tree.is_some();
         let job = chat
             .session
-            .submit_with_reads(text, consent, self.prefs.share_reads);
+            .submit_turn(text, &attachments, consent, self.prefs.share_reads);
         self.launch(ctx, id, job);
         if delivery == Delivery::Background {
             self.new_chat(self.chats[&id].session.cwd().to_owned());
@@ -591,7 +628,7 @@ impl Molt {
         let flag = stop.clone();
         let ctx = ctx.clone();
         let chat = &self.chats[&id];
-        let protected = shell && chat.checkpoint;
+        let protected = shell && (chat.checkpoint || chat.session.policy == Policy::Auto);
         let root = chat.session.cwd().to_owned();
         let vault = self.store.as_ref().map(|s| s.root.clone());
         // Never put the user's first prompt (the implicit chat title) in the file journal.
@@ -685,11 +722,14 @@ impl Molt {
                 self.interrupted
                     .insert(id, std::mem::take(&mut worker.preview));
             }
+            // Recheck exclusive access at the moment a reviewer finishes.
+            let writer_busy = self.chats[&id].session.judging()
+                && (self.workspace_locked_for(id) || self.writer_at(self.chats[&id].session.cwd()));
             let chat = &mut self.chats[&id];
             if result.is_err() {
                 chat.cancel_steer();
             }
-            if let Some(job) = chat.session.receive(result) {
+            if let Some(job) = chat.session.receive_with_writer(result, writer_busy) {
                 self.launch(ctx, id, job)
             } else {
                 if chat.session.review().is_none() && chat.queued.is_some() {
@@ -748,10 +788,14 @@ impl Molt {
                 .is_some_and(|w| w.touches(chat.session.cwd()))
     }
     fn writer(&self) -> bool {
-        self.bench.terminals.active(self.session().cwd())
-            || self.workers.iter().any(|(i, w)| {
-                w.shell && workbench::overlaps(self.chats[i].session.cwd(), self.session().cwd())
-            })
+        self.writer_at(self.session().cwd())
+    }
+    fn writer_at(&self, root: &std::path::Path) -> bool {
+        self.bench.terminals.active(root)
+            || self
+                .workers
+                .iter()
+                .any(|(i, w)| w.shell && workbench::overlaps(self.chats[i].session.cwd(), root))
     }
     fn occupied(&self, path: &std::path::Path) -> bool {
         self.bench.terminals.active(path)
@@ -773,7 +817,7 @@ impl Molt {
                 .panel(ui, &mut self.chats[&self.active], vault.as_deref(), blocked)
             && self.session().policy != Policy::ChatOnly
         {
-            self.chats[&self.active].draft.push_str(&text);
+            self.chats[&self.active].attachments.push_str(&text);
             self.focus = true;
             self.dirty();
         }

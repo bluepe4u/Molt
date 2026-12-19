@@ -6,6 +6,9 @@ for feature in shell_tool unified_exec shell_snapshot multi_agent multi_agent_v2
     [[ " $* " == *" --disable $feature "* ]]
 done
 [[ $* == *'model_reasoning_effort="high"'* && $* == *'developer_instructions='*Molt* && $* != *'offline task'* ]]
+if [[ $REVIEW == yes ]]; then
+    [[ $* == *'independent shell reviewer'* && $* != *MOLT_TRANSCRIPT* ]]
+fi
 [[ $(cat) == 'offline task' ]]
 printf '%s' "$FRAME"
 exit "$0"

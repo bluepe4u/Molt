@@ -20,6 +20,13 @@ pub enum Protocol {
     Gemini,
 }
 impl Protocol {
+    pub(super) fn default_reviewer(self) -> &'static str {
+        match self {
+            Self::Anthropic => "claude-haiku-5-5",
+            Self::OpenAI => "gpt-6-luna",
+            Self::Gemini => "gemini-3.5-flash-lite",
+        }
+    }
     pub const ALL: [Self; 3] = [Self::Anthropic, Self::OpenAI, Self::Gemini];
     pub fn name(self) -> &'static str {
         match self {
@@ -202,15 +209,23 @@ fn history(protocol: Protocol, model: &Model, input: &Input) -> Vec<Value> {
 fn encode(
     protocol: Protocol,
     model: &Model,
-    input: &Input,
+    request: &Request<'_>,
     streaming: bool,
 ) -> Result<Vec<u8>, String> {
-    let messages = history(protocol, model, input);
-    let tools = input.mode != Policy::ChatOnly.label();
+    let (prompt, messages, tools) = if request.review.is_some() {
+        let text = std::str::from_utf8(&request.encoded).map_err(|_| INVALID)?;
+        (REVIEW, vec![message(protocol, false, text)], false)
+    } else {
+        (
+            RUNTIME,
+            history(protocol, model, request.input),
+            request.input.mode != Policy::ChatOnly.label(),
+        )
+    };
     let mut data = match protocol {
-        Protocol::Anthropic => messages::body(&model.id, messages, tools),
-        Protocol::OpenAI => responses::body(&model.id, messages, tools),
-        Protocol::Gemini => gemini::body(messages, tools),
+        Protocol::Anthropic => messages::body(&model.id, messages, tools, prompt),
+        Protocol::OpenAI => responses::body(&model.id, messages, tools, prompt),
+        Protocol::Gemini => gemini::body(messages, tools, prompt),
     };
     if streaming && protocol != Protocol::Gemini {
         data["stream"] = true.into();
@@ -243,7 +258,7 @@ pub(super) fn ask(
         return Err("API destination not confirmed.".into());
     }
     let protocol = model.provider.protocol().ok_or("No native API selected")?;
-    let body = encode(protocol, model, request.input, sink.is_some())?;
+    let body = encode(protocol, model, &request, sink.is_some())?;
     let text = match model.provider {
         Provider::Direct(p) => hosted::send(p, &model.id, body, stop, sink)?,
         Provider::Api(g) => transport::gateway(g, &model.id, body, stop, sink)?,
@@ -383,7 +398,7 @@ mod tests {
         let saved = serde_json::to_string(&s).unwrap();
         assert!(!saved.contains("private-signature") && !saved.contains("internal reasoning"));
         job.run_with(&AtomicBool::new(false), |req, _| {
-            let data: Value = serde_json::from_slice(&encode(p, &m, req.input, false)?).unwrap();
+            let data: Value = serde_json::from_slice(&encode(p, &m, &req, false)?).unwrap();
             assert_eq!(
                 data["messages"][1]["content"][0]["signature"],
                 "private-signature"

@@ -198,7 +198,12 @@ impl Molt {
             });
         });
         ui.separator();
-        if let Some(tab) = segments(ui, &["Running", "Failed", "Needs review", "All"], filter) {
+        ui.add_space(4.);
+        if let Some(tab) = segments(
+            ui,
+            &["Running", "Failed", "Needs you", "All", "Blocked"],
+            filter,
+        ) {
             self.activity = Some(tab);
         }
         ui.add_space(gap::XS);
@@ -214,6 +219,7 @@ impl Molt {
                         0 => self.running(id),
                         1 => chat.failed(),
                         2 => chat.needs_review(),
+                        4 => chat.session.blocked(),
                         _ => true,
                     }
             })
@@ -241,6 +247,7 @@ impl Molt {
                     "Command reviews and queued turns awaiting confirmation appear here.",
                 ),
                 ("No activity yet", "Start a conversation to see it here."),
+                ("No auto review blocks", "Blocked commands appear here."),
             ][filter];
             ui.add_space(44.);
             empty_state(ui, Icon::Activity, title, hint);

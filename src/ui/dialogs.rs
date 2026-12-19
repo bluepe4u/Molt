@@ -83,15 +83,16 @@ impl Molt {
         let (w, h): (f32, f32) = match dialog {
             Dialog::Settings => (1120., 800.),
             Dialog::Search => (650., 620.),
-            Dialog::ConfirmTurn => (450., 410.),
+            Dialog::ConfirmTurn => (470., 490.),
+            Dialog::Boundaries => (420., 330.),
             Dialog::Model => ((screen.width() * 0.32).clamp(340., 420.), 520.),
             Dialog::Project => (320., 260.),
             Dialog::Plan => (346., 458.),
-            Dialog::Policy => (360., 310.),
+            Dialog::Policy => (390., 500.),
             Dialog::Rename => (325., 160.),
             Dialog::Snooze => (260., 220.),
             Dialog::Actions => (272., 278.),
-            Dialog::Session => (242., 322.),
+            Dialog::Session => (242., 360.),
         };
         let width = w.min(screen.width() - 36.);
         let height = h.min(screen.height() - 36.);
@@ -189,6 +190,11 @@ impl Molt {
                     && (!locked || picked.provider == old_model.provider)
                 {
                     let session = &mut self.chats[&self.active].session;
+                    if picked.provider != old_model.provider
+                        && matches!(session.policy, Policy::Auto)
+                    {
+                        session.policy = Policy::Manual;
+                    }
                     let toggled =
                         picked.ultracode != old_model.ultracode && picked.id == old_model.id;
                     if self.setup.blocked(picked.provider).is_none() {
@@ -297,6 +303,12 @@ impl Molt {
             Delivery::Here => (),
         }
         ui.add_space(6.);
+        if self.chats[&self.active].session.policy == Policy::Auto {
+            let route = check.model.provider;
+            if let Some(reviewer) = route.reviewer(self.prefs.reviewer_id(route)) {
+                ui.label(format!("Includes up to 32 extra auto-review calls to {} on this connection. Shares your messages, boundaries and proposed scripts. Approved scripts run without asking.", reviewer.id));
+            }
+        }
         let ultra = check.model.ultracode;
         if ultra {
             ui.strong(format!(
@@ -315,7 +327,7 @@ impl Molt {
                     "Reasoning: {} · Separate API billing",
                     effort_name(&check.model.effort)
                 ));
-                ui.label("Send the working context, attachments and subsequent tool results with your saved API key? This does not use your subscription. Up to 32 requests for this turn; no spending cap.");
+                ui.label("Send the working context, attachments and subsequent tool results with your saved API key? This does not use your subscription. Up to 32 agent requests for this turn; no spending cap.");
                 ui.weak("Each shell script still needs its own approval.");
                 Some((Consent::Direct(p), "Send via direct API"))
             }
@@ -326,7 +338,7 @@ impl Molt {
                 ));
                 ui.monospace(format!("http://127.0.0.1:{}", gateway.port));
                 ui.label("Send this chat’s working context, attachments and subsequent tool results to this gateway? The gateway controls upstream routing and charges. This is not a subscription request.");
-                ui.weak("Allow this message and its follow-ups only (up to 32 requests). Each shell script still needs its own approval.");
+                ui.weak("Allow this message and its follow-ups only (up to 32 agent requests). Each shell script still needs its own approval.");
                 Some((Consent::Api(gateway), "Send via API this turn"))
             }
             _ if !check.model.is_fable() => Some((Consent::Workflows(None), "Allow for this turn")),
@@ -431,9 +443,14 @@ impl Molt {
             }
             Dialog::Policy => {
                 ui.weak("Command approvals");
-                for mode in [Policy::Manual, Policy::Plan, Policy::ChatOnly] {
-                    if item(ui, mode.label(), "", self.session().policy == mode).clicked() {
+                for mode in [Policy::Manual, Policy::Auto, Policy::Plan, Policy::ChatOnly] {
+                    if item(ui, mode.label(), "", self.session().policy == mode).clicked()
+                        && !self.running(self.active)
+                    {
                         self.chats[&self.active].session.policy = mode;
+                        if mode == Policy::Auto {
+                            self.chats[&self.active].checkpoint = true;
+                        }
                         self.dirty();
                         ui.close();
                     }
@@ -441,6 +458,19 @@ impl Molt {
                         Label::new(RichText::new(mode.description(self.prefs.share_reads)).weak())
                             .wrap(),
                     );
+                    if mode == Policy::Auto {
+                        let route = self.session().model.provider;
+                        if let Some(reviewer) = route.reviewer(self.prefs.reviewer_id(route)) {
+                            ui.weak(format!(
+                                "{} · {} · Edit boundaries in the conversation menu.",
+                                route.name(),
+                                reviewer.id
+                            ));
+                        }
+                        if route == provider::Provider::Ollama {
+                            ui.colored_label(CORAL, "Small local models are weak reviewers.");
+                        }
+                    }
                 }
                 ui.separator();
                 ui.weak("Approval covers the entire script, including child processes. Molt is not a sandbox.");
@@ -506,6 +536,40 @@ impl Molt {
                     }
                 }
             }
+            Dialog::Boundaries => {
+                let idx = self.overlay.session.unwrap_or(self.active);
+                ui.strong("Auto review boundaries");
+                ui.weak("One restriction per line. Sent only to the reviewer for this conversation. These are instructions, not a sandbox.");
+                let editor = ui.add(
+                    TextEdit::multiline(&mut self.search)
+                        .desired_rows(7)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Do not change dependencies"),
+                );
+                let editor = named_input(editor, "Auto review boundaries");
+                if !std::mem::replace(&mut self.overlay.input_initialized, true) {
+                    editor.request_focus();
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(!self.running(idx), Button::new("Save boundaries"))
+                        .clicked()
+                    {
+                        self.chats[&idx].session.boundaries = self
+                            .search
+                            .lines()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect();
+                        self.dirty();
+                        ui.close();
+                    }
+                });
+            }
             Dialog::Rename => {
                 let count = self.overlay.targets.len();
                 if count > 1 {
@@ -562,6 +626,17 @@ impl Molt {
                 chat.session.cwd().display()
             ));
         ui.separator();
+        if ui
+            .add_enabled_ui(!busy, |ui| {
+                action(ui, Icon::Shield, "Auto boundaries…").clicked()
+            })
+            .inner
+        {
+            self.open(Dialog::Boundaries);
+            self.overlay.session = Some(id);
+            self.search = self.chats[&id].session.boundaries.join("\n");
+            return;
+        }
         if action(ui, Icon::Pencil, "Rename").clicked() {
             self.open(Dialog::Rename);
             self.overlay.session = Some(id);

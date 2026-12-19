@@ -22,7 +22,7 @@ Molt independently implements that approach. Instead of following a prescribed p
 
 - **A native Rust runtime.** The [harness](src/lib.rs) runs with or without the desktop. To simplify packaging and updates, Molt bundles the harness and desktop in one executable. There’s no Electron runtime or Python service to ship.
 - **A smaller desktop footprint.** In a [matched macOS arm64 idle test](docs/performance.md#idle-retest--selected-theme-pinned), Molt 0.7 development averaged **108 MiB** of summed RSS versus **494 MiB** for Freehand 0.1.5, including helper processes. This measures idle memory, not inference speed or cost.
-- **Review before execution.** Check the exact shell script and working directory every time, even on a repeat. Approved scripts run with your permissions. [Review is not a sandbox.](#command-approvals)
+- **Review before execution.** Manual asks you to check each exact script and working directory, even on a repeat. Opt-in Auto delegates individual decisions to a separate reviewer. Approved scripts run with your permissions. [Review is not a sandbox.](#command-approvals)
 
 > **0.8.0 · In development.** Build from source or [verify a native test package](docs/install.md). The macOS arm64 build has been tested locally. [CI](https://github.com/bluepe4u/Molt/actions) targets macOS, Windows and Linux. [Automated desktop interactions](docs/performance.md#desktop-qualification--07-development) passed on all three. Manual platform checks and live provider qualification remain open. CI packages are for testing, not signed releases.
 
@@ -103,7 +103,7 @@ Molt owns the loop, not the window or the model provider. It sends the working c
 
 | Route | Who does what? |
 | --- | --- |
-| **Direct · Ollama** | Molt sends native chat messages and a single `shell` function to the local endpoint. Use a model supporting tools for Manual or Plan. Chat only sends no tool definition. Text that looks like JSON is still an answer. |
+| **Direct · Ollama** | Molt sends native chat messages and a single `shell` function to the local endpoint. Use a model supporting tools for Manual, Auto or Plan. Chat only sends no tool definition. Text that looks like JSON is still an answer. |
 | **Native API · [Direct HTTPS](docs/direct-api.md)** | Molt sends Anthropic Messages, OpenAI Responses or Gemini generateContent over verified HTTPS. A separate OS-stored API key and explicit per-turn confirmation are required. |
 | **Native API · [local gateway](docs/api-gateways.md)** | You supply a trusted gateway for upstream access. No subscription fallback; no OS-stored key is sent to a gateway. |
 | **Subscription bridge · Codex** | The official Codex CLI handles ChatGPT sign-in and inference. Molt checks login type before each request and rejects native tool events. |
@@ -144,7 +144,7 @@ Hover over a row to star it, or use **⌘D / Ctrl+D** on the highlighted result.
 
 Saved and built-in catalogs are not proof of access. A fresh install starts with Sonnet 5.5 at High. Older chats keep their saved aliases or exact model IDs. If the CLI rejects a version, choose one your account supports; Molt won’t retry with another model.
 
-**Fable billing on the Claude Code route.** [Claude Code print mode can spend usage credits without prompting](https://code.claude.com/docs/en/model-config#fable-and-usage-credits). Molt checks `claude auth status --json` before sending. **Max** users review their subscription route. **Pro** users must explicitly choose **Use credits for this turn**. Consent covers that message and its follow-ups (up to 32 Molt requests, excluding internal workflow calls), not the next message or any shell command. Cancel keeps the draft. Molt rechecks the tier before each call and blocks unverified plans, changed tiers and ambiguous API overrides. Claude controls actual limits, extra usage and charges; Molt cannot check a credit balance.
+**Fable billing on the Claude Code route.** [Claude Code print mode can spend usage credits without prompting](https://code.claude.com/docs/en/model-config#fable-and-usage-credits). Molt checks `claude auth status --json` before sending. **Max** users review their subscription route. **Pro** users must explicitly choose **Use credits for this turn**. Consent covers that message and its follow-ups (up to 32 agent requests plus up to 32 non-Fable Auto reviews, excluding internal workflow calls), not the next message or any shell command. Cancel keeps the draft. Molt rechecks the tier before each call and blocks unverified plans, changed tiers and ambiguous API overrides. Claude controls actual limits, extra usage and charges; Molt cannot check a credit balance.
 
 <details>
 <summary>See the Pro confirmation with a simulated account</summary>
@@ -215,12 +215,17 @@ Neither action sends a prompt or starts a model. No polling. Refresh after switc
 | Mode | What the model can do without a prompt |
 | --- | --- |
 | **Manual** · default | Share supported native reads when **Settings → General → Share project reads automatically** is on. Otherwise review every proposal. Every actual shell invocation needs a fresh **Run once** decision, even for an identical repeat. |
+| **Auto** · opt-in | Run a proposed script without asking you only after a separate reviewer approves that exact call. Enables checkpoints. Resets to Manual on restart and fork. |
 | **Plan** | Share supported native project reads, regardless of the Manual setting. No shell execution. |
 | **Chat only** | Use a separate draft and the current Chat only exchange, not prior project context, attachments or the project path. No tools. |
 
 Automatic sharing in Manual is **on for new desktop profiles, off on upgrade**. Old Ask and Auto inspect chats open in Manual; old Plan chats and the old startup option become Chat only. Switch back to Manual or Plan to access a previously attached draft. Chat only starts fresh after restart or a project-enabled turn. The visible transcript stays intact.
 
 [Native reads](docs/implementation.md#native-project-reads) include `pwd`, `ls`, `cat`, `head`, `tail`, a single `sed` line range, literal `grep` search, and selected Git status, diff, log and show requests. Molt answers exact forms without evaluating a shell script. File names are filtered, **not** file contents or commit messages. Use Chat only for sensitive projects.
+
+In **Auto**, set **Auto boundaries…** in the conversation menu and pick a reviewer in **Settings → Models**. It uses the same connection and receives your messages, restrictions, exact proposal and folder details, not attachments, program results or editable context. Reviews may cost extra. The reviewer can make mistakes, especially with a small local model. Use Manual for sensitive work. Auto needs a working checkpoint store and eligible tracked files.
+
+**Activity → Needs you** shows scripts requiring personal review, including flagged operations and failed or interrupted reviews. **Blocked** shows chats with reviewer refusals. A refusal returns a reason to the agent without running anything. After three consecutive blocks or 20 total, the chat switches to Manual.
 
 A completed script's status and output go back to the selected provider. Output is capped at 32 KiB per stream. **Stop** or **Esc** cancels the active task or denies a pending review. Editing working context cannot grant approval or rewrite the visible transcript.
 

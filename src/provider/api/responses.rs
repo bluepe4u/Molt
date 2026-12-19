@@ -1,7 +1,7 @@
 use super::*;
 
-pub(super) fn body(model: &str, input: Vec<Value>, tools: bool) -> Value {
-    let mut data = json!({"model":model,"instructions":RUNTIME,"input":input,"store":false,"stream":false,"include":["reasoning.encrypted_content"]});
+pub(super) fn body(model: &str, input: Vec<Value>, tools: bool, prompt: &str) -> Value {
+    let mut data = json!({"model":model,"instructions":prompt,"input":input,"store":false,"stream":false,"include":["reasoning.encrypted_content"]});
     if tools {
         data["tools"] = json!([{"type":"function","name":"shell","description":DESCRIPTION,"parameters":parameters(),"strict":true}]);
         data["parallel_tool_calls"] = false.into();

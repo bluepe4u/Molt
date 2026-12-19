@@ -14,6 +14,8 @@ const TOO_LARGE: &str = "Context edit too large. Previous context retained.";
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Transcript {
+    // A block reason is returned to the agent but not copied into editable data.
+    #[serde(serialize_with = "super::save_history")]
     pub items: Vec<Entry>,
 }
 

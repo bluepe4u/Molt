@@ -88,13 +88,14 @@ pub(super) fn ask(
     bytes: Vec<u8>,
     stop: &AtomicBool,
     sink: Option<Sink>,
+    prompt: &str,
 ) -> Result<Completion, String> {
     let cli = executable("codex")?;
     let dir = tempfile::tempdir().map_err(|e| format!("Codex temporary workspace: {e}"))?;
     if status(child(&cli, dir.path()), stop) != CodexStatus::Connected {
         return Err(Provider::OpenAI.instructions().into());
     }
-    run(child(&cli, dir.path()), model, bytes, stop, sink)
+    run(child(&cli, dir.path()), model, bytes, stop, sink, prompt)
 }
 fn chatgpt(out: &str, err: &str) -> bool {
     matches!(
@@ -108,6 +109,7 @@ fn run(
     bytes: Vec<u8>,
     stop: &AtomicBool,
     sink: Option<Sink>,
+    prompt: &str,
 ) -> Result<Completion, String> {
     cmd.args([
         "exec",
@@ -133,7 +135,7 @@ fn run(
         cmd.args(["-c", option]);
     }
     cmd.arg("-c")
-        .arg(format!("developer_instructions={}", json!(PROMPT)));
+        .arg(format!("developer_instructions={}", json!(prompt)));
     if model.effort != "auto" {
         cmd.arg("-c")
             .arg(format!("model_reasoning_effort={}", json!(model.effort)));
@@ -243,6 +245,7 @@ fn parse(text: &str, model: &str) -> Result<Completion, String> {
             Event::End { usage } if started && events.next().is_none() => {
                 return Ok(Completion {
                     intent: Intent::Bridge,
+                    review_call: None,
                     native_call: None,
                     kind: "result".into(),
                     subtype: "success".into(),
@@ -344,21 +347,25 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn offline_exec_protects_shell_and_passes_model_on_argv_only() {
-        for code in ["0", "1"] {
+        for (code, prompt) in [("0", PROMPT), ("1", PROMPT), ("0", REVIEW)] {
             let mut cmd = Command::new("/bin/bash");
-            cmd.env_remove("BASH_ENV").env("FRAME", FRAME).args([
-                "--noprofile",
-                "--norc",
-                "-c",
-                include_str!("../../tests/codex-fixture.sh"),
-                code,
-            ]);
+            cmd.env_remove("BASH_ENV")
+                .env("REVIEW", if prompt == REVIEW { "yes" } else { "no" })
+                .env("FRAME", FRAME)
+                .args([
+                    "--noprofile",
+                    "--norc",
+                    "-c",
+                    include_str!("../../tests/codex-fixture.sh"),
+                    code,
+                ]);
             let reply = run(
                 cmd,
                 &Model::new(Provider::OpenAI),
                 b"offline task".to_vec(),
                 &AtomicBool::new(false),
                 None,
+                prompt,
             );
             assert_eq!(reply.is_ok(), code == "0");
         }
