@@ -25,7 +25,7 @@ const steps = text.trim().split(/\r?\n\r?\n/).slice(1).map(cue => ({
 <p>Native desktop with simulated replies and test output. Captions only.</p>
 <div id="film" hidden>
   <div class="player">
-    <video controls playsinline preload="none" poster={poster} width="1600" height="1000" aria-label="Harbor: review a test and inspect the next model input">
+    <video controls muted playsinline preload="none" poster={poster} width="1600" height="1000" aria-label="Harbor: review a test and inspect the next model input">
       <source src={`${base}harbor.mp4`} type="video/mp4" />
       <source src={`${base}harbor.webm`} type="video/webm" />
       <track kind="captions" src={captions} srclang="en" label="English" default />
@@ -63,6 +63,19 @@ const steps = text.trim().split(/\r?\n\r?\n/).slice(1).map(cue => ({
   video.addEventListener('webkitendfullscreen', () => fullscreen(false));
   const gallery = document.getElementById('gallery')!;
   video.addEventListener('error', () => { film.querySelector('p')!.hidden = false; });
+  // Pages can return 200 instead of 206 for range requests. Buffer the small
+  // silent clip once on demand so all browsers can seek locally.
+  async function bufferClip() {
+    const source = Array.from(video.querySelectorAll('source')).find(s => video.canPlayType(s.type));
+    if (!source) return;
+    try {
+      const response = await fetch(source.src);
+      if (response.ok) video.src = URL.createObjectURL(await response.blob());
+    } catch {
+      // Leave the native source list available for direct playback.
+    }
+  }
+  let clip: Promise<void> | undefined;
   toggle.hidden = false;
   toggle.onclick = () => {
     const show = film.hidden;
@@ -72,8 +85,10 @@ const steps = text.trim().split(/\r?\n\r?\n/).slice(1).map(cue => ({
     toggle.querySelector('span')!.textContent = show ? 'Back to screenshots' : 'Watch Harbor · 0:40';
     if (show) {
       document.querySelector<HTMLDetailsElement>('#walkthrough details')!.open = false;
-      // Native controls remain available if the browser blocks scripted playback.
-      video.play().catch(() => {});
+      clip ??= bufferClip();
+      clip.then(() => {
+        if (!film.hidden) video.play().catch(() => {});
+      });
       document.getElementById('walkthrough')!.scrollIntoView({ block: 'start' });
     } else {
       video.pause();

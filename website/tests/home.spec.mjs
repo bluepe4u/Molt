@@ -273,6 +273,11 @@ test('all architecture icons are embedded and decode on a phone', async ({ page 
 
 test('inline captions follow the video when native subtitles are unavailable', async ({ page }) => {
   await page.setViewportSize({ width: 440, height: 956 });
+  // Reproduce a static host without byte-range support.
+  await page.route(/\.(mp4|webm)$/, async route => {
+    const response = await route.fetch({ headers: { range: undefined } });
+    await route.fulfill({ status: 200, body: await response.body(), contentType: response.headers()['content-type'] });
+  });
   await page.route('**/*.vtt*', route => route.abort());
   await page.goto('/#walkthrough');
   await page.locator('#walkthrough button').click();
