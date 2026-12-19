@@ -91,7 +91,7 @@ def install(server, port):
             raise RuntimeError('Isolated Ollama stopped')
         req = http.Request(f'http://127.0.0.1:{port}/api/{path}', body,
                            {'Content-Type': 'application/json'})
-        with opener.open(req, timeout=15) as reply:
+        with opener.open(req, timeout=90 if path == 'version' else 15) as reply:
             return reply.read()
 
     for _ in range(100):
