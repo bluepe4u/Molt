@@ -1,6 +1,6 @@
 [package]
 name = "molt"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "MIT"
 description = "A native, approval-first, one-shell desktop agent"
@@ -8,7 +8,7 @@ repository = "https://github.com/bluepe4u/Molt"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:eframe", "dep:rfd", "dep:sha2"]
+desktop = ["dep:eframe", "dep:rfd", "dep:sha2", "dep:portable-pty", "dep:vt100", "dep:windows-sys", "dep:base64"]
 
 [[bin]]
 name = "molt"
@@ -16,6 +16,8 @@ path = "src/main.rs"
 required-features = ["desktop"]
 
 [dependencies]
+portable-pty = { version = "0.9", optional = true }
+vt100 = { version = "0.18.1", default-features = false, optional = true }
 sha2 = { version = "0.10.9", optional = true }
 eframe = { optional = true, version = "0.33.3", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 process-wrap = { version = "11.1", features = ["std"] }
@@ -31,6 +33,8 @@ tokio = { version = "1", features = ["rt", "time", "macros"] }
 keyring = { version = "3.6.3", features = ["apple-native"] }
 
 [target.'cfg(windows)'.dependencies]
+base64 = { version = "0.22", optional = true }
+windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 keyring = { version = "3.6.3", features = ["windows-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

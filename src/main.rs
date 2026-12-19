@@ -3,6 +3,7 @@ use molt::{agent, files, now, process, provider};
 mod art;
 mod live;
 mod store;
+mod terminal;
 mod ui;
 mod workbench;
 
@@ -511,6 +512,7 @@ impl Molt {
             }
             self.dirty();
         }
+        self.bench.terminals.poll();
         self.bench.poll(ctx);
         if let Some(result) = self.write.as_ref().and_then(workbench::Write::poll) {
             let source = self.write.take().unwrap().root;
@@ -525,15 +527,18 @@ impl Molt {
                 .is_some_and(|w| w.touches(self.session().cwd()))
     }
     fn writer(&self) -> bool {
-        self.workers.iter().any(|(i, w)| {
-            w.shell && workbench::overlaps(self.chats[*i].session.cwd(), self.session().cwd())
-        })
+        self.bench.terminals.active(self.session().cwd())
+            || self.workers.iter().any(|(i, w)| {
+                w.shell && workbench::overlaps(self.chats[*i].session.cwd(), self.session().cwd())
+            })
     }
     fn occupied(&self, path: &std::path::Path) -> bool {
-        self.chats
-            .iter()
-            .enumerate()
-            .any(|(i, c)| self.running(i) && workbench::overlaps(c.session.cwd(), path))
+        self.bench.terminals.active(path)
+            || self
+                .chats
+                .iter()
+                .enumerate()
+                .any(|(i, c)| self.running(i) && workbench::overlaps(c.session.cwd(), path))
     }
     fn workspace_panel(&mut self, ui: &mut Ui) {
         use workbench::Action;
@@ -553,6 +558,9 @@ impl Molt {
         }
         if let Some(action) = self.bench.submitted.take() {
             let unsafe_target = match &action {
+                Action::Terminal(folder, script) => {
+                    folder != &root || !agent::reviewable_script(script)
+                }
                 Action::Remove(tree, _) => {
                     self.occupied(&tree.parent)
                         || self.chats[self.active].tree.as_ref() != Some(tree)
@@ -567,7 +575,11 @@ impl Molt {
                 );
                 return;
             }
-            self.write = Some(workbench::Write::start(ui.ctx(), root, vault, action));
+            if let Action::Terminal(_, script) = action {
+                self.bench.terminals.start(ui.ctx(), root, script);
+            } else {
+                self.write = Some(workbench::Write::start(ui.ctx(), root, vault, action));
+            }
         }
     }
     fn complete_write(
@@ -602,6 +614,7 @@ impl Molt {
                 self.dirty();
             }
             Ok(Effect::Removed(tree)) => {
+                self.bench.terminals.forget(&root);
                 for chat in &mut self.chats {
                     if chat.session.cwd().starts_with(&root) {
                         chat.tree = None;
@@ -674,6 +687,7 @@ impl Drop for Molt {
         for w in self.workers.values() {
             w.stop.store(true, Ordering::Relaxed);
         }
+        self.bench.terminals.shutdown();
         self.overlay.shutdown();
         if let Some(write) = self.write.take() {
             let root = write.root.clone();

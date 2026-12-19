@@ -21,7 +21,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev
+          sudo apt-get install -y pkg-config libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libx11-dev libgl1-mesa-dev libgl1-mesa-dri xvfb xauth xdotool openbox
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       # The default runner shell is pwsh. Initialize the Windows PowerShell
@@ -34,3 +34,8 @@ jobs:
       - run: cargo test --locked --no-default-features
       - run: cargo test --locked
       - run: cargo build --release --locked
+      - name: Exercise release keyboard routing and window close under X11
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: |
+          xvfb-run -a -s '-screen 0 1600x1000x24' bash -c 'openbox & sleep 1; python3 scripts/smoke-x11.py'

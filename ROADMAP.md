@@ -1,6 +1,6 @@
 # Molt roadmap
 
-**Current: 0.6.0 in development · Recovery and parallel projects.**
+**0.7.0 · Developer workbench closed as an internal milestone. Next: 0.8.0 · Install and access.**
 
 Molt should let someone open a repository, understand a proposed change, authorize it once, inspect the result and recover if it goes wrong. It should cost little to leave the window open. The desktop and terminal host share a Rust runtime. The goal is to reproduce Freehand’s core control loop independently of any provider harness.
 
@@ -15,8 +15,9 @@ Molt should let someone open a repository, understand a proposed change, authori
 | 0.3.0 · Independent harness | Internal milestone, not released | GUI-free library, one-shell review, editable context and native Ollama tool requests. |
 | 0.4.0 · Provider contracts | Internal milestone, not released | Native Anthropic, OpenAI and Gemini protocols via direct HTTPS with OS credential storage or explicitly configured local gateways. |
 | 0.5.0 · Live conversations | Internal milestone, not released | Bounded desktop streaming, reviewed command output, input inspection, local exports and backup recovery. |
-| 0.6.0 · Recovery and parallel projects | Current source, not released | Opt-in checkpoints, per-file recovery, isolated task worktrees, conversation forks and Git hunk review. |
-| 0.7–0.9 · Daily use | Proposed sequence | Developer workbench, distribution and compatibility. |
+| 0.6.0 · Recovery and parallel projects | Internal milestone, not released | Opt-in checkpoints, per-file recovery, isolated task worktrees, conversation forks and Git hunk review. |
+| 0.7.0 · Developer workbench | Internal milestone, not released | Reviewed local PTY commands, Activity navigation, source previews and loopback browser handoff. |
+| 0.8–0.9 · Daily use | Proposed sequence | Distribution and compatibility. |
 | 1.0.0 · Stable desktop | Conditional on evidence | A supported workflow across Windows, Linux and macOS, with documented upgrade guarantees. |
 
 These are outcomes, not dates. A milestone is a scope boundary, not a promise to ship. A version in Cargo identifies the build; only a published release is available as a release. If 0.2 remains an internal milestone, do not manufacture a historical release when 0.3 starts.
@@ -86,7 +87,7 @@ Include a read-only preview of the next model input and attachments. Add recover
 
 **Implementation status:** the desktop has text deltas for ordinary Claude Code and Ollama, completed items for Codex, SSE for native HTTPS and loopback API routes, and complete replies for Ultracode. No partial output is actionable. Offline checks include the cancellation race, scrollback and restoration, backup replacement and an [810 × 580 replay against 0.2](docs/performance.md#offline-live-conversation-replay). Live-provider and three-platform qualification remain distinct. The replay is not an OS-level CPU/RAM acceptance result.
 
-## Now — 0.6.0 · Recovery and parallel projects
+## 0.6.0 · Recovery and parallel projects
 
 **User outcome:** isolate a task in a clean checkout, review exactly what changed, and recover an eligible file without discarding newer work.
 
@@ -96,11 +97,16 @@ Include a read-only preview of the next model input and attachments. Add recover
 
 **Exit test:** in disposable repositories, run two chats against separate worktrees, stop one, restart and inspect both diffs. Neither can approve the other's proposals. Refuse to overwrite newer edits and reject dirty cleanup, including ignored files. Verify that a committed rescue remains on its branch after cleanup. See [offline fixtures](src/workbench/acceptance.rs). Interactive native desktop checks remain separate from CI.
 
+## Completed — 0.7.0 · Developer workbench
+
+**User outcome:** run a local test or server without sharing terminal data with the model. Return through Activity, inspect referenced files on demand and open a chosen local port in the system browser. No embedded browser or resident preview service.
+
+**Exit test:** exercise Unix PTY and Windows ConPTY with real local processes, fresh review, resize, line input, interrupt, Stop and shutdown. Verify bounded scrollback, blocked overlapping writes, project switching, no model-to-terminal input or transcript sharing and no persistent execution state. [Process fixtures](src/terminal/tests.rs) and minimum-size desktop tests cover the automated checks. [Hosted qualification](docs/performance.md#desktop-qualification--07-development) passed automated window input, Ctrl+C delivery, Stop, browser handoff and quit on all three targets. The [idle retest](docs/performance.md#idle-retest--selected-theme-pinned) passed on hosted macOS after the cursor fix. Physical desktop sign-off and matched active comparisons remain open.
+
 ## Later — proposed feature milestones
 
 | Version | User outcome and scope | Exit test |
 | --- | --- | --- |
-| **0.7.0 · Developer workbench** | Add a person-operated terminal with bounded scrollback, resize, interrupt and clean shutdown. Keep its input and output separate from model context. Evaluate a local preview in the system browser, not a bundled browser runtime. | Exercise PTY/ConPTY on all targets. No model-to-terminal input path or automatic transcript sharing. Close the window and verify child cleanup and idle costs. Defer preview if it requires a resident service. |
 | **0.8.0 · Install and access** | Deliver native installable builds, provenance and checksums, signing/notarization where applicable, upgrade and uninstall instructions. Audit focus, contrast, screen-reader labels, scaling and motion. | Install on clean hosts without Rust. Complete setup, review, cancellation and upgrade by keyboard. Verify artifacts and preservation of user data; document provider prerequisites separately. |
 | **0.9.0 · Compatibility beta** | Freeze the proposed 1.0 user contracts. Test upgrades from every published storage format, long histories, provider failures and sustained concurrent use. Publish a supported OS/provider matrix and known limitations. | Run a full release rehearsal, including rollback from backup. Record repeated performance trials. Resolve data-loss, authorization and isolation defects before entering 1.0 release candidates. |
 

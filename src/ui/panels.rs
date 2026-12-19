@@ -34,10 +34,33 @@ pub(super) fn item(ui: &mut Ui, title: &str, detail: &str, selected: bool) -> Re
     hit.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// A shared, non-interactive empty-state header for the native drawers.
+pub(crate) fn empty_state(ui: &mut Ui, glyph: Icon, title: &str, hint: &str) {
+    let c = colors(!ui.visuals().dark_mode);
+    ui.vertical_centered(|ui| {
+        ui.spacing_mut().item_spacing.y = 7.;
+        let (tile, _) = ui.allocate_exact_size(Vec2::splat(42.), Sense::hover());
+        ui.painter().rect_filled(tile, 12., c.hover);
+        icon(ui.painter(), tile.center(), glyph, c.muted);
+        ui.add_space(3.);
+        ui.label(RichText::new(title).font(bold(14.)));
+        ui.label(RichText::new(hint).size(12.5).color(c.muted));
+    });
+}
+
+pub(crate) fn primary(label: &str, light: bool) -> Button<'_> {
+    let c = colors(light);
+    Button::new(RichText::new(label).font(bold(12.5)).color(c.bg))
+        .fill(c.ink)
+        .stroke(Stroke::NONE)
+        .corner_radius(8.)
+}
+
 pub(crate) fn tool(ui: &mut Ui, kind: Icon, tip: &str) -> bool {
     let c = colors(!ui.visuals().dark_mode);
     let (r, hit) = ui.allocate_exact_size(Vec2::splat(28.), Sense::click());
-    if hit.hovered() {
+    hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), tip));
+    if hit.hovered() || hit.has_focus() {
         ui.painter().rect_filled(r, 7., c.hover);
     }
     icon(
@@ -100,6 +123,13 @@ pub(crate) fn segment_bar(
         } else {
             res.on_hover_text("Preview only")
         };
+        res.widget_info(|| {
+            WidgetInfo::selected(WidgetType::SelectableLabel, live, i == active, *label)
+        });
+        if live && res.has_focus() {
+            ui.painter()
+                .rect_stroke(segment, 7., Stroke::new(1_f32, c.muted), StrokeKind::Inside);
+        }
         if i == active || (live && res.hovered()) {
             ui.painter().rect_filled(
                 segment,
@@ -173,7 +203,14 @@ impl Molt {
             })
             .collect();
         ids.sort_by_key(|&i| std::cmp::Reverse(self.chats[i].updated));
-        if ids.is_empty() {
+        let terminals: Vec<_> = self
+            .bench
+            .terminals
+            .running()
+            .filter(|_| matches!(filter, 0 | 3))
+            .map(PathBuf::from)
+            .collect();
+        if ids.is_empty() && terminals.is_empty() {
             ui.vertical_centered(|ui| {
                 ui.add_space(44.);
                 ui.weak(
@@ -187,6 +224,23 @@ impl Molt {
             });
         }
         ScrollArea::vertical().id_salt("activity").show(ui, |ui| {
+            for root in terminals {
+                let name = format!("Terminal · {}", folder(&root));
+                if item(ui, &name, &root.display().to_string(), false)
+                    .on_hover_text(root.display().to_string())
+                    .clicked()
+                {
+                    if let Some(i) = self.chats.iter().position(|c| {
+                        !c.archived && !c.trashed && !c.retired && c.session.cwd() == root
+                    }) {
+                        self.select(i);
+                    } else {
+                        self.new_chat(root);
+                    }
+                    self.work(ui.ctx(), View::Terminal);
+                    return;
+                }
+            }
             for idx in ids {
                 let chat = &self.chats[idx];
                 let session = &chat.session;
@@ -377,8 +431,16 @@ impl Molt {
             ),
             ("Changes", "Side panel", Target::Drawer(View::Changes)),
             ("Git", "Side panel", Target::Drawer(View::History)),
-            ("Terminal", "Preview only", Target::Drawer(View::Terminal)),
-            ("Web preview", "Preview only", Target::Drawer(View::Web)),
+            (
+                "Terminal",
+                "Run a local command",
+                Target::Drawer(View::Terminal),
+            ),
+            (
+                "Web preview",
+                "Open a local port in your browser",
+                Target::Drawer(View::Web),
+            ),
             ("Activity", "Side panel", Target::Activity),
             ("Settings", "Preferences", Target::Settings),
         ] {
@@ -429,7 +491,7 @@ impl Molt {
                         Target::Settings => Icon::Settings,
                         Target::Activity => Icon::Activity,
                         Target::Drawer(View::Web) => Icon::Globe,
-                        Target::Drawer(View::Terminal) => Icon::Code,
+                        Target::Drawer(View::Terminal) => Icon::Terminal,
                         Target::Drawer(View::History) => Icon::Branch,
                         Target::Drawer(_) => Icon::Work,
                     };

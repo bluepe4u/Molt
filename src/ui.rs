@@ -756,7 +756,9 @@ impl Molt {
             }
         }
     }
-    fn transcript(&self, ui: &mut Ui, left: f32, r: Rect) {
+    fn transcript(&mut self, ui: &mut Ui, left: f32, r: Rect) {
+        let mut file_preview = None;
+        let mut fork = false;
         let jump = self.turn_rail(ui, left, r);
         let c = self.palette();
         let size = self.prefs.font as f32;
@@ -809,22 +811,13 @@ impl Molt {
                                 let output = history.get(idx + 1).filter(|e| {
                                     entry.role == Role::Command && e.role == Role::Output
                                 });
-                                let elapsed = self
-                                    .shell_times
-                                    .get(&(self.active, idx + 1))
-                                    .map(|t| format!("  ·  {:.2}s", t.as_secs_f32()))
-                                    .unwrap_or_default();
-                                let excerpt = shorten(&entry.text, 46);
+                                let elapsed = self.shell_times.get(&(self.active, idx + 1));
                                 let title = if entry.role == Role::Command {
-                                    format!("{excerpt}{elapsed}")
+                                    entry.text.as_str()
                                 } else {
-                                    format!("Output  ·  {excerpt}")
+                                    "Command output"
                                 };
-                                CollapsingHeader::new(
-                                    RichText::new(title).color(c.muted).size(13.),
-                                )
-                                .id_salt(idx)
-                                .show(ui, |ui| {
+                                if reply::command_row(ui, title, elapsed, c) {
                                     ScrollArea::vertical()
                                         .id_salt("command-detail")
                                         .max_height((r.height() * 0.5).min(320.))
@@ -844,7 +837,7 @@ impl Molt {
                                                 reply::literal(ui, "Output", &output.text, c);
                                             }
                                         });
-                                });
+                                }
                             }
                             Role::Notice => {
                                 ui.add(
@@ -864,17 +857,39 @@ impl Molt {
                                     });
                                 }
                                 reply::show(ui, &entry.text, size, c);
-                                if ui
-                                    .add(
-                                        Button::new(
-                                            RichText::new("Copy reply").color(c.faint).size(12.),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .clicked()
-                                {
-                                    ui.ctx().copy_text(entry.text.clone());
+                                let references = reply::references(&entry.text);
+                                if !references.is_empty() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.weak("Files");
+                                        for path in references {
+                                            if ui
+                                                .small_button(shorten(path, 32))
+                                                .on_hover_text(format!("Preview locally: {path}"))
+                                                .clicked()
+                                            {
+                                                file_preview = Some(View::Preview(path.into()));
+                                            }
+                                        }
+                                    });
                                 }
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.;
+                                    if panels::tool(ui, Icon::Copy, "Copy reply") {
+                                        ui.ctx().copy_text(entry.text.clone());
+                                    }
+                                    // Fork copies the entire settled context, not a historical prefix.
+                                    if idx + 1 == self.session().history.len()
+                                        && !self.running(self.active)
+                                        && !self.chats[self.active].retired
+                                        && self.bench.confirm.is_none()
+                                    {
+                                        fork = panels::tool(
+                                            ui,
+                                            Icon::Branch,
+                                            "Fork conversation in this folder",
+                                        );
+                                    }
+                                });
                             }
                         }
                         ui.add_space(if self.prefs.compact { 3. } else { 10. });
@@ -896,6 +911,13 @@ impl Molt {
                     ui.scroll_to_cursor(Some(Align::BOTTOM));
                 }
             });
+        if fork {
+            self.fork_chat(self.active);
+            return;
+        }
+        if let Some(view) = file_preview {
+            self.work(ui.ctx(), view);
+        }
         if result.content_size.y - result.state.offset.y - result.inner_rect.height() > 32. {
             let rect = Rect::from_center_size(r.center_bottom() - vec2(0., 18.), vec2(130., 27.));
             if ui
@@ -939,7 +961,10 @@ impl Molt {
             ui.memory_mut(|m| m.surrender_focus(id));
         }
         let p = ui.painter().clone();
-        let restore_focus = self.focus && self.dialog.is_none() && self.bench.confirm.is_none();
+        let restore_focus = self.focus
+            && self.dialog.is_none()
+            && self.bench.confirm.is_none()
+            && !self.bench.terminal_open();
         if restore_focus {
             ui.memory_mut(|m| m.request_focus(id));
         }
@@ -1140,6 +1165,11 @@ impl Molt {
         let right = center.x - 21.;
         let available = right - rect.right() - 6.;
         let font = FontId::proportional(12.5);
+        // Keep the version and billing route before optional effort text.
+        let name_width = p
+            .layout_no_wrap(caption.clone(), font.clone(), c.ink)
+            .size()
+            .x;
         let effort = (!running && model.effort != "auto" && !model.efforts().is_empty())
             .then(|| {
                 p.layout_no_wrap(
@@ -1148,8 +1178,18 @@ impl Molt {
                     c.muted,
                 )
             })
-            .filter(|g| available > g.size().x + 150.);
+            .filter(|g| available >= name_width + g.size().x + 58.);
         let effort_w = effort.as_ref().map_or(0., |g| g.size().x + 5.);
+        let caption = if name_width + 53. > available
+            && model.provider == crate::provider::Provider::Claude
+        {
+            caption
+                .strip_prefix("Claude ")
+                .unwrap_or(&caption)
+                .to_owned()
+        } else {
+            caption
+        };
         let mut job = text::LayoutJob::simple_singleline(caption, font, c.ink);
         job.wrap = text::TextWrapping::truncate_at_width((available - 53. - effort_w).max(1.));
         let name = p.layout_job(job);
@@ -1186,6 +1226,8 @@ impl Molt {
             "Removed worktree · history only"
         } else if self.workspace_locked() {
             "Workspace update in progress"
+        } else if self.bench.terminals.active(self.session().cwd()) {
+            "Terminal active · project actions → Terminal"
         } else if self.writer() && !running {
             "Folder busy · use a worktree"
         } else if !valid && self.session().model.provider.protocol().is_some() {
@@ -1467,14 +1509,33 @@ mod tests {
     #[test]
     fn idle_window_has_no_repaint_timer() {
         let (ctx, mut app) = fixture();
-        for _ in 0..20 {
-            frame(&mut app, &ctx, vec![]);
+        // Native integrations may report the OS appearance after Molt::new,
+        // then change it while the composer still has focus.
+        for light in [false, true, false] {
+            app.prefs.light = light;
+            crate::art::style(&ctx, light);
+            for system_theme in [Some(Theme::Light), Some(Theme::Dark), None] {
+                let mut draw = || {
+                    let input = RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(810., 580.))),
+                        system_theme,
+                        ..Default::default()
+                    };
+                    ctx.run(input, |ctx| app.show(ctx))
+                };
+                for _ in 0..20 {
+                    draw();
+                }
+                let output = draw();
+                assert!(ctx.memory(|m| m.has_focus(Id::new(("draft", app.active)))));
+                assert_eq!(ctx.style().visuals.dark_mode, !light);
+                assert!(!ctx.style().visuals.text_cursor.blink);
+                assert_eq!(
+                    output.viewport_output[&ViewportId::ROOT].repaint_delay,
+                    std::time::Duration::MAX
+                );
+            }
         }
-        let output = frame(&mut app, &ctx, vec![]);
-        assert_eq!(
-            output.viewport_output[&ViewportId::ROOT].repaint_delay,
-            std::time::Duration::MAX
-        );
     }
     #[test]
     fn intro_skips_and_drafts_stay_with_their_chat() {
@@ -2172,6 +2233,280 @@ mod tests {
         assert!(app.bench.confirm.is_none());
         assert!(app.session().review().is_some());
         assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn completed_reply_file_preview_is_local_until_attached() {
+        let (ctx, mut app) = fixture();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        std::fs::write(root.join("sample.rs"), "// local-only fixture").unwrap();
+        app.new_chat(root);
+        let idx = app.active;
+        app.chats[idx].session.history.push(
+            serde_json::from_value(json!({"role":"assistant","text":"See `sample.rs`."})).unwrap(),
+        );
+        click(&mut app, &ctx, "sample.rs");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let output = frame(&mut app, &ctx, vec![]);
+            if output.shapes.iter().any(
+                |s| matches!(&s.shape,Shape::Text(t) if t.galley.text()=="// local-only fixture"),
+            ) {
+                break;
+            }
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            !serde_json::to_string(&app.snapshot())
+                .unwrap()
+                .contains("local-only fixture")
+        );
+        click(&mut app, &ctx, "Add text to draft");
+        assert!(app.chats[idx].draft.contains("local-only fixture"));
+        assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn compact_diff_keeps_the_selected_patch_literal_and_cancelable() {
+        let (ctx, mut app) = fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            out.stdout
+        };
+        git(&["init", "-q"]);
+        git(&["config", "core.autocrlf", "false"]);
+        std::fs::write(root.join("example.txt"), "before\n").unwrap();
+        git(&["add", "--", "example.txt"]);
+        let addition = format!("**literal** {}", "wide text ".repeat(12));
+        std::fs::write(root.join("example.txt"), format!("{addition}\n")).unwrap();
+        app.new_chat(root.clone());
+        app.work(&ctx, View::Diff(false));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let out = frame(&mut app, &ctx, vec![]);
+            if out
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.text()=="Stage hunk…"))
+            {
+                bounds(&out, "Stage hunk…");
+                bounds(&out, "example.txt");
+                bounds(&out, "+1");
+                bounds(&out, "−1");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        click(&mut app, &ctx, "Stage hunk…");
+        let Some(crate::workbench::Action::Hunk(h)) = &app.bench.confirm else {
+            panic!("no review")
+        };
+        assert!(h.patch.ends_with(&format!("-before\n+{addition}\n")));
+        click(&mut app, &ctx, "Cancel");
+        assert!(app.write.is_none() && app.bench.confirm.is_none());
+        assert_eq!(git(&["show", ":example.txt"]), b"before\n");
+    }
+    #[test]
+    fn narrow_drawer_preserves_the_model_version_and_preview_does_not_open_a_server() {
+        let (ctx, mut app) = fixture();
+        app.work(&ctx, View::Web);
+        for light in [false, true] {
+            app.prefs.light = light;
+            crate::art::style(&ctx, light);
+            let output = frame(&mut app, &ctx, vec![]);
+            bounds(&output, "Claude Sonnet 5.5");
+            let a = bounds(&output, "Open terminal");
+            let b = bounds(&output, "Open in browser");
+            assert!(a.right() < b.left());
+            assert!(
+                !output
+                    .platform_output
+                    .commands
+                    .iter()
+                    .any(|cmd| matches!(cmd, OutputCommand::OpenUrl(_)))
+            );
+        }
+        click(&mut app, &ctx, "Open terminal");
+        assert!(app.bench.terminal_open() && !app.writer());
+        let output = frame(&mut app, &ctx, vec![]);
+        assert!(
+            bounds(&output, "Enter a local command").bottom()
+                < bounds(&output, "Review command…").top()
+        );
+        assert!(app.bench.confirm.is_none());
+    }
+    #[test]
+    fn long_terminal_review_keeps_actions_visible_and_unreadable_scripts_are_blocked() {
+        let (ctx, mut app) = fixture();
+        let root = app.session().cwd().to_owned();
+        app.work(&ctx, View::Terminal);
+        app.bench.confirm = Some(crate::workbench::Action::Terminal(
+            root.clone(),
+            "echo example\n".repeat(200),
+        ));
+        let out = frame(&mut app, &ctx, vec![]);
+        let cancel = bounds(&out, "Cancel");
+        let run = bounds(&out, "Run once");
+        assert!(cancel.right() < run.left() && run.bottom() < 580.);
+        click(&mut app, &ctx, "Cancel");
+        assert!(app.bench.confirm.is_none() && !app.writer());
+        app.bench.confirm = Some(crate::workbench::Action::Terminal(
+            root,
+            "echo \u{10ffff}".into(),
+        ));
+        let out = frame(&mut app, &ctx, vec![]);
+        bounds(
+            &out,
+            "Cannot display the full command or path. Run disabled.",
+        );
+        click(&mut app, &ctx, "Run once");
+        assert!(app.bench.confirm.is_some() && !app.writer());
+    }
+    #[test]
+    fn compact_command_opens_literal_output_and_table_columns_align() {
+        let (ctx, mut app) = fixture();
+        app.chats[0].title = "Inspect test results".into();
+        for (role, text) in [
+            ("command", "echo fixture"),
+            ("output", "**not markdown**"),
+            (
+                "assistant",
+                "| Commit | Description |\n| --- | --- |\n| `abc1234` | A test |\n| `b` | Another test |",
+            ),
+        ] {
+            app.chats[0]
+                .session
+                .history
+                .push(serde_json::from_value(json!({"role":role,"text":text})).unwrap());
+        }
+        app.shell_times
+            .insert((0, 1), std::time::Duration::from_millis(2300));
+        app.work(&ctx, View::Web);
+        let out = frame(&mut app, &ctx, vec![]);
+        let column = bounds(&out, "Description");
+        for cell in ["A test", "Another test"] {
+            assert!((column.left() - bounds(&out, cell).left()).abs() < 1.);
+        }
+        assert!(bounds(&out, "echo fixture").right() < bounds(&out, "2.3s").left());
+        click(&mut app, &ctx, "echo fixture");
+        let out = frame(&mut app, &ctx, vec![]);
+        bounds(&out, "**not markdown**");
+        assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn terminal_shortcut_moves_typing_out_of_the_chat_draft() {
+        let (ctx, mut app) = fixture();
+        frame(&mut app, &ctx, vec![Event::Text("chat draft".into())]);
+        assert_eq!(app.chats[app.active].draft, "chat draft");
+        frame(&mut app, &ctx, vec![key(Key::Num3, Modifiers::COMMAND)]);
+        let out = frame(&mut app, &ctx, vec![Event::Text("echo local".into())]);
+        bounds(&out, "echo local");
+        press_enter(&mut app, &ctx);
+        assert!(app.bench.terminal_open() && app.bench.confirm.is_none());
+        assert!(!app.writer() && app.workers.is_empty());
+        assert_eq!(app.chats[app.active].draft, "chat draft");
+    }
+    #[test]
+    fn local_terminal_review_is_one_shot_and_never_enters_chat() {
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+        let (ctx, mut app) = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        app.new_chat(root.clone());
+        let project = app.active;
+        app.work(&ctx, View::Terminal);
+        let output = frame(&mut app, &ctx, vec![]);
+        for name in [
+            "Changes",
+            "Files",
+            "Git",
+            "Preview",
+            "Terminal",
+            "Enter a local command",
+            "Review command…",
+        ] {
+            bounds(&output, name);
+        }
+        assert!(!app.writer());
+        click(&mut app, &ctx, "Enter a local command");
+        #[cfg(unix)]
+        let script = "echo private-marker >> result; read -r input; echo got:$input";
+        #[cfg(windows)]
+        let script = "Add-Content result private-marker; $x=Read-Host; Write-Output got:$x";
+        frame(&mut app, &ctx, vec![Event::Text(script.into())]);
+        click(&mut app, &ctx, "Review command…");
+        let output = frame(&mut app, &ctx, vec![]);
+        bounds(&output, "Run local command?");
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.text().starts_with(&root.display().to_string()) && t.galley.text().ends_with(script))));
+        press_enter(&mut app, &ctx);
+        click(&mut app, &ctx, "Cancel");
+        assert!(!root.join("result").exists() && !app.writer());
+        click(&mut app, &ctx, "Review command…");
+        click(&mut app, &ctx, "Run once");
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while !root.join("result").exists() {
+            frame(&mut app, &ctx, vec![]);
+            assert!(app.writer() && Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(app.occupied(&root));
+        app.new_chat(root.with_file_name("sibling"));
+        assert!(!app.writer() && app.occupied(&root));
+        app.activity();
+        click(&mut app, &ctx, &format!("Terminal · {}", folder(&root)));
+        assert_eq!(app.active, project);
+        assert!(app.bench.terminal_open());
+        let output = frame(&mut app, &ctx, vec![]);
+        for label in [
+            "Interrupt",
+            "Stop",
+            "Input for running process",
+            "Send line",
+        ] {
+            bounds(&output, label);
+        }
+        click(&mut app, &ctx, "Input for running process");
+        frame(&mut app, &ctx, vec![Event::Text("private-reply".into())]);
+        click(&mut app, &ctx, "Send line");
+        while app.writer() {
+            assert!(Instant::now() < deadline);
+            frame(&mut app, &ctx, vec![]);
+            thread::sleep(Duration::from_millis(20));
+        }
+        let output = frame(&mut app, &ctx, vec![]);
+        bounds(&output, "Exit 0");
+        click(&mut app, &ctx, "Review command…");
+        frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+        assert!(app.bench.confirm.is_none() && !app.writer());
+        assert_eq!(
+            std::fs::read_to_string(root.join("result"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        assert!(app.workers.is_empty() && app.session().history.is_empty());
+        let snapshot = serde_json::to_string(&app.snapshot()).unwrap();
+        assert!(!snapshot.contains("private-marker") && !snapshot.contains("private-reply"));
+        for _ in 0..24 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let output = frame(&mut app, &ctx, vec![]);
+        assert_eq!(
+            output.viewport_output[&ViewportId::ROOT].repaint_delay,
+            Duration::MAX
+        );
     }
     #[test]
     fn workspace_errors_wrap_and_stay_with_the_failed_folder() {

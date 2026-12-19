@@ -71,15 +71,17 @@ fn proposal(text: &str) -> Result<Option<Proposal>, String> {
     }
     validate(serde_json::from_str(text).map_err(|_| "Invalid Molt proposal")?)
 }
-fn validate(p: Proposal) -> Result<Option<Proposal>, String> {
-    if p.molt != "shell"
-        || !(1..=600).contains(&p.timeout_s)
-        || p.command.trim().is_empty()
-        || p.command.len() > 8192
-        || p.command
+/// A literal shell script must be safe to display for a one-time decision.
+pub fn reviewable_script(script: &str) -> bool {
+    !script.trim().is_empty()
+        && script.len() <= 8192
+        && !script
             .chars()
             .any(|c| !matches!(c, '\n' | '\t') && hidden(c))
-    {
+}
+
+fn validate(p: Proposal) -> Result<Option<Proposal>, String> {
+    if p.molt != "shell" || !(1..=600).contains(&p.timeout_s) || !reviewable_script(&p.command) {
         return Err("Rejected invalid command, invisible controls or timeout.".into());
     }
     Ok(Some(p))

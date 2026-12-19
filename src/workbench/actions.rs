@@ -3,6 +3,7 @@ use super::{changes::Hunk, checkpoints::Change, *};
 #[derive(Debug)]
 pub(crate) enum Action {
     Git(Vec<String>),
+    Terminal(PathBuf, String),
     Hunk(Hunk),
     Create(Tree, String),
     Remove(Tree, String),
@@ -17,6 +18,7 @@ pub(crate) enum Effect {
 impl Action {
     pub(super) fn heading(&self) -> &'static str {
         match self {
+            Self::Terminal(..) => "Run local command?",
             Self::Restore(_) => "Restore file?",
             Self::Forget { interrupted: true } => "Discard interrupted copy?",
             Self::Forget { interrupted: false } => "Delete saved checkpoints?",
@@ -29,6 +31,7 @@ impl Action {
     }
     pub(crate) fn review_hint(&self) -> &'static str {
         match self {
+            Self::Terminal(..) => "Review the terminal command first",
             Self::Restore(_) => "Review the file restore first",
             Self::Forget { interrupted: true } => "Review the interrupted copy first",
             Self::Forget { interrupted: false } => "Review checkpoint deletion first",
@@ -37,11 +40,15 @@ impl Action {
         }
     }
     pub(super) fn uses_git_hooks(&self) -> bool {
-        !matches!(self, Self::Restore(_) | Self::Forget { .. })
+        matches!(
+            self,
+            Self::Git(_) | Self::Hunk(_) | Self::Create(..) | Self::Remove(..)
+        )
     }
 
     pub(super) fn describe(&self) -> String {
         match self {
+            Self::Terminal(_,script) => format!("{} · local terminal\nRuns with your permissions. No timeout, checkpoints or chat sharing.\n\nScript\n{script}",crate::agent::SHELL),
             Self::Git(args) => format!("git {}",serde_json::to_string_pretty(args).unwrap()),
             Self::Hunk(h) => format!("git apply --cached --whitespace=nowarn {}-\n\n{}", if h.staged {"--reverse "}else{""},h.patch),
             Self::Create(tree,head) => format!(
@@ -62,6 +69,7 @@ impl Action {
     }
     fn apply(self, root: &Path, store: Option<&Path>) -> Result<Effect, String> {
         let next = match self {
+            Self::Terminal(..) => return Err("Not a workspace write".into()),
             Self::Git(args) => {
                 repository(root)?;
                 git(root, &args)?;

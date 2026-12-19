@@ -411,7 +411,7 @@ impl Molt {
                 for (kind, label, view) in [
                     (Icon::Folder, "Files", View::Files(Default::default())),
                     (Icon::File, "Changes", View::Changes),
-                    (Icon::Code, "Terminal    ·    Preview", View::Terminal),
+                    (Icon::Terminal, "Terminal", View::Terminal),
                     (Icon::Globe, "Web preview", View::Web),
                     (Icon::Branch, "Git actions…", View::History),
                 ] {
