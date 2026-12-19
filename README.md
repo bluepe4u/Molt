@@ -2,13 +2,17 @@
 
 **More from your model. Less from your harness.**
 
-Molt is a minimal AI harness for frontier models, written in Rust. It gives the model **one shell tool**, a [short runtime description](src/prompt.txt), a usage meter and **control over its own working context**. The model decides how to solve the task. You decide which scripts run.
+Molt is a minimal AI harness for frontier models, written in Rust. It gives the model **one shell tool**, a [short runtime description](src/prompt.txt), a usage meter and **control over its own working context**. The model decides how to solve the task. You choose whether to review each script yourself, delegate review in **Auto**, or work without shell execution.
 
 [Try the interactive demo](https://moltharness.dev/#demo) · [Watch the 40-second walkthrough](https://moltharness.dev/#walkthrough) · [Quick start](#quick-start) · [Run headless](#the-independent-harness) · [Website](https://moltharness.dev/)
 
 [![Native builds](https://github.com/bluepe4u/Molt/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bluepe4u/Molt/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-ff917a)](LICENSE)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024-282930?logo=rust)](Cargo.toml)
+
+![New conversation in Manual mode, with a command awaiting review and an unread reply in the inbox](docs/desktop.png)
+
+*Molt 0.8 on macOS. Screenshots use synthetic projects, conversations and account states.*
 
 ## Why a minimal harness?
 
@@ -28,14 +32,13 @@ Molt independently implements that approach. Instead of following a prescribed p
 
 ## What you can do
 
-[Providers](#connect-a-model) · [Terminal](#run-a-local-command) · [Recovery and worktrees](#recover-a-file-or-isolate-a-task) · [Privacy](#what-leaves-your-machine) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
-
-![Molt’s New conversation screen with sample Harbor and Compass projects, a pinned release checklist, and Claude Opus 5.5 in Ask mode](docs/desktop.png)
-
-*Molt 0.8 on macOS. The projects, conversations, and account states shown in this README are simulated.*
+[Agent modes](#command-approvals) · [Inbox and follow-ups](#around-the-desktop) · [Providers](#connect-a-model) · [Terminal](#run-a-local-command) · [Recovery and worktrees](#recover-a-file-or-isolate-a-task) · [Privacy](#what-leaves-your-machine) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
 
 | I want to… | Where to start | What happens |
 | --- | --- | --- |
+| Keep working while a task runs | `⌘ Enter` / `Ctrl Enter` in a new chat | Send in the background and open a fresh composer in the same project. **Needs you** collects reviews, failures and unread replies. |
+| Change direction mid-task | **Steer** or **Queue** | Steer the current turn after command output, or queue a new turn for after the final answer. Neither button approves a command. |
+| Delegate routine command reviews | **Auto** in the composer | A separate reviewer can approve individual scripts. Flagged commands still come to you. [See an example](#how-auto-reviews-a-command). |
 | Compare two approaches | **Conversation menu → Fork conversation** | Start with the same accepted context and visible history. The fork shares the folder, not pending commands, billing consent or accumulated spend. |
 | Make changes in parallel | **Git → Worktrees** | Create a separate chat, branch and sibling checkout from a reviewed commit. Track approvals and running tasks across projects in **Activity**. |
 | Understand a proposed edit | **Changes → Working diff** | Compare a file with the index. Review one hunk and stage it without staging unrelated edits. **Staged** shows what would go into a commit. |
@@ -99,7 +102,7 @@ Prefer to start without commands? Choose **Plan**, attach a short text file with
 
 ## The independent harness
 
-Molt owns the loop, not the window or the model provider. It sends the working conversation, a [short runtime description](src/prompt.txt) and a meter. The model either answers or proposes one shell script. Molt validates the proposal, asks for a decision, runs only an approved script and returns the result. There is no built-in planning strategy or automatic summarizer.
+Molt owns the loop, not the window or the model provider. It sends the working conversation, a [short runtime description](src/prompt.txt) and a meter. The model either answers or proposes one shell script. Molt validates each proposal and applies the [selected mode](#command-approvals). Supported native reads can return results without a shell. A script only runs after a decision for that exact call. There is no built-in planning strategy or automatic summarizer.
 
 | Route | Who does what? |
 | --- | --- |
@@ -141,7 +144,6 @@ Hover over a row to star it, or use **⌘D / Ctrl+D** on the highlighted result.
 | [API gateways](docs/api-gateways.md) | Run a trusted loopback gateway with native API support and upstream authentication. | **Settings → Models → API gateways**: add the protocol, port and model ID, then pick the API group in a new chat. |
 | [Ollama](https://ollama.com/) | Start the local server at `127.0.0.1:11434` with an installed chat model. | Use **List models** to replace the example tags with your installed models. |
 
-
 Saved and built-in catalogs are not proof of access. A fresh install starts with Sonnet 5.5 at High. Older chats keep their saved aliases or exact model IDs. If the CLI rejects a version, choose one your account supports; Molt won’t retry with another model.
 
 **Fable billing on the Claude Code route.** [Claude Code print mode can spend usage credits without prompting](https://code.claude.com/docs/en/model-config#fable-and-usage-credits). Molt checks `claude auth status --json` before sending. **Max** users review their subscription route. **Pro** users must explicitly choose **Use credits for this turn**. Consent covers that message and its follow-ups (up to 32 agent requests plus up to 32 non-Fable Auto reviews, excluding internal workflow calls), not the next message or any shell command. Cancel keeps the draft. Molt rechecks the tier before each call and blocks unverified plans, changed tiers and ambiguous API overrides. Claude controls actual limits, extra usage and charges; Molt cannot check a credit balance.
@@ -155,7 +157,7 @@ Saved and built-in catalogs are not proof of access. A fresh install starts with
 
 **Ultracode.** On Claude Code 2.1.284+ and models supporting Extra high, toggle [Ultracode](https://code.claude.com/docs/en/model-config#adjust-effort-level) independently of effort. All displayed levels, including **Max**, remain selectable. Molt remembers the setting, not permission. Confirm each message to let Claude run [autonomous workflows](https://code.claude.com/docs/en/workflows) during that turn and its follow-ups. On Fable Pro, the same prompt also asks for credit consent. Cancel keeps your draft.
 
-Workflow agents reason over supplied context without native shell or file tools. Each proposed shell command still requires **Run once**. A workflow can make many internal calls, consume substantial tokens and leave scripts and transcripts under Claude Code’s data directory. Neither the Molt request limit nor its token goal caps that cost. Claude decides when to start a workflow; availability depends on your account and managed policies.
+Workflow agents reason over supplied context without native shell or file tools. Workflow consent does not approve shell commands. The chat’s [approval mode](#command-approvals) still applies. A workflow can make many internal calls, consume substantial tokens and leave scripts and transcripts under Claude Code’s data directory. Neither the Molt request limit nor its token goal caps that cost. Claude decides when to start a workflow; availability depends on your account and managed policies.
 
 **ChatGPT via Codex.** Use **Check sign-in** in **Settings → Models → Codex / ChatGPT**. If signed out, choose **Sign in with Codex** and keep the page open. The CLI owns the browser flow. Molt does not replace a different login or fall back to API billing. Each request uses an ephemeral, restricted Codex process in a temporary folder with native shell and file tools disabled. Model availability and actual plan use depend on your CLI account.
 
@@ -166,7 +168,7 @@ Ollama needs `curl` 7.76+ and unauthenticated loopback access. Molt doesn't down
 <details>
 <summary>See the model and effort picker</summary>
 
-<img src="docs/model-picker.png" width="410" alt="Claude Code and Codex models with Claude Opus 5.5 selected, Ultracode on, and effort set to Max">
+<img src="docs/model-picker.png" width="384" alt="Claude Code and Codex models with Claude Opus 5.5 selected, Ultracode on, and effort set to Max">
 
 </details>
 
@@ -192,7 +194,7 @@ Eligibility and promotional credits depend on the provider and account. Old LM S
 <details>
 <summary>See the connections in Settings → Models</summary>
 
-![Model settings showing Claude Code, Codex, and Ollama separately from direct API and gateway connections](docs/connections.png)
+![Models settings with a default model, subscription and local connections, separate API billing, and Auto reviewer selectors](docs/connections.png)
 
 </details>
 
@@ -212,29 +214,39 @@ Neither action sends a prompt or starts a model. No polling. Refresh after switc
 
 ## Command approvals
 
-| Mode | What the model can do without a prompt |
+Choose a mode with the shield button in the composer. The choice applies to this chat.
+
+| Mode | Project access and command review |
 | --- | --- |
 | **Manual** · default | Share supported native reads when **Settings → General → Share project reads automatically** is on. Otherwise review every proposal. Every actual shell invocation needs a fresh **Run once** decision, even for an identical repeat. |
 | **Auto** · opt-in | Run a proposed script without asking you only after a separate reviewer approves that exact call. Enables checkpoints. Resets to Manual on restart and fork. |
 | **Plan** | Share supported native project reads, regardless of the Manual setting. No shell execution. |
 | **Chat only** | Use a separate draft and the current Chat only exchange, not prior project context, attachments or the project path. No tools. |
 
-Automatic sharing in Manual is **on for new desktop profiles, off on upgrade**. Old Ask and Auto inspect chats open in Manual; old Plan chats and the old startup option become Chat only. Switch back to Manual or Plan to access a previously attached draft. Chat only starts fresh after restart or a project-enabled turn. The visible transcript stays intact.
+Automatic sharing in Manual is **on for new desktop profiles, off on upgrade**. Old Ask and Auto inspect chats open in Manual; old Plan chats and the old startup option become Chat only. Switch back to a project-enabled mode to access a previously attached draft. Chat only starts fresh after restart or a project-enabled turn. The visible transcript stays intact.
 
 [Native reads](docs/implementation.md#native-project-reads) include `pwd`, `ls`, `cat`, `head`, `tail`, a single `sed` line range, literal `grep` search, and selected Git status, diff, log and show requests. Molt answers exact forms without evaluating a shell script. File names are filtered, **not** file contents or commit messages. Use Chat only for sensitive projects.
 
-In **Auto**, set **Auto boundaries…** in the conversation menu and pick a reviewer in **Settings → Models**. It uses the same connection and receives your messages, restrictions, exact proposal and folder details, not attachments, program results or editable context. Reviews may cost extra. The reviewer can make mistakes, especially with a small local model. Use Manual for sensitive work. Auto needs a working checkpoint store and eligible tracked files.
+### How Auto reviews a command
 
-**Activity → Needs you** shows scripts requiring personal review, including flagged operations and failed or interrupted reviews. **Blocked** shows chats with reviewer refusals. A refusal returns a reason to the agent without running anything. After three consecutive blocks or 20 total, the chat switches to Manual.
+Choose a reviewer for each connection in **Settings → Models → Auto reviewers**. In the conversation menu, use **Auto boundaries…** to describe limits such as “Keep changes local.” These are instructions to the reviewer, not a sandbox.
 
-A completed script's status and output go back to the selected provider. Output is capped at 32 KiB per stream. **Stop** or **Esc** cancels the active task or denies a pending review. Editing working context cannot grant approval or rewrite the visible transcript.
+1. **Molt checks the proposal first.** A flagged operation, such as the force push below, goes straight to **Needs you**. Read the literal script and folder. Warning labels are hints and can miss hazards.
+2. **A separate model reviews other proposals.** It receives your messages, boundaries, the exact script, shell, folder, timeout and worktree status. It does not receive file attachments, previous command output or the editable transcript. Reviews use the same connection and may cost extra.
+3. **An approval is good for one call.** Molt takes a [checkpoint](#recover-a-file-or-isolate-a-task) before running the script. If checkpoint capture fails, nothing runs. A reviewer refusal goes back to the agent with a reason and appears in **Activity → Blocked**. Missing or invalid verdicts require your decision. Three consecutive blocks or 20 total in a chat switch it to Manual.
+
+![Auto pauses a proposed force push in Harbor. The review shows the exact command, working directory, warning label and options to deny, edit or run once.](docs/auto-review.png)
+
+*To keep this change local, type “Show me the staged diff instead” and choose **Deny and continue**. The push won’t run. To end the turn without sending feedback, choose **Deny**.*
+
+Reviewers can make mistakes. Use **Manual** for sensitive work. A completed script’s status and output go back to the selected provider, capped at 32 KiB per stream. **Stop** or **Esc** cancels the active task or denies a pending review. Editing working context cannot grant approval or rewrite the visible transcript.
 
 ### Live conversations
 
 The desktop shows **Receiving · Preview only** while an answer is in flight. For normal Claude Code requests this uses public text deltas. Ollama sends streamed chat frames. Codex previews completed assistant messages while waiting for turn completion. **Direct HTTPS and local gateways** stream public text via Anthropic Messages, OpenAI Responses and Gemini SSE. Ultracode still waits for a validated complete response. Molt never retries a paid call to change its transport.
 
 - Scroll up without losing your place. **Jump to latest** or **⌘ / Ctrl + End** resumes following output. Copy fenced code separately from the reply. Colors are lightweight syntax hints, not validation.
-- Only a validated terminal reply can propose a command or update usage. A shell-shaped preview cannot start a review, native inspection or execution. After **Run once**, watch literal stdout and stderr lines. Expand the completed output to inspect and copy it. Timings and summaries stay local to this window.
+- Only a validated terminal reply can propose a command or update usage. A shell-shaped preview cannot start a review, native inspection or execution. Once a command starts, watch literal stdout and stderr lines. Expand the completed output to inspect and copy it. Timings and summaries stay local to this window.
 - **Stop / Esc** interrupts the job. Any received preview is marked interrupted and stays out of history, exports and future prompts. Starting another job in the chat clears it. Cancellation cannot undo a command or charge.
 - **Settings → Context** lets you copy the current draft. **Inspect input** shows the next provider-neutral input, including the working transcript, runtime metadata, draft and attached text. This is not the final wire format: the system prompt, provider wrappers and tool declarations are separate. It does not send a request.
 
@@ -250,7 +262,6 @@ Under **Settings → Workspaces**, when all jobs and reviews are idle:
 | Delete backup | Removes the manual snapshot only. The 0.2 migration backup is separate. |
 
 **Settings → Trash → Empty Trash** permanently removes all trashed conversations from current history after confirmation. You can empty Trash while other conversations are running or awaiting review. It does not securely wipe data or remove exports, backups, CLI artifacts or project files. Local snapshots and exports are **plaintext**; protect them like the original conversations.
-
 
 > **Approval is not a sandbox.** A decision covers the whole script, including programs it starts. It runs with your permissions and environment, not just inside the chosen folder. Stop cannot undo changes. Use an isolated environment for untrusted work.
 
@@ -268,12 +279,13 @@ Molt is named for the way a crab sheds its old shell. **Pip** splits the shell a
 
 - **Settings → General:** review the default model, choose whether new conversations start in Plan mode and check command limits. These defaults never change an open chat or approve a script. **Shortcuts** lists the keys for your platform.
 - **Inbox:** **Needs you** puts command reviews first, followed by failures and unread replies. Collapse **Working** to hide running chats without stopping them. Pins stay visible. Other open chats sit under **Projects**; use **+** to open a folder.
+- **Desktop notifications:** opt in under **Settings → General** for pending command reviews and failed turns while the window is unfocused. Finished answers are optional. Click a notification to return to the chat without approving anything. Titles are hidden by default; only names you set can be shown.
 - **Organize chats:** click the title or right-click a sidebar chat. **Settle** removes it from the inbox without deleting history. Undo from the toast or press **⌘ Z** / **Ctrl Z**. **Snooze** returns it to **Needs you** in an hour, four hours, a day or a week. Open a settled or snoozed chat in **Go anywhere** to bring it back immediately. Trash is separate under **Settings → Trash**.
 - **Select several:** click a chat, then Shift-click the other end of the range. Settle, snooze or rename the selection from the sidebar. A group name like `Tests` becomes `Tests 1`, `Tests 2`, … in sidebar order. Finish running tasks and reviews and unpin chats before settling or snoozing them.
 - **Auto-settle:** quiet chats settle after three idle days. Change the number in **Settings → General → Inbox**, or use `0` to turn off idle settlement. The open chat, drafts, pins, running tasks and chats that need you are protected.
 - **Background send:** in a new chat, press **⌘ Enter** / **Ctrl Enter** to send and open an empty composer in the same project. If the model requires confirmation, the chat stays open until you confirm. Find pending commands under **Needs you**.
 - **Queue:** while the chat is busy, type a message and press **Enter** in the composer or click **Queue**. It starts a new turn in that chat only after the final answer. You can hold one message per chat. **Undo queue**, Stop, denial or an error returns it to the draft. If the next turn requires consent, choose **Confirm queued…** under the message before it can start.
-- **Steer:** change direction in the current turn. While a command runs, **Steer** sends your message after its output, before the next model call. **Undo steer** takes it back before then. During review, **Steer** marks the proposal **Not run** and sends your message instead. Only **Run once** approves a script.
+- **Steer:** change direction in the current turn. While a command runs, **Steer** sends your message after its output, before the next model call. **Undo steer** takes it back before then. During review, **Steer** marks the proposal **Not run** and sends your message instead. Steering never grants approval.
 - **Conversation:** use the dots along the left edge to jump between turns. Assistant replies support headings, lists, inline emphasis, simple tables and copyable code fences. Proposals and shell output stay literal.
 - **Workbench:** open project actions in the upper right. Filter the current folder in Files. In completed replies, select a suggested source file to preview it locally. Nothing is attached until you choose **Add text to draft**. MCP servers and Skills are not supported.
 - **Git:** compare working and staged diffs, inspect history, stage or unstage files, commit the index and create or switch branches. Check the folder and arguments before **Apply once**. **Esc** cancels a pending Git confirmation first. Git may use local configuration and hooks.
@@ -314,7 +326,7 @@ The terminal keeps the current screen and up to 1,000 scrollback rows per folder
 
 A failed workspace action stays in its folder’s drawer. Read or select the full message, or use **View details** to reopen the drawer. For a refused cleanup, check ignored and untracked files as well as your Git diff. Molt will not force removal.
 
-- **Changes → Recovery:** turn on checkpoints for this chat before clicking **Run once**. Molt takes a private copy just before each approved shell, then lists changed or deleted tracked text files after the process stops. Expand one, compare **− before** and **+ after**, then choose **Restore this file… → Apply once**. The index stays untouched. If the file has changed since the command, Molt refuses the restore. Interrupted copies without a verified end state are copy-only. Checkpoints are off again on restart.
+- **Changes → Recovery:** in Manual, turn on checkpoints for this chat before clicking **Run once**. Auto enables them for you. Molt takes a private copy just before each approved shell, then lists changed or deleted tracked text files after the process stops. Expand one, compare **− before** and **+ after**, then choose **Restore this file… → Apply once**. The index stays untouched. If the file has changed since the command, Molt refuses the restore. Interrupted copies without a verified end state are copy-only. Checkpoints are off again on restart.
 - **Git → Worktrees:** at a committed repository root, enter a task such as `retry-tests` and review the path and commit. **Apply once** creates a sibling checkout on `molt/retry-tests` and a separate chat. Uncommitted files stay behind. **Activity → All** shows task assignments. For new tasks on a named branch, Molt checks local Git history on startup, refocus and workspace activity. Once the original parent branch contains the task’s new commits, quiet chats in the clean worktree settle. This never removes files or branches. **Remove clean worktree…** keeps the branch, settles unpinned chats and leaves pinned history available. Commit or move out changes first, including untracked and ignored files. Removing or settling a chat alone never removes files.
 - **Conversation menu → Fork conversation:** copy settled history and accepted context into a new chat in the **same folder**, not a new checkout. Drafts, spending totals, pending commands and consent do not carry over. For simultaneous edits use separate worktrees. Molt blocks overlapping shell writers in this window, not external editors or other programs.
 - **Changes → Working diff / Staged:** stage or unstage one hunk of a modified regular text file. Review the literal patch and confirm it once. Refresh if the diff changes. Unresolved merges are marked in Status; resolve them before committing.
@@ -326,6 +338,7 @@ A failed workspace action stays in its folder’s drawer. Read or select the ful
 | Symptom | Check |
 | --- | --- |
 | Executable not found | Molt searches absolute directories on `PATH` and `~/.local/bin`. Choose **Rescan tools** after installing `claude`, `codex`, `git` or `curl`. Restart if PATH changed. |
+| Auto keeps asking me to review | Check the reason above the script, the reviewer selected in **Settings → Models**, and whether another task is writing to the folder. Flagged scripts always require personal review. |
 | Claude Code rejects a flag or sign-in | Update the native CLI and check `claude auth status` in a terminal. Molt won't retry with weaker restrictions. |
 | Local model list is empty | Check the server port, loaded model and `curl --version`. Check `ollama list` and select **List models** again. |
 | Direct HTTPS fails | Check the OS credential store, API account and model ID. [Run an isolated check](docs/direct-api.md#verify-live) only if you accept potential charges. |
