@@ -617,19 +617,18 @@ impl Molt {
         );
         ui.painter()
             .vline(rail.right(), rail.y_range(), Stroke::new(1_f32, c.edge));
-        if glyph(
-            ui,
-            r.right_top() + vec2(-34., 34.),
-            "Close settings",
-            Icon::Close,
-            c,
-        ) {
+        // Register Close first for Tab. Keep its whole column out of the scroll
+        // viewport (including its drag surface and floating scrollbar).
+        let close = Rect::from_center_size(r.right_top() + vec2(-34., 34.), Vec2::splat(34.));
+        if glyph_in(ui, close, "Close settings", Icon::Close, c) {
             ui.close();
+            return;
         }
         let mut menu = space(ui, rail.shrink2(vec2(14., 20.)));
-        ScrollArea::vertical()
-            .id_salt("settings-rail")
-            .show(&mut menu, |ui| {
+        ScrollArea::vertical().id_salt("settings-rail").show_named(
+            &mut menu,
+            "settings pages",
+            |ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
                 for (page, group, title, _) in PAGES {
                     if !group.is_empty() {
@@ -681,11 +680,13 @@ impl Molt {
                         self.overlay = Default::default();
                     }
                 }
-            });
+            },
+        );
         let inset = ((r.width() - rail.width() - 720.) * 0.5).max(30.);
+        let gutter = r.right() - close.left() + 8.;
         let mut area = space(
             ui,
-            Rect::from_min_max(rail.right_top() + vec2(inset, 6.), r.max - vec2(12., 6.)),
+            Rect::from_min_max(rail.right_top() + vec2(inset, 6.), r.max - vec2(gutter, 6.)),
         );
         ScrollArea::vertical()
             .id_salt((
@@ -697,8 +698,8 @@ impl Molt {
                 self.overlay.connection,
             ))
             .auto_shrink([false, false])
-            .show(&mut area, |ui| {
-                ui.set_width(ui.available_width() - inset.max(52.) + 12.);
+            .show_named(&mut area, "settings content", |ui| {
+                ui.set_width(ui.available_width() - (inset - gutter).max(8.));
                 ui.add_space(if height > 600. { 56. } else { 32. });
                 ui.spacing_mut().item_spacing.y = 6.;
                 let (_, _, title, note) = PAGES[self.page as usize];
@@ -824,10 +825,13 @@ impl Molt {
                         ui.weak("DM Sans");
                     });
                     setting(ui, "Font size", "", |ui| {
-                        ui.add(
-                            DragValue::new(&mut self.prefs.font)
-                                .range(12..=18)
-                                .suffix(" px"),
+                        named_input(
+                            ui.add(
+                                DragValue::new(&mut self.prefs.font)
+                                    .range(12..=18)
+                                    .suffix(" px"),
+                            ),
+                            "Font size",
                         );
                     });
                 });
@@ -851,7 +855,7 @@ impl Molt {
                             .clicked()
                         {
                             self.splash = Some(Instant::now());
-                            self.dialog = None;
+                            ui.close();
                             self.sidebar = true;
                             ui.ctx().request_repaint();
                         }
@@ -1062,17 +1066,23 @@ impl Molt {
         ui.add_space(6.);
         ui.horizontal(|ui| {
             ui.monospace("127.0.0.1:");
-            ui.add(
-                TextEdit::singleline(&mut form.port)
-                    .hint_text("Port")
-                    .desired_width(68.)
-                    .char_limit(5),
+            named_input(
+                ui.add(
+                    TextEdit::singleline(&mut form.port)
+                        .hint_text("Port")
+                        .desired_width(68.)
+                        .char_limit(5),
+                ),
+                "Gateway port",
             );
-            ui.add(
-                TextEdit::singleline(&mut form.id)
-                    .hint_text("Model ID")
-                    .desired_width(f32::INFINITY)
-                    .char_limit(128),
+            named_input(
+                ui.add(
+                    TextEdit::singleline(&mut form.id)
+                        .hint_text("Model ID")
+                        .desired_width(f32::INFINITY)
+                        .char_limit(128),
+                ),
+                "Gateway model ID",
             );
         });
         let gateway = Gateway {
@@ -1443,10 +1453,13 @@ impl Molt {
                 "Local token goal",
                 "For tracking only. Not a billing limit.",
                 |ui| {
-                    ui.add(
-                        DragValue::new(&mut self.prefs.budget)
-                            .range(0..=1_000_000_000)
-                            .speed(1000),
+                    named_input(
+                        ui.add(
+                            DragValue::new(&mut self.prefs.budget)
+                                .range(0..=1_000_000_000)
+                                .speed(1000),
+                        ),
+                        "Local token goal",
                     );
                 },
             );

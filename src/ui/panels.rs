@@ -179,7 +179,7 @@ impl Molt {
             ui.label(RichText::new("Activity").font(bold(15.)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if tool(ui, Icon::Close, "Close Activity") {
-                    self.activity = None;
+                    self.close_drawer();
                 }
             });
         });
@@ -227,104 +227,107 @@ impl Molt {
                 );
             });
         }
-        ScrollArea::vertical().id_salt("activity").show(ui, |ui| {
-            for root in terminals {
-                let name = format!("Terminal · {}", folder(&root));
-                if item(ui, &name, &root.display().to_string(), false)
-                    .on_hover_text(root.display().to_string())
-                    .clicked()
-                {
-                    if let Some(i) = self.chats.iter().position(|c| {
-                        !c.archived && !c.trashed && !c.retired && c.session.cwd() == root
-                    }) {
-                        self.select(i);
-                    } else {
-                        self.new_chat(root);
+        ScrollArea::vertical()
+            .id_salt("activity")
+            .show_named(ui, "activity", |ui| {
+                for root in terminals {
+                    let name = format!("Terminal · {}", folder(&root));
+                    if item(ui, &name, &root.display().to_string(), false)
+                        .on_hover_text(root.display().to_string())
+                        .clicked()
+                    {
+                        if let Some(i) = self.chats.iter().position(|c| {
+                            !c.archived && !c.trashed && !c.retired && c.session.cwd() == root
+                        }) {
+                            self.select(i);
+                        } else {
+                            self.new_chat(root);
+                        }
+                        self.work(ui.ctx(), View::Terminal);
+                        return;
                     }
-                    self.work(ui.ctx(), View::Terminal);
-                    return;
                 }
-            }
-            for idx in ids {
-                let chat = &self.chats[idx];
-                let session = &chat.session;
-                let (r, hit) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 84.), Sense::click());
-                let p = ui.painter();
-                if hit.hovered() {
-                    p.rect_filled(r, 9., c.raised);
-                }
-                let review = session.review().is_some();
-                p.circle_filled(
-                    r.min + vec2(13., 19.),
-                    4.,
-                    if review {
-                        CORAL
-                    } else if self.running(idx) {
-                        Color32::from_rgb(198, 122, 248)
+                for idx in ids {
+                    let chat = &self.chats[idx];
+                    let session = &chat.session;
+                    let (r, hit) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 84.), Sense::click());
+                    named_button(ui, &hit, chat.title());
+                    let p = ui.painter();
+                    if hit.hovered() {
+                        p.rect_filled(r, 9., c.raised);
+                    }
+                    let review = session.review().is_some();
+                    p.circle_filled(
+                        r.min + vec2(13., 19.),
+                        4.,
+                        if review {
+                            CORAL
+                        } else if self.running(idx) {
+                            Color32::from_rgb(198, 122, 248)
+                        } else {
+                            c.muted
+                        },
+                    );
+                    let elapsed = session.meter.elapsed_s;
+                    p.text(
+                        r.right_top() + vec2(-10., 19.),
+                        Align2::RIGHT_CENTER,
+                        format!("{}:{:02}", elapsed / 60, elapsed % 60),
+                        FontId::proportional(12.),
+                        c.muted,
+                    );
+                    line(
+                        p,
+                        r.min + vec2(28., 19.),
+                        r.width() - 91.,
+                        chat.title(),
+                        bold(13.),
+                        c.ink,
+                    );
+                    let meta = format!(
+                        "{}  ·  {}  ·  {} call{}",
+                        chat.tree
+                            .as_ref()
+                            .map(|tree| tree.branch())
+                            .unwrap_or_else(|| folder(session.cwd())),
+                        session.model.label(),
+                        session.meter.calls,
+                        if session.meter.calls == 1 { "" } else { "s" }
+                    );
+                    line(
+                        p,
+                        r.min + vec2(28., 40.),
+                        r.width() - 38.,
+                        &meta,
+                        FontId::proportional(12.),
+                        c.muted,
+                    );
+                    let note = if review {
+                        "Waiting for your approval"
                     } else {
-                        c.muted
-                    },
-                );
-                let elapsed = session.meter.elapsed_s;
-                p.text(
-                    r.right_top() + vec2(-10., 19.),
-                    Align2::RIGHT_CENTER,
-                    format!("{}:{:02}", elapsed / 60, elapsed % 60),
-                    FontId::proportional(12.),
-                    c.muted,
-                );
-                line(
-                    p,
-                    r.min + vec2(28., 19.),
-                    r.width() - 91.,
-                    chat.title(),
-                    bold(13.),
-                    c.ink,
-                );
-                let meta = format!(
-                    "{}  ·  {}  ·  {} call{}",
-                    chat.tree
-                        .as_ref()
-                        .map(|tree| tree.branch())
-                        .unwrap_or_else(|| folder(session.cwd())),
-                    session.model.label(),
-                    session.meter.calls,
-                    if session.meter.calls == 1 { "" } else { "s" }
-                );
-                line(
-                    p,
-                    r.min + vec2(28., 40.),
-                    r.width() - 38.,
-                    &meta,
-                    FontId::proportional(12.),
-                    c.muted,
-                );
-                let note = if review {
-                    "Waiting for your approval"
-                } else {
-                    session
-                        .history
-                        .last()
-                        .map_or("Ready in isolated worktree", |e| e.text.as_str())
-                };
-                line(
-                    p,
-                    r.min + vec2(28., 63.),
-                    r.width() - 38.,
-                    note,
-                    FontId::proportional(12.),
-                    if review { c.accent } else { c.faint },
-                );
-                let hit = hit
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(chat.title());
-                if hit.clicked() {
-                    self.select(idx);
-                    break;
+                        session
+                            .history
+                            .last()
+                            .map_or("Ready in isolated worktree", |e| e.text.as_str())
+                    };
+                    line(
+                        p,
+                        r.min + vec2(28., 63.),
+                        r.width() - 38.,
+                        note,
+                        FontId::proportional(12.),
+                        if review { c.accent } else { c.faint },
+                    );
+                    let hit = hit
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(chat.title());
+                    if hit.clicked() {
+                        self.select(idx);
+                        break;
+                    }
                 }
-            }
-        });
+            });
     }
     pub(super) fn turn_rail(&self, ui: &mut Ui, left: f32, r: Rect) -> Option<usize> {
         let turns: Vec<_> = self
@@ -348,9 +351,14 @@ impl Molt {
         ScrollArea::vertical()
             .id_salt(("turns", self.active))
             .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(&mut rail, |ui| {
+            .show_named(&mut rail, "turns", |ui| {
                 for (i, (idx, entry)) in turns.iter().enumerate() {
                     let (r, hit) = ui.allocate_exact_size(vec2(24., 14.), Sense::click());
+                    named_button(
+                        ui,
+                        &hit,
+                        &format!("Go to turn {} of {}", i + 1, turns.len()),
+                    );
                     let last = i + 1 == turns.len();
                     ui.painter().circle_filled(
                         r.center(),
@@ -384,7 +392,11 @@ impl Molt {
                 .margin(vec2(10., 10.))
                 .hint_text("Search sessions, projects and actions…"),
         );
-        res.request_focus();
+        let res = named_input(res, "Search sessions, projects and actions");
+        let keyboard = res.has_focus() || res.lost_focus();
+        if !std::mem::replace(&mut self.overlay.input_initialized, true) {
+            res.request_focus();
+        }
         if res.changed() {
             self.overlay.cursor = 0;
         }
@@ -454,9 +466,9 @@ impl Molt {
         }
         let (up, down, enter) = ui.input(|i| {
             (
-                i.key_pressed(Key::ArrowUp),
-                i.key_pressed(Key::ArrowDown),
-                i.key_pressed(Key::Enter),
+                keyboard && i.key_pressed(Key::ArrowUp),
+                keyboard && i.key_pressed(Key::ArrowDown),
+                keyboard && i.key_pressed(Key::Enter),
             )
         });
         let n = rows.len().max(1);
@@ -466,7 +478,7 @@ impl Molt {
         ScrollArea::vertical()
             .max_height((ui.ctx().content_rect().height() - 180.).min(495.))
             .auto_shrink([false, true])
-            .show(ui, |ui| {
+            .show_named(ui, "search results", |ui| {
                 if rows.is_empty() {
                     ui.weak("No matches");
                 }
@@ -480,8 +492,11 @@ impl Molt {
 
                     let (r, hit) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::click());
+                    named_button(ui, &hit, &format!("{title} · {note}"));
                     let p = ui.painter();
-                    if hit.hovered() && !up && !down && ui.input(|i| i.pointer.is_moving()) {
+                    if hit.gained_focus()
+                        || hit.hovered() && !up && !down && ui.input(|i| i.pointer.is_moving())
+                    {
                         self.overlay.cursor = i;
                     }
                     let selected = self.overlay.cursor == i;
@@ -531,8 +546,7 @@ impl Molt {
             });
         ui.weak("↑ ↓  to choose      Enter  to open      Esc  to close");
         if let Some(target) = chosen {
-            self.dialog = None;
-            self.focus = true;
+            ui.close();
             match target {
                 Target::Chat(i) => self.select(i),
                 Target::Project(p) => self.new_chat(p),

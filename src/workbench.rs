@@ -7,6 +7,7 @@ mod changes;
 mod diff_ui;
 mod panels;
 mod projects;
+use crate::ui::scroll::NamedScroll;
 use crate::{
     art::{self, Icon},
     files,
@@ -383,6 +384,9 @@ impl Workbench {
                 }
             });
         });
+        if !self.open {
+            return None;
+        }
         ui.separator();
         if self.confirm.is_none()
             && let Some(error) = self.write_errors.get(&self.root)
@@ -479,11 +483,14 @@ impl Workbench {
             }
         }
         if matches!(self.view, View::Files(_)) {
-            ui.add(
-                TextEdit::singleline(&mut self.filter)
-                    .hint_text("Filter this folder")
-                    .margin(vec2(10., 8.))
-                    .desired_width(f32::INFINITY),
+            crate::ui::named_input(
+                ui.add(
+                    TextEdit::singleline(&mut self.filter)
+                        .hint_text("Filter this folder")
+                        .margin(vec2(10., 8.))
+                        .desired_width(f32::INFINITY),
+                ),
+                "Filter this folder",
             );
         }
         if blocked && self.view != View::Web {
@@ -532,11 +539,14 @@ impl Workbench {
             )
             .on_hover_text(branch);
             ui.horizontal(|ui| {
-                ui.add(
-                    TextEdit::singleline(&mut self.message)
-                        .hint_text("Commit message")
-                        .margin(vec2(9., 7.))
-                        .desired_width((ui.available_width() - 101.).max(60.)),
+                crate::ui::named_input(
+                    ui.add(
+                        TextEdit::singleline(&mut self.message)
+                            .hint_text("Commit message")
+                            .margin(vec2(9., 7.))
+                            .desired_width((ui.available_width() - 101.).max(60.)),
+                    ),
+                    "Commit message",
                 );
                 if ui
                     .add_enabled(
@@ -559,11 +569,14 @@ impl Workbench {
         }
         if self.view == View::Branches && matches!(self.data, Some(Ok(_))) {
             ui.horizontal(|ui| {
-                ui.add(
-                    TextEdit::singleline(&mut self.new_branch)
-                        .hint_text("New branch")
-                        .margin(vec2(9., 7.))
-                        .desired_width((ui.available_width() - 101.).max(60.)),
+                crate::ui::named_input(
+                    ui.add(
+                        TextEdit::singleline(&mut self.new_branch)
+                            .hint_text("New branch")
+                            .margin(vec2(9., 7.))
+                            .desired_width((ui.available_width() - 101.).max(60.)),
+                    ),
+                    "New branch",
                 );
                 if ui
                     .add_enabled(
@@ -584,7 +597,7 @@ impl Workbench {
             ScrollArea::vertical()
                 .id_salt(("work", format!("{:?}", self.view)))
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
+                .show_named(ui, "workspace", |ui| {
                     ui.set_max_width(ui.available_width() - 5.);
                     match &self.data {
                         None => {
@@ -639,6 +652,7 @@ impl Workbench {
                                         vec2(ui.available_width(), 23.),
                                         Sense::click(),
                                     );
+                                    crate::ui::named_button(ui, &hit, name);
                                     let c = crate::art::colors(!ui.visuals().dark_mode);
                                     let p = ui.painter();
                                     if hit.hovered() {

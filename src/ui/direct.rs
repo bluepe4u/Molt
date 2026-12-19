@@ -160,7 +160,7 @@ impl DirectForm {
         ui.label("Model · choose a preset or enter a model ID");
         let prior = self.id.clone();
         ui.horizontal(|ui| {
-            ComboBox::from_id_salt(("preset", service))
+            let presets = ComboBox::from_id_salt(("preset", service))
                 .selected_text("Presets")
                 .width(98.)
                 .show_ui(ui, |ui| {
@@ -168,12 +168,19 @@ impl DirectForm {
                         ui.selectable_value(&mut self.id, profile.id.into(), profile.id);
                     }
                 });
-            ui.add(
-                TextEdit::singleline(&mut self.id)
-                    .id_salt(("hosted-model", service))
-                    .hint_text("Model ID · never a key")
-                    .char_limit(128)
-                    .desired_width(f32::INFINITY),
+            let preset = named_input(presets.response, "Model presets");
+            if presets.inner.is_some() && !ComboBox::is_open(ui.ctx(), preset.id) {
+                preset.request_focus();
+            }
+            named_input(
+                ui.add(
+                    TextEdit::singleline(&mut self.id)
+                        .id_salt(("hosted-model", service))
+                        .hint_text("Model ID · never a key")
+                        .char_limit(128)
+                        .desired_width(f32::INFINITY),
+                ),
+                "Direct model ID",
             );
         });
         if prior != self.id {
@@ -238,6 +245,10 @@ impl DirectForm {
         if let Some((note, label)) = action {
             ui.label(note);
             ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    self.confirm = Confirm::None;
+                    self.key = Default::default();
+                }
                 if ui.button(label).clicked() {
                     match self.confirm {
                         Confirm::Save => {
@@ -259,10 +270,6 @@ impl DirectForm {
                         }
                         Confirm::None => (),
                     }
-                }
-                if ui.button("Cancel").clicked() {
-                    self.confirm = Confirm::None;
-                    self.key = Default::default();
                 }
             });
         } else if let Some(result) = &self.message {

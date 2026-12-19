@@ -1,6 +1,7 @@
 //! Human-only terminal state. Never serialized or referenced by the harness.
 mod process;
 mod screen;
+use crate::ui::scroll::{self, NamedScroll};
 use crate::{
     art::{self, Icon},
     ui::panels::{empty_state, primary},
@@ -166,14 +167,17 @@ impl Tab {
                 self.busy = !self.stopping;
             }
         });
-        ui.add(
-            TextEdit::singleline(&mut self.reply)
-                .id(input_id(root, true))
-                .margin(vec2(10., 7.))
-                .hint_text("Input for running process")
-                .font(TextStyle::Monospace)
-                .desired_width(f32::INFINITY)
-                .char_limit(4096),
+        crate::ui::named_input(
+            ui.add(
+                TextEdit::singleline(&mut self.reply)
+                    .id(input_id(root, true))
+                    .margin(vec2(10., 7.))
+                    .hint_text("Input for running process")
+                    .font(TextStyle::Monospace)
+                    .desired_width(f32::INFINITY)
+                    .char_limit(4096),
+            ),
+            "Input for running process",
         );
         ui.horizontal(|ui| {
             let valid = self.reply.is_empty()
@@ -204,16 +208,19 @@ impl Tab {
         ScrollArea::vertical()
             .id_salt("command")
             .max_height(65.)
-            .show(ui, |ui| {
-                ui.add(
-                    TextEdit::multiline(&mut self.command)
-                        .id(input_id(root, false))
-                        .font(TextStyle::Monospace)
-                        .desired_width(f32::INFINITY)
-                        .margin(vec2(10., 8.))
-                        .desired_rows(2)
-                        .char_limit(8193)
-                        .hint_text("Enter a local command"),
+            .show_named(ui, "terminal command", |ui| {
+                crate::ui::named_input(
+                    ui.add(
+                        TextEdit::multiline(&mut self.command)
+                            .id(input_id(root, false))
+                            .font(TextStyle::Monospace)
+                            .desired_width(f32::INFINITY)
+                            .margin(vec2(10., 8.))
+                            .desired_rows(2)
+                            .char_limit(8193)
+                            .hint_text("Enter a local command"),
+                    ),
+                    "Local command",
                 );
             });
         let valid = molt::agent::reviewable_script(&self.command);
@@ -284,7 +291,8 @@ impl Tab {
                     return;
                 }
                 ui.spacing_mut().item_spacing.y = 0.;
-                ScrollArea::both()
+                let output = ScrollArea::both()
+                    .scroll_source(scroll::sources(ui))
                     .id_salt("screen")
                     .max_height(height - 16.)
                     .auto_shrink([false, false])
@@ -298,6 +306,7 @@ impl Tab {
                             );
                         }
                     });
+                scroll::accessible(ui, "terminal output", output);
             });
     }
 }

@@ -310,7 +310,7 @@ pub(super) fn show(ui: &mut Ui, body: &str, size: f32, c: Palette) {
                     ScrollArea::horizontal()
                         .id_salt(("code", line_no))
                         .auto_shrink([false, true])
-                        .show(ui, |ui| {
+                        .show_named(ui, "code", |ui| {
                             ui.add(
                                 Label::new(code_job(&code, language, size - 1.5, c))
                                     .extend()

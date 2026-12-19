@@ -271,9 +271,7 @@ impl Molt {
         self.chats[idx].trashed = false;
         self.chats[idx].unread = false;
         self.chats[idx].archived = false;
-        self.focus = true;
-        self.dialog = None;
-        self.overlay = Default::default();
+        self.dismiss_dialog();
         self.bench.close();
         self.dirty();
     }
@@ -671,14 +669,19 @@ impl Molt {
                 self.wave = Some(Instant::now())
             }
         }
-        if ctx.input(|i| i.key_pressed(Key::Escape))
-            && self.dialog.is_none()
+        if self.dialog.is_none()
             && !Popup::is_any_open(ctx)
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
             if self.bench.confirm.take().is_some() {
                 self.focus = true;
-            } else {
+            } else if self.running(self.active) {
+                // Non-modal drawers must not intercept Stop or Deny.
                 self.stop();
+            } else if self.warning.take().is_some() {
+                self.focus = true;
+            } else if self.bench.open || self.activity.is_some() {
+                self.close_drawer();
             }
         }
         self.poll(ctx);

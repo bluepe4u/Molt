@@ -17,6 +17,7 @@ pub(crate) struct Overlay {
     pub(crate) anchor: Option<Rect>,
     pub(crate) session: Option<usize>,
     viewport: Option<Rect>,
+    pub(super) input_initialized: bool,
     turn: Option<TurnCheck>,
     pub(crate) cursor: usize,
     pub(super) direct: Option<super::direct::DirectForm>,
@@ -72,6 +73,15 @@ impl Molt {
     }
     pub(crate) fn dialog_ui(&mut self, ctx: &Context, dialog: Dialog) {
         let c = self.palette();
+        // Escape belongs to the innermost popup first. Otherwise close before
+        // any text-field shortcut or confirmation can process this input.
+        if !Popup::is_any_open(ctx)
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.dismiss_dialog();
+            ctx.request_repaint();
+            return;
+        }
         let screen = ctx.content_rect();
         let settings = dialog == Dialog::Settings;
         let (w, h): (f32, f32) = match dialog {
@@ -98,9 +108,7 @@ impl Molt {
                 .replace(screen)
                 .is_some_and(|was| was != screen)
             {
-                self.overlay = Default::default();
-                self.dialog = None;
-                self.focus = true;
+                self.dismiss_dialog();
                 ctx.request_repaint();
                 return;
             }
@@ -197,16 +205,21 @@ impl Molt {
             ScrollArea::vertical()
                 .max_height(limit - 24.)
                 .auto_shrink([false, true])
-                .show(ui, |ui| {
+                .show_named(ui, "dialog", |ui| {
                     ui.set_max_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 3.;
                     self.menu_content(ui, dialog);
                 });
         });
-        if response.should_close() && self.dialog == Some(dialog) {
-            self.overlay = Default::default();
-            self.dialog = None;
-            self.focus = true;
+        if self.dialog == Some(dialog)
+            && (response.response.should_close()
+                || (!response.any_popup_open && response.backdrop_response.clicked()))
+        {
+            self.dismiss_dialog();
+        }
+        if self.dialog != Some(dialog) {
+            Popup::close_all(ctx);
+            ctx.request_repaint();
         }
         if self.prefs.light != old_prefs.light {
             style(ctx, self.prefs.light);
@@ -333,26 +346,34 @@ impl Molt {
         ui.add_space(12.);
         let mut confirmed = None;
         ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some((consent, label)) = action
-                    && ui
-                        .add(
-                            Button::new(RichText::new(label).font(bold(13.)).color(COAL))
-                                .fill(CORAL)
-                                .corner_radius(8.)
-                                .min_size(vec2(126., 32.)),
-                        )
-                        .clicked()
-                {
-                    confirmed = Some(consent);
-                }
-                if ui
-                    .add_sized([75., 32.], Button::new("Cancel").corner_radius(8.))
-                    .clicked()
-                {
-                    ui.close();
-                }
+            // Keep Cancel first even as the asynchronously checked offer changes.
+            let offer = action.map_or(0., |(_, label)| {
+                let size = ui
+                    .painter()
+                    .layout_no_wrap(label.into(), bold(13.), COAL)
+                    .size();
+                (size.x + 2. * ui.spacing().button_padding.x).max(126.)
+                    + ui.spacing().item_spacing.x
             });
+            ui.add_space((ui.available_width() - 75. - offer).max(0.));
+            if ui
+                .add_sized([75., 32.], Button::new("Cancel").corner_radius(8.))
+                .clicked()
+            {
+                ui.close();
+            }
+            if let Some((consent, label)) = action
+                && ui
+                    .add(
+                        Button::new(RichText::new(label).font(bold(13.)).color(COAL))
+                            .fill(CORAL)
+                            .corner_radius(8.)
+                            .min_size(vec2(126., 32.)),
+                    )
+                    .clicked()
+            {
+                confirmed = Some(consent);
+            }
         });
         if let Some(consent) = confirmed {
             self.overlay.turn = None;
@@ -434,8 +455,12 @@ impl Molt {
                         .desired_width(f32::INFINITY)
                         .char_limit(90),
                 );
-                input.request_focus();
-                if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                let input = named_input(input, "Conversation name");
+                let submit = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if !std::mem::replace(&mut self.overlay.input_initialized, true) {
+                    input.request_focus();
+                }
+                if ui.button("Save").clicked() || submit {
                     let idx = self.overlay.session.unwrap_or(self.active);
                     self.chats[idx].title = self.search.trim().into();
                     self.dirty();

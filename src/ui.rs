@@ -4,6 +4,8 @@ pub(crate) mod panels;
 mod picker;
 mod plans;
 mod reply;
+pub(crate) mod scroll;
+use scroll::NamedScroll;
 mod settings;
 use crate::{
     Dialog, Molt,
@@ -49,7 +51,7 @@ fn focus_ring(ui: &Ui, hit: &Response) {
         );
     }
 }
-fn named_button(ui: &Ui, hit: &Response, label: &str) {
+pub(crate) fn named_button(ui: &Ui, hit: &Response, label: &str) {
     hit.widget_info(|| {
         WidgetInfo::labeled(
             WidgetType::Button,
@@ -58,6 +60,12 @@ fn named_button(ui: &Ui, hit: &Response, label: &str) {
         )
     });
     focus_ring(ui, hit);
+}
+pub(crate) fn named_input(response: Response, label: &str) -> Response {
+    response
+        .ctx
+        .accesskit_node_builder(response.id, |node| node.set_label(label));
+    response
 }
 fn row(ui: &Ui, id: impl std::hash::Hash, r: Rect, enabled: bool) -> Response {
     ui.interact(
@@ -175,37 +183,70 @@ fn provider_icon(p: &Painter, dot: Pos2, provider: crate::provider::Provider, c:
     }
 }
 fn glyph(ui: &mut Ui, center: Pos2, id: &str, kind: Icon, c: Palette) -> bool {
-    let r = Rect::from_center_size(center, Vec2::splat(28.));
-    let res = row(ui, id, r, true);
-    named_button(ui, &res, id);
-    if res.hovered() {
-        ui.painter().rect_filled(r, 7., c.hover);
+    glyph_in(
+        ui,
+        Rect::from_center_size(center, Vec2::splat(28.)),
+        id,
+        kind,
+        c,
+    )
+}
+fn glyph_in(ui: &Ui, rect: Rect, label: &str, kind: Icon, c: Palette) -> bool {
+    let hit = row(ui, label, rect, true);
+    named_button(ui, &hit, label);
+    if hit.is_pointer_button_down_on() || hit.hovered() {
+        let fill = if hit.is_pointer_button_down_on() {
+            c.edge
+        } else {
+            c.hover
+        };
+        ui.painter().rect_filled(rect, 7., fill);
     }
-    icon(ui.painter(), center, kind, c.muted);
-    res.on_hover_text(id).clicked()
+    icon(
+        ui.painter(),
+        rect.center(),
+        kind,
+        if hit.hovered() || hit.has_focus() {
+            c.ink
+        } else {
+            c.muted
+        },
+    );
+    hit.on_hover_text(label).clicked()
 }
 impl Molt {
     fn palette(&self) -> Palette {
         colors(self.prefs.light)
     }
+    pub(crate) fn dismiss_dialog(&mut self) {
+        self.set_dialog(None);
+    }
     fn open(&mut self, dialog: Dialog) {
+        self.set_dialog(Some(dialog));
+    }
+    fn set_dialog(&mut self, dialog: Option<Dialog>) {
         self.overlay = Default::default();
         self.picker = ModelPicker::default();
-        self.dialog = Some(dialog);
+        self.dialog = dialog;
         self.search.clear();
-        self.focus = false;
+        self.focus = dialog.is_none();
     }
     fn popup(&mut self, dialog: Dialog, r: Rect) {
         self.open(dialog);
         self.overlay.anchor = Some(r);
     }
-    fn activity(&mut self) {
+    pub(crate) fn close_drawer(&mut self) {
         self.bench.hide();
-        self.activity = if self.activity.is_some() {
-            None
+        self.activity = None;
+        self.focus = true;
+    }
+    fn activity(&mut self) {
+        if self.activity.is_some() {
+            self.close_drawer();
         } else {
-            Some(0)
-        };
+            self.bench.hide();
+            self.activity = Some(0);
+        }
     }
     fn work(&mut self, ctx: &Context, view: View) {
         self.activity = None;
@@ -239,8 +280,7 @@ impl Molt {
                 if (self.bench.open || self.activity.is_some())
                     && !sidebar_fits(ctx.content_rect().width())
                 {
-                    self.activity = None;
-                    self.bench.hide();
+                    self.close_drawer();
                     self.sidebar = true;
                 } else {
                     self.sidebar = !self.sidebar;
@@ -268,10 +308,22 @@ impl Molt {
                     if let Some(filter) = self.activity {
                         self.activity_panel(ui, r, filter)
                     } else {
+                        let reviewing = self.bench.confirm.is_some();
                         self.workspace_panel(&mut space(ui, r.shrink(14.)));
+                        if !self.bench.open || (reviewing && self.bench.confirm.is_none()) {
+                            self.focus = true;
+                        }
                     }
                 }
                 self.header(ui, main, nav);
+                if self.dialog.is_none()
+                    && self.bench.terminal_open()
+                    && self.bench.confirm.is_none()
+                    && self.focus
+                {
+                    self.bench.terminals.focus(ctx, self.session().cwd());
+                    self.focus = false;
+                }
                 let empty = self.session().history.is_empty();
                 let review = self.session().review().is_some();
                 let gutter = if main.width() < 515. { 24. } else { 32. };
@@ -381,6 +433,7 @@ impl Molt {
                             self.work(ctx, View::Changes);
                         } else {
                             self.warning = None;
+                            self.focus = true;
                         }
                     }
                 }
@@ -481,7 +534,7 @@ impl Molt {
         );
         ScrollArea::vertical()
             .id_salt("projects")
-            .show(&mut list, |ui| {
+            .show_named(&mut list, "projects", |ui| {
                 ui.spacing_mut().item_spacing.y = 1.;
                 let pinned: Vec<_> = self
                     .chats
@@ -613,6 +666,16 @@ impl Molt {
             });
         let r = Rect::from_min_size(pos2(10., h - 47.), vec2(107., 33.));
         let plan = r.translate(vec2(113., 0.));
+        let res = row(ui, "settings", r, true);
+        named_button(ui, &res, "Settings");
+        if res.hovered() {
+            p.rect_filled(r, 7., c.hover);
+        }
+        icon(&p, r.left_center() + vec2(17., 0.), Icon::Settings, c.muted);
+        text(&p, r.left_center() + vec2(35., 0.), "Settings", 13., c.ink);
+        if res.clicked() {
+            self.open(Dialog::Settings)
+        }
         let hit = row(ui, "plan", plan, true);
         named_button(ui, &hit, "Plan limits");
         if hit.hovered() {
@@ -632,16 +695,6 @@ impl Molt {
         );
         if hit.clicked() {
             self.popup(Dialog::Plan, plan)
-        }
-        let res = row(ui, "settings", r, true);
-        named_button(ui, &res, "Settings");
-        if res.hovered() {
-            p.rect_filled(r, 7., c.hover);
-        }
-        icon(&p, r.left_center() + vec2(17., 0.), Icon::Settings, c.muted);
-        text(&p, r.left_center() + vec2(35., 0.), "Settings", 13., c.ink);
-        if res.clicked() {
-            self.open(Dialog::Settings)
         }
     }
     fn chat_row(&mut self, ui: &mut Ui, idx: usize) {
@@ -739,8 +792,7 @@ impl Molt {
             }
             if glyph(ui, pos2(x + 5., 31.), "Show sidebar", Icon::Panel, c) {
                 self.sidebar = true;
-                self.activity = None;
-                self.bench.hide();
+                self.close_drawer();
             }
             x += 28.;
         }
@@ -767,7 +819,8 @@ impl Molt {
             bold(13.),
             c.ink,
         );
-        let res = ui.interact(r, ui.id().with("session"), Sense::click_and_drag());
+        // The adjacent Session menu button is the keyboard equivalent.
+        let res = ui.interact(r, ui.id().with("session"), Sense::CLICK | Sense::DRAG);
         if res.drag_started() {
             ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
         }
@@ -794,8 +847,7 @@ impl Molt {
             c,
         ) {
             if self.bench.open || self.activity.is_some() {
-                self.activity = None;
-                self.bench.hide();
+                self.close_drawer();
             } else {
                 self.work(ui.ctx(), View::Files(Default::default()))
             }
@@ -818,7 +870,7 @@ impl Molt {
             .id_salt(("history", self.active))
             .stick_to_bottom(true)
             .auto_shrink([false, false])
-            .show(&mut space(ui, r), |ui| {
+            .show_named(&mut space(ui, r), "conversation", |ui| {
                 ui.set_max_width(r.width());
                 for (idx, entry) in self.session().history.iter().enumerate() {
                     ui.push_id((self.active, idx), |ui| {
@@ -866,7 +918,7 @@ impl Molt {
                                     ScrollArea::vertical()
                                         .id_salt("command-detail")
                                         .max_height((r.height() * 0.5).min(320.))
-                                        .show(ui, |ui| {
+                                        .show_named(ui, "command details", |ui| {
                                             reply::literal(
                                                 ui,
                                                 if entry.role == Role::Command {
@@ -1002,7 +1054,7 @@ impl Molt {
         let reduced = self.reduced();
         let running = self.workers.contains_key(&self.active);
         let id = Id::new(("draft", self.active));
-        if self.dialog.is_some() {
+        if self.dialog.is_some() || self.bench.confirm.is_some() {
             ui.memory_mut(|m| m.surrender_focus(id));
         }
         let p = ui.painter().clone();
@@ -1055,7 +1107,7 @@ impl Molt {
         let chat = &mut self.chats[self.active];
         let editor = ScrollArea::vertical()
             .id_salt(("editor", self.active))
-            .show(&mut space(ui, inner), |ui| {
+            .show_named(&mut space(ui, inner), "message", |ui| {
                 ui.add(
                     TextEdit::multiline(&mut chat.draft)
                         .id(id)
@@ -1068,8 +1120,7 @@ impl Molt {
                 )
             })
             .inner;
-        ui.ctx()
-            .accesskit_node_builder(editor.id, |node| node.set_label("Message"));
+        let editor = named_input(editor, "Message");
         // On the first frame after a modal closes egui still guards its layer.
         // Request after registration as well, so the next keystroke goes to the draft.
         if restore_focus {
@@ -1087,35 +1138,6 @@ impl Molt {
             && !self.workspace_locked()
             && self.bench.confirm.is_none()
             && !self.chats[self.active].draft.trim().is_empty();
-        let send = row(
-            ui,
-            ("send", self.active, running),
-            Rect::from_center_size(center, Vec2::splat(30.)),
-            ready || running,
-        );
-        named_button(ui, &send, if running { "Stop" } else { "Send" });
-        p.rect_filled(
-            send.rect,
-            9.,
-            if ready || running {
-                c.ink
-            } else {
-                c.ink.gamma_multiply(0.28)
-            },
-        );
-        icon(
-            &p,
-            center,
-            if running { Icon::Stop } else { Icon::Arrow },
-            c.bg,
-        );
-        let clicked = send
-            .on_hover_text(if running {
-                "Stop (Esc)"
-            } else {
-                "Send (Enter)"
-            })
-            .clicked();
         let attach = row(
             ui,
             "attach",
@@ -1286,6 +1308,35 @@ impl Molt {
         {
             self.popup(Dialog::Model, picker);
         }
+        let send = row(
+            ui,
+            ("send", self.active, running),
+            Rect::from_center_size(center, Vec2::splat(30.)),
+            ready || running,
+        );
+        named_button(ui, &send, if running { "Stop" } else { "Send" });
+        p.rect_filled(
+            send.rect,
+            9.,
+            if ready || running {
+                c.ink
+            } else {
+                c.ink.gamma_multiply(0.28)
+            },
+        );
+        icon(
+            &p,
+            center,
+            if running { Icon::Stop } else { Icon::Arrow },
+            c.bg,
+        );
+        let clicked = send
+            .on_hover_text(if running {
+                "Stop (Esc)"
+            } else {
+                "Send (Enter)"
+            })
+            .clicked();
         let m = &self.session().meter;
         let hint = if self.chats[self.active].retired {
             "Removed worktree · history only"
@@ -1420,7 +1471,7 @@ impl Molt {
         let mut area = space(ui, body.shrink(8.));
         ScrollArea::vertical()
             .id_salt(review_id)
-            .show(&mut area, |ui| {
+            .show_named(&mut area, "command review", |ui| {
                 for (label, text) in [("Working directory", cwd), ("Script", &request.command)] {
                     ui.label(RichText::new(label).font(bold(12.)).color(c.muted));
                     ui.add(
@@ -1439,31 +1490,11 @@ impl Molt {
         let mut run = false;
         let mut deny = false;
         controls.push_id(("buttons", review_id), |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let allow = ui.add_enabled(
-                    !blocked && readable && self.dialog.is_none() && self.bench.confirm.is_none(),
-                    Button::new(RichText::new("Run once").font(bold(14.)).color(COAL))
-                        .fill(if self.prefs.light { CORAL } else { c.accent })
-                        .corner_radius(9.)
-                        .min_size(vec2(104., 34.)),
-                );
-                focus_ring(ui, &allow);
-                run = allow.clicked();
-                let reject = ui.add_sized(
-                    [78., 34.],
-                    Button::new(RichText::new("Deny").font(bold(14.)).color(c.ink))
-                        .fill(c.side)
-                        .corner_radius(9.),
-                );
-                if self.dialog.is_none()
-                    && self.bench.confirm.is_none()
-                    && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F6))
-                {
-                    reject.request_focus();
-                }
-                focus_ring(ui, &reject);
-                deny = reject.clicked();
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                // Register the decisions in visual order: Deny before Run once.
+                let note_width =
+                    (ui.available_width() - 78. - 104. - 2. * ui.spacing().item_spacing.x).max(0.);
+                ui.allocate_ui(vec2(note_width, 34.), |ui| {
                     let note = if blocked {
                         "Folder busy · wait for writer."
                     } else if self.chats[self.active].checkpoint {
@@ -1475,6 +1506,30 @@ impl Molt {
                     };
                     ui.add(Label::new(RichText::new(note).size(12.).color(c.muted)).wrap());
                 });
+                let reject = ui.add_sized(
+                    [78., 34.],
+                    Button::new(RichText::new("Deny").font(bold(14.)).color(c.ink))
+                        .fill(c.side)
+                        .corner_radius(9.),
+                );
+                if self.dialog.is_none()
+                    && self.bench.confirm.is_none()
+                    && (ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F6)) || self.focus)
+                {
+                    self.focus = false;
+                    reject.request_focus();
+                }
+                focus_ring(ui, &reject);
+                deny = reject.clicked();
+                let allow = ui.add_enabled(
+                    !blocked && readable && self.dialog.is_none() && self.bench.confirm.is_none(),
+                    Button::new(RichText::new("Run once").font(bold(14.)).color(COAL))
+                        .fill(if self.prefs.light { CORAL } else { c.accent })
+                        .corner_radius(9.)
+                        .min_size(vec2(104., 34.)),
+                );
+                focus_ring(ui, &allow);
+                run = allow.clicked();
             })
         });
         if deny {
@@ -1493,6 +1548,7 @@ impl Molt {
 
 #[cfg(test)]
 mod tests {
+    mod interaction;
     use super::*;
     use crate::agent::{Completion, Reply};
     use serde_json::json;
@@ -1781,7 +1837,7 @@ mod tests {
             .iter()
             .find_map(|s| match &s.shape {
                 Shape::Text(t) if t.galley.text() == label => {
-                    let p = t.pos + t.galley.size() * 0.5;
+                    let p = t.galley.rect.translate(t.pos.to_vec2()).center();
                     s.clip_rect.contains(p).then_some(p)
                 }
                 _ => None,

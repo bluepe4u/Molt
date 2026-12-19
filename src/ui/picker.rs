@@ -249,7 +249,7 @@ impl ModelPicker {
         if !self.opened {
             response.request_focus();
         }
-        response
+        named_input(response, "Search models")
     }
     pub(super) fn controls(
         &mut self,
@@ -282,6 +282,7 @@ impl ModelPicker {
         let q = self.search.trim();
         let browsing = q.is_empty();
         let count = choices.len();
+        let keyboard = self.opened && (search.has_focus() || search.lost_focus());
         let mut reveal = std::mem::take(&mut self.reveal) || !self.opened || search.changed();
         self.opened = true;
         let mut at = if search.changed() && !q.is_empty() {
@@ -305,7 +306,6 @@ impl ModelPicker {
                 i.pointer.delta() != Vec2::ZERO,
             )
         });
-        let keyboard = search.has_focus() || search.lost_focus();
         if count > 0 && keyboard && (up || down) {
             at = (at + count + usize::from(down) - usize::from(up)) % count;
             reveal = true;
@@ -358,7 +358,7 @@ impl ModelPicker {
             .id_salt("model-list")
             .max_height(list_height)
             .auto_shrink([false, true])
-            .show(ui, |ui| {
+            .show_named(ui, "models", |ui| {
                 let mut visible = Vec::new();
                 for (i, option) in choices.iter().enumerate() {
                     let model = &option.model;
@@ -400,10 +400,9 @@ impl ModelPicker {
                     bookmark.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, bookmark.enabled(), option.favorite, format!("Favorite {}", model.label())));
                     focus_ring(ui, &hit);
                     focus_ring(ui, &bookmark);
-                    if (moved || hit.clicked() || bookmark.clicked())
-                        && !reveal
-                        && (hit.hovered() || bookmark.hovered())
-                    {
+                    let pointed = (moved || hit.clicked() || bookmark.clicked())
+                        && !reveal && (hit.hovered() || bookmark.hovered());
+                    if hit.gained_focus() || bookmark.gained_focus() || pointed {
                         next = i;
                     }
                     if i == at && reveal {
@@ -481,7 +480,7 @@ impl ModelPicker {
                     } else {
                         hit.on_hover_text(&model.id);
                     }
-                    if hot || option.favorite || bookmark.hovered() {
+                    if hot || option.favorite || bookmark.hovered() || bookmark.has_focus() {
                         let center = r.right_center() - vec2(15., 0.);
                         if bookmark.hovered() {
                             p.rect_filled(
