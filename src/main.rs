@@ -229,22 +229,28 @@ impl Molt {
         app.prefs = saved.prefs;
         app.chats = saved.chats;
         app.active = saved.active;
-        if app.chats.is_empty() || (explicit_project && app.session().cwd() != cwd) {
-            if let Some(idx) = app
-                .chats
-                .iter()
-                .rposition(|c| !c.archived && !c.trashed && c.session.cwd() == cwd)
-            {
-                app.active = idx
-            } else {
-                app.new_chat(cwd)
-            }
-        }
+        app.start_project(cwd, explicit_project);
         if app.reduced() {
             app.splash = None;
         }
         art::style(ctx, app.prefs.light);
         app
+    }
+    fn start_project(&mut self, cwd: PathBuf, explicit: bool) {
+        if !self.chats.is_empty() && (!explicit || self.session().cwd() == cwd) {
+            return;
+        }
+        if let Some(idx) = self
+            .chats
+            .iter()
+            .rposition(|c| !c.archived && !c.trashed && !c.retired && c.session.cwd() == cwd)
+        {
+            // Persist a launcher selection just like a sidebar selection, even
+            // when the person never edits the restored draft.
+            self.select(idx);
+        } else {
+            self.new_chat(cwd);
+        }
     }
     fn reduced(&self) -> bool {
         self.prefs.reduced || std::env::var("MOLT_REDUCED_MOTION").as_deref() == Ok("1")
@@ -761,6 +767,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
     use agent::Completion;
+    #[test]
+    fn explicit_project_restores_the_draft_and_schedules_a_save() {
+        let ctx = Context::default();
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        let mut app = Molt::new(&ctx, first.clone(), true);
+        app.chats[0].draft = "keep this draft".into();
+        app.new_chat(second);
+        app.store = Some(Store::open(&root.path().join("profile"), ctx).unwrap().0);
+        app.start_project(first.clone(), false);
+        assert_eq!(app.active, 1);
+        assert!(app.save_due.is_none());
+        app.start_project(first, true);
+        assert_eq!(app.chats.len(), 2);
+        assert_eq!(app.chats[app.active].draft, "keep this draft");
+        assert!(app.save_due.is_some());
+    }
     #[test]
     fn interleaved_streams_stop_beats_queued_proposal_and_usage_is_terminal() {
         use agent::Delta;
