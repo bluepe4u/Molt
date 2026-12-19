@@ -16,8 +16,14 @@ test('tab and home screen icons decode under the site base path', async ({ page 
   }
   for (const [name, size] of [['favicon.ico', 48], ['favicon-16.png', 16], ['favicon-32.png', 32], ['apple-touch-icon.png', 180]]) {
     const rel = size === 180 ? 'apple-touch-icon' : 'icon';
-    const link = page.locator(`head link[rel="${rel}"][href="${base}${name}"]`);
-    await expect(link).toHaveAttribute('sizes', new RegExp(`\\b${size}x${size}\\b`));
+    const [stem, extension] = name.split('.');
+    const link = page.locator(`head link[rel="${rel}"][sizes~="${size}x${size}"][href$=".${extension}"]`);
+    const href = await link.getAttribute('href');
+    expect(href).toMatch(new RegExp(`^${base}_astro/${stem}[.][\\w-]+[.]${extension}$`));
+    // Clients that discover icons at the conventional URLs get the same artwork.
+    const [linked, fallback] = await Promise.all([page.request.get(href), page.request.get(`${base}${name}`)]);
+    expect(fallback.ok()).toBe(true);
+    expect(await linked.body()).toEqual(await fallback.body());
     const dimensions = await link.evaluate(async el => {
       const icon = new Image();
       icon.src = el.href;
