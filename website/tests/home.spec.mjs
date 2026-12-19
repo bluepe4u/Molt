@@ -1,5 +1,28 @@
 import { expect, test } from '@playwright/test';
 
+test('tab and home screen icons decode under the site base path', async ({ page }) => {
+  const base = process.env.BASE_PATH || '/';
+  await page.goto(base);
+  for (const region of ['header', 'footer']) {
+    const logo = page.locator(region).getByRole('link', { name: 'Molt home' }).locator('img');
+    await expect(logo).toHaveAttribute('src', `${base}molt.svg`);
+    await logo.evaluate(img => img.decode());
+    await expect(logo).toBeVisible();
+  }
+  for (const [name, size] of [['favicon.ico', 48], ['favicon-16.png', 16], ['favicon-32.png', 32], ['apple-touch-icon.png', 180]]) {
+    const rel = size === 180 ? 'apple-touch-icon' : 'icon';
+    const link = page.locator(`head link[rel="${rel}"][href="${base}${name}"]`);
+    await expect(link).toHaveAttribute('sizes', new RegExp(`\\b${size}x${size}\\b`));
+    const dimensions = await link.evaluate(async el => {
+      const icon = new Image();
+      icon.src = el.href;
+      await icon.decode();
+      return [icon.naturalWidth, icon.naturalHeight];
+    });
+    expect(dimensions).toEqual([size, size]);
+  }
+});
+
 for (const [width, height] of [[320, 568], [390, 844], [1440, 900]]) {
   test(`navigation and layout at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height });

@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100" width="1024" height="1024">
+  <title>Pip waving at dusk — Molt</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#393451"/>
+      <stop offset=".6" stop-color="#211d34"/>
+      <stop offset="1" stop-color="#131426"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#89839c"/>
+      <stop offset=".6" stop-color="#4a425b"/>
+      <stop offset="1" stop-color="#373245"/>
+    </linearGradient>
+    <linearGradient id="shell" x2="0" y2="1">
+      <stop stop-color="#ffab73"/>
+      <stop offset=".48" stop-color="#ff805d"/>
+      <stop offset="1" stop-color="#ff5637"/>
+    </linearGradient>
+    <linearGradient id="pincer" x2="0" y2="1">
+      <stop stop-color="#ffac72"/>
+      <stop offset=".52" stop-color="#ff795e"/>
+      <stop offset="1" stop-color="#f84c36"/>
+    </linearGradient>
+    <g id="claw">
+      <path fill="url(#pincer)" d="M-3-13C-9-10-12-2-9 5C-5 14 8 12 10 3Q12-3 8-9Q6-11 5-8L1.5-2Q0 0-1.5-2L-2-11Q-1-14-3-13Z"/>
+      <path class="detail" d="M-4.7-8Q-7-5-7-1" fill="none" stroke="#ffda9c" stroke-width="1.8"/>
+    </g>
+    <g id="legs" fill="none" stroke-width="4.3">
+      <path d="M27 63Q17 62 12 70" stroke="#ff6543"/>
+      <path d="M31 68Q22 68 19 77" stroke="#ef503b"/>
+      <path class="detail" d="M37 71Q30 74 29 81" stroke="#d94039"/>
+    </g>
+    <g id="eye">
+      <ellipse rx="12.1" ry="13.2" fill="#ff9465"/>
+      <ellipse rx="9.5" ry="10.4" fill="#fff9ec"/>
+      <ellipse cx="1" rx="6.1" ry="7.1" fill="#26192a"/>
+      <circle class="detail" cx="-.8" cy="-2.8" r="2.1" fill="white"/>
+    </g>
+  </defs>
+  <rect id="bleed" display="none" width="100" height="100" fill="url(#sky)"/>
+  <rect id="tile" width="100" height="100" rx="22" fill="url(#sky)"/>
+  <rect id="edge" x=".6" y=".6" width="98.8" height="98.8" rx="21.4" fill="none" stroke="url(#rim)" stroke-width="1.2"/>
+  <g class="detail">
+    <ellipse cx="50" cy="84" rx="28" ry="2.8" fill="#101021"/>
+    <path d="M34 13Q35 19 40 20Q35 21 34 27Q33 21 28 20Q33 19 34 13" fill="#ffe6ac"/>
+  </g>
+  <g id="pip" stroke-linecap="round">
+    <use xlink:href="#legs"/>
+    <use xlink:href="#legs" transform="translate(100) scale(-1 1)"/>
+    <path d="M28 56Q14 56 15 42M72 55Q87 54 85 31" fill="none" stroke="#ef4938" stroke-width="6"/>
+    <use xlink:href="#claw" transform="translate(16 39) rotate(-14)"/>
+    <use xlink:href="#claw" transform="translate(84 28) rotate(14) scale(-1 1)"/>
+    <ellipse cx="50" cy="57" rx="27" ry="19.5" fill="#c63b38"/>
+    <ellipse cx="50" cy="54" rx="27" ry="19.5" fill="url(#shell)"/>
+    <use xlink:href="#eye" x="38.5" y="42"/>
+    <use xlink:href="#eye" x="61.5" y="42"/>
+    <g class="detail" fill="#ffb17c">
+      <ellipse cx="33" cy="56" rx="4" ry="2"/>
+      <ellipse cx="67" cy="56" rx="4" ry="2"/>
+    </g>
+    <path id="smile" d="M44 57C46 63 54 63 56 57" fill="none" stroke="#26192a" stroke-width="2.8"/>
+  </g>
+</svg>
