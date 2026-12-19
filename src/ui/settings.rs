@@ -436,6 +436,44 @@ impl Molt {
                 },
             );
         });
+        section(ui, "Notifications");
+        group(ui, |ui| {
+            use crate::notifications::Status;
+            let label = "Desktop notifications";
+            let status = match self.notifications.status {
+                Status::Off => "Only when Molt is unfocused. Turn on to check system permission.",
+                Status::Checking => "Waiting for system permission…",
+                Status::Ready => "Only when Molt is unfocused. Click to open the conversation.",
+                Status::Unavailable => {
+                    "Unavailable. Check system notifications and use the installed app, then try again."
+                }
+            };
+            setting(ui, label, status, |ui| {
+                let mut on = self.notifications.status == Status::Ready;
+                ui.add_enabled_ui(self.notifications.status != Status::Checking, |ui| {
+                    switch(ui, label, &mut on);
+                });
+                if on && self.notifications.status != Status::Ready {
+                    self.notifications.connect(ui.ctx(), true);
+                } else if !on && self.notifications.status == Status::Ready {
+                    self.notifications = Default::default();
+                    self.prefs.notifications.enabled = false;
+                }
+            });
+            let prefs = &mut self.prefs.notifications;
+            for (label, note, value) in [
+                ("Command awaiting review", "", &mut prefs.review),
+                ("Answer finished", "", &mut prefs.finished),
+                ("Turn failed", "", &mut prefs.failed),
+                (
+                    "Hide conversation titles in notifications",
+                    "When off, only names you set are shown. Automatic titles stay private.",
+                    &mut prefs.hide_titles,
+                ),
+            ] {
+                setting(ui, label, note, |ui| switch(ui, label, value));
+            }
+        });
         section(ui, "Execution and limits");
         group(ui, |ui| {
             setting(

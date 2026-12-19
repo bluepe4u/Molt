@@ -3,6 +3,7 @@ use molt::{agent, files, now, process, provider};
 mod art;
 mod inbox;
 mod live;
+mod notifications;
 mod store;
 mod terminal;
 mod ui;
@@ -31,6 +32,10 @@ use uuid::Uuid as ChatId;
 struct Chat {
     #[serde(default = "ChatId::new_v4")]
     id: ChatId,
+    #[serde(skip)]
+    attention: notifications::Attention,
+    #[serde(default)]
+    named: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tree: Option<workbench::Tree>,
     #[serde(default)]
@@ -62,6 +67,8 @@ impl Chat {
     fn new(cwd: PathBuf) -> Self {
         Self {
             id: ChatId::new_v4(),
+            attention: Default::default(),
+            named: false,
             tree: None,
             retired: false,
             checkpoint: false,
@@ -126,6 +133,8 @@ struct PreviewChoice {
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct Preferences {
+    #[serde(default)]
+    notifications: notifications::Settings,
     light: bool,
     reduced: bool,
     font: u8,
@@ -148,6 +157,7 @@ struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            notifications: Default::default(),
             light: false,
             reduced: false,
             font: 14,
@@ -224,6 +234,7 @@ enum Dialog {
     Policy,
 }
 struct Molt {
+    notifications: notifications::Notifications,
     chats: IndexMap<ChatId, Chat>,
     active: ChatId,
     workers: BTreeMap<ChatId, Worker>,
@@ -259,6 +270,7 @@ impl Molt {
     fn new(ctx: &Context, cwd: PathBuf, explicit_project: bool) -> Self {
         art::fonts(ctx);
         let mut app = Self {
+            notifications: Default::default(),
             chats: IndexMap::new(),
             active: ChatId::nil(),
             workers: BTreeMap::new(),
@@ -304,6 +316,9 @@ impl Molt {
             }
         }
         app.prefs = saved.prefs;
+        if app.prefs.notifications.enabled {
+            app.notifications.connect(ctx, false);
+        }
         // Only the schema-1 wire format refers to a position in the saved array.
         if let Some(chat) = saved.chats.get(saved.active) {
             app.active = chat.id;
@@ -647,6 +662,13 @@ impl Molt {
                     }
                 }
                 self.chats[&id].unread = id != self.active;
+                if !worker.stop.load(Ordering::Relaxed) {
+                    self.notifications.completed(
+                        ctx,
+                        &self.prefs.notifications,
+                        &mut self.chats[&id],
+                    );
+                }
                 if id == self.active {
                     let session = self.session();
                     if !self.reduced()
@@ -848,7 +870,9 @@ impl Molt {
         // A key pressed on the busy composer must not submit a newly restored
         // draft if this frame also handled Stop, denial or a worker failure.
         let allow_send_key = !was_running || self.running(self.active);
+        self.viewed_chat(ctx);
         self.desktop(ctx, allow_send_key);
+        self.notification_events(ctx);
         self.persist(ctx);
     }
 }

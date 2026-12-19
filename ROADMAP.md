@@ -17,7 +17,7 @@ Molt should let someone open a repository, understand a proposed change, authori
 | 0.5.0 · Live conversations | Internal milestone, not released | Bounded desktop streaming, reviewed command output, input inspection, local exports and backup recovery. |
 | 0.6.0 · Recovery and parallel projects | Internal milestone, not released | Opt-in checkpoints, per-file recovery, isolated task worktrees, conversation forks and Git hunk review. |
 | 0.7.0 · Developer workbench | Internal milestone, not released | Reviewed local PTY commands, Activity navigation, source previews and loopback browser handoff. |
-| 0.8.0 · Install and access | Current source, not released | Development packages, installation checks and accessible desktop controls. |
+| 0.8.0 · Install and access | Current source, not released | Development packages, installation checks, accessible desktop controls and opt-in local notifications. |
 | 0.9.0 · Compatibility beta | Proposed | Compatibility and upgrade qualification. |
 | 1.0.0 · Stable desktop | Conditional on evidence | A supported workflow across Windows, Linux and macOS, with documented upgrade guarantees. |
 
@@ -120,6 +120,8 @@ Include a read-only preview of the next model input and attachments. Add recover
 - Extend command review with feedback and person-edited scripts. Verify on each target that **Deny and continue** sends only a denial result for the proposed call, **Save for review** invalidates old decisions, and only a fresh **Run once** launches the edited script.
 
 - Highlight common Bash and PowerShell hazards in model and local terminal reviews. Verify wrapped labels, hover explanations and screen-reader descriptions at 810 × 580 without changing the literal script or the one-shot decision.
+
+- Qualify local notification permission, suppression while focused, title privacy and click-to-conversation on all three installed desktops. Test denial and revocation, minimized windows and the desktop’s foreground activation policy.
 - Qualify keyboard setup, command review and cancellation, focus visibility, assistive technology, contrast, scaling and reduced motion. Keep publisher signing, notarization, trusted provenance and a real upgrade rehearsal open until verified.
 - [0.8 hosted Mac measurements](docs/performance.md#08-macos-qualification--separate-from-07-results) include matched idle trials and Molt-only synthetic inference. Manual physical-desktop, live provider and matched active inference checks remain open.
 

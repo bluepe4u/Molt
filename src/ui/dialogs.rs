@@ -508,6 +508,11 @@ impl Molt {
                 }
                 let input = ui.add(
                     TextEdit::singleline(&mut self.search)
+                        .hint_text(if count == 1 {
+                            shorten(self.chats[&self.overlay.targets[0]].title(), 90)
+                        } else {
+                            String::new()
+                        })
                         .desired_width(f32::INFINITY)
                         .char_limit(90),
                 );
@@ -526,6 +531,7 @@ impl Molt {
                         } else {
                             name.into()
                         };
+                        chat.named = !chat.title.is_empty();
                         chat.updated = crate::now();
                     }
                     self.inbox.selected.clear();
@@ -552,7 +558,9 @@ impl Molt {
             self.open(Dialog::Rename);
             self.overlay.session = Some(id);
             self.overlay.targets = vec![id];
-            self.search = shorten(self.chats[&id].title(), 90);
+            if self.chats[&id].named {
+                self.search = shorten(&self.chats[&id].title, 90);
+            }
             return;
         }
         if ui
