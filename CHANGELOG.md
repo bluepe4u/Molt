@@ -4,6 +4,12 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+### Project website
+
+- Explore [Molt’s website](https://moltharness.dev/) to compare the agent loop with Microsoft Freehand, inspect full-resolution views of the 0.7 development workbench and follow Harbor’s retry fix from the staged diff to two test runs. Compare the model’s working context before and after a simulated edit without losing the original chat.
+- Watch a captioned 40-second Harbor walkthrough with offline sample replies, check the size of the pictured macOS build and follow platform-specific setup instructions to inspect a diff without a model.
+- Read walkthrough captions below the player, compare four model connection options and follow Pip from review notes to the harbor. On phones, diagram icons and inline captions load with the page even if the browser disables subtitles.
+
 ### 0.6.0 recovery and parallel projects
 
 - Read full workspace errors in the drawer, even at minimum window size. Restore, checkpoint deletion and interrupted-copy reviews now describe the actual operation instead of a generic Git action.

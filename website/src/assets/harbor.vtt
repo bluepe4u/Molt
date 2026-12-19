@@ -1,0 +1,41 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:04.000
+Harbor should stop after three attempts.
+The staged fix is on the right.
+
+00:00:04.000 --> 00:00:09.000
+In src/retry.rs, the new check blocks
+a fourth attempt.
+
+00:00:09.000 --> 00:00:13.000 line:5%
+cargo test stops_at_limit
+/Projects/harbor · 60 seconds
+
+00:00:13.000 --> 00:00:16.000 line:5%
+Run once approves just this script.
+
+00:00:16.000 --> 00:00:19.000
+Expand the command to see its output.
+
+00:00:19.000 --> 00:00:24.000 line:5%
+The test passed. Running it again
+requires a new approval.
+
+00:00:24.000 --> 00:00:26.500 line:5%
+Open Settings, then Context.
+
+00:00:26.500 --> 00:00:31.000
+Before any edits, the chat and model
+context each have six entries.
+
+00:00:31.000 --> 00:00:33.000 line:5%
+Choose Inspect input.
+
+00:00:33.000 --> 00:00:37.000 line:5%
+Preview the next request locally.
+Nothing is sent to the model.
+
+00:00:37.000 --> 00:00:40.000
+Back in chat, compare the test result
+with the staged fix.

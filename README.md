@@ -281,6 +281,8 @@ cargo build --release --locked
 
 Tests use offline replies and temporary projects. No paid model calls are needed. When [reporting an issue](https://github.com/bluepe4u/Molt/issues), include the commit, OS, provider version and a minimal reproduction. Remove private paths, prompts, command output and credentials first.
 
+The [project website](https://moltharness.dev/) is a [separate static Astro build](website/README.md). Node.js is not required for the Rust harness or desktop.
+
 ## Credit and license
 
 Based on [Microsoft Freehand](https://github.com/microsoft/FreeHand), especially its one-shell harness, model-managed context and desktop interaction design. Thank you to Microsoft and the Freehand contributors. Molt is an independent Rust implementation, not a Microsoft or Anthropic product.

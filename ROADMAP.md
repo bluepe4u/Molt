@@ -21,6 +21,17 @@ Molt should let someone open a repository, understand a proposed change, authori
 
 These are outcomes, not dates. A milestone is a scope boundary, not a promise to ship. A version in Cargo identifies the build; only a published release is available as a release. If 0.2 remains an internal milestone, do not manufacture a historical release when 0.3 starts.
 
+## Project website
+
+Keep the [Astro site](website/README.md) independent of the desktop build. Keep the Freehand comparison tied to the reviewed upstream revision and the binary size tied to its measured build. Before publishing, check all three simulated tasks, desktop and mobile navigation, the deployed base path and sharing metadata. Offer downloads only when an official release exists.
+
+### Website editorial goals (not yet validated)
+
+1. **Validate the Harbor walkthrough.** The gallery and three simulated tasks now use the same retry fix. Check whether visitors can follow the transition from the architectural diagram to the staged diff, repeat review and context edit without help.
+2. **Keep the preview current.** Refresh the offline captures, opt-in video, captions and size evidence together when the workbench changes. Verify playback with captions on mobile Safari and Android, and test the transcript and stills without JavaScript.
+3. **Test adoption.** Run the platform-specific quick start on clean macOS, Windows and Linux environments. Confirm visitors can inspect a diff without signing in and can distinguish the default build from the development preview.
+4. **Check comprehension.** Recruit five developers familiar with Freehand and five new to it. Aim for eight of ten to identify the product and its Freehand connection after five seconds, then nine of ten to explain the context edit, repeat approval and how to start without a model. Record failures by audience, revise and retest with fresh readers.
+
 ## Connection scope through 1.0
 
 Keep the catalog to four families: **Claude Code**, **Codex / ChatGPT**, **Gemini / Antigravity** and **Ollama**. The first three target separate subscription and API routes; Ollama stays local. A visible card is not support for a live connection.
