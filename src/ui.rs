@@ -187,6 +187,13 @@ fn glyph(ui: &mut Ui, center: Pos2, id: &str, kind: Icon, c: Palette) -> bool {
     res.on_hover_text(id).clicked()
 }
 impl Molt {
+    fn brand_id(&self) -> TextureId {
+        if self.prefs.light {
+            self.brand.light.id()
+        } else {
+            self.brand.dark.id()
+        }
+    }
     fn palette(&self) -> Palette {
         colors(self.prefs.light)
     }
@@ -419,7 +426,7 @@ impl Molt {
             review_pip(&p, self.mascot.id(), LANDING);
         } else {
             let size = Vec2::splat(28.);
-            Image::new((self.brand.id(), size)).paint_at(ui, Rect::from_center_size(LANDING, size));
+            Image::new((self.brand_id(), size)).paint_at(ui, Rect::from_center_size(LANDING, size));
         }
         p.text(
             pos2(53., 50.),
@@ -1615,28 +1622,34 @@ mod tests {
         }
     }
     #[test]
-    fn sidebar_setup_and_about_reuse_the_window_artwork() {
+    fn sidebar_setup_and_about_reuse_the_matching_theme_artwork() {
         let (ctx, mut app) = fixture();
-        let brand = app.brand.id();
-        for (dialog, size) in [
-            (None, 28.),
-            (Some(Dialog::Setup), 36.),
-            (Some(Dialog::Settings), 56.),
-        ] {
-            app.dialog = dialog;
-            app.page = Page::About;
-            frame(&mut app, &ctx, vec![]);
-            let output = frame(&mut app, &ctx, vec![]);
-            assert!(
-                output.shapes.iter().any(|s| {
-                    let bounds = s.shape.visual_bounding_rect();
-                    s.shape.texture_id() == brand
-                        && bounds.size() == Vec2::splat(size)
-                        && s.clip_rect.contains_rect(bounds)
-                }),
-                "missing or clipped {size} pt brand image"
-            );
-            assert!(!output.textures_delta.set.iter().any(|(id, _)| *id == brand));
+        let light_id = app.brand.light.id();
+        let dark_id = app.brand.dark.id();
+        assert_ne!(light_id, dark_id);
+        for (light, brand) in [(false, dark_id), (true, light_id), (false, dark_id)] {
+            app.prefs.light = light;
+            crate::art::style(&ctx, light);
+            for (dialog, size) in [
+                (None, 28.),
+                (Some(Dialog::Setup), 36.),
+                (Some(Dialog::Settings), 56.),
+            ] {
+                app.dialog = dialog;
+                app.page = Page::About;
+                frame(&mut app, &ctx, vec![]);
+                let output = frame(&mut app, &ctx, vec![]);
+                assert!(
+                    output.shapes.iter().any(|s| {
+                        let bounds = s.shape.visual_bounding_rect();
+                        s.shape.texture_id() == brand
+                            && bounds.size() == Vec2::splat(size)
+                            && s.clip_rect.contains_rect(bounds)
+                    }),
+                    "missing or clipped {size} pt brand image (light={light})"
+                );
+                assert!(!output.textures_delta.set.iter().any(|(id, _)| *id == brand));
+            }
         }
     }
     #[test]

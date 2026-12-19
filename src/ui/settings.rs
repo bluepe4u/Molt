@@ -1572,7 +1572,7 @@ impl Molt {
         ui.horizontal(|ui| {
             let (slot, _) = ui.allocate_exact_size(vec2(64., 60.), Sense::hover());
             let size = Vec2::splat(56.);
-            Image::new((self.brand.id(), size))
+            Image::new((self.brand_id(), size))
                 .paint_at(ui, Rect::from_center_size(slot.center(), size));
             ui.vertical(|ui| {
                 ui.label(

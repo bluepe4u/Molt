@@ -9,8 +9,18 @@ pub static APP_ICON: LazyLock<Arc<IconData>> = LazyLock::new(|| {
     )
 });
 
-pub fn icon_texture(ctx: &Context) -> TextureHandle {
-    load_texture(ctx, "Molt", &APP_ICON)
+pub struct Brand {
+    pub light: TextureHandle,
+    pub dark: TextureHandle,
+}
+
+pub fn brand(ctx: &Context) -> Brand {
+    let dusk = eframe::icon_data::from_png_bytes(include_bytes!("../assets/pip-dusk.png"))
+        .expect("embedded dark Molt icon must be a valid PNG");
+    Brand {
+        light: load_texture(ctx, "Molt sunrise", &APP_ICON),
+        dark: load_texture(ctx, "Molt dusk", &dusk),
+    }
 }
 
 pub fn pip_texture(ctx: &Context) -> TextureHandle {
