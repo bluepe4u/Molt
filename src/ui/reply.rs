@@ -462,16 +462,67 @@ pub(super) fn preview(
         return;
     }
     ui.push_id("live", |ui| {
-        let label = match (interrupted, shell) {
-            (true, _) => "Interrupted · Preview only · Not sent back",
-            (_, true) => "Running · Live output",
-            _ => "Receiving · Preview only",
-        };
-        ui.label(
-            RichText::new(label)
-                .color(if interrupted { c.accent } else { c.muted })
-                .size(12.),
-        );
+        let progress = !view.progress.is_empty();
+        if interrupted {
+            ui.label(
+                RichText::new("Interrupted · Preview only · Not sent back")
+                    .color(c.accent)
+                    .size(12.),
+            );
+        }
+        if progress {
+            Frame::new()
+                .fill(c.side)
+                .stroke(Stroke::new(1_f32, c.edge))
+                .corner_radius(8.)
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
+                        icon(
+                            ui.painter(),
+                            r.center(),
+                            Icon::Activity,
+                            if interrupted { c.faint } else { c.accent },
+                        );
+                        ui.label(
+                            RichText::new("Progress · Preview only")
+                                .size(12.)
+                                .color(c.muted)
+                                .strong(),
+                        );
+                    });
+                    // Commentary is literal display text, even if it resembles a proposal.
+                    ui.add(
+                        Label::new(
+                            RichText::new(&view.progress)
+                                .color(c.muted)
+                                .size((size - 1.).max(12.)),
+                        )
+                        .selectable(true)
+                        .wrap(),
+                    );
+                    if view.progress_clipped {
+                        ui.small("Progress truncated");
+                    }
+                });
+            if !view.text.is_empty() {
+                ui.add_space(gap::XS);
+                ui.label(
+                    RichText::new("Final response · Preview only")
+                        .size(12.)
+                        .color(c.muted),
+                );
+            }
+        } else if !interrupted {
+            let label = if shell {
+                "Running · Live output"
+            } else {
+                "Receiving · Preview only"
+            };
+            ui.label(RichText::new(label).color(c.muted).size(12.));
+        }
         if !view.text.is_empty() {
             // Even a complete-looking JSON script in a delta is never a review.
             if interrupted || view.text.trim_start().starts_with('{') {

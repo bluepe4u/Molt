@@ -4,6 +4,10 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+- Projects stay visible when all their chats are in **Needs you**, **Working** or **Pinned**. Those chats now show their project name, and the folder’s **+** still starts a conversation there.
+- Codex progress updates no longer interrupt a turn before its final answer or command proposal. A separate, muted progress card keeps these updates distinct from the final response. Progress is preview-only; command approval rules are unchanged.
+- Codex errors now identify malformed or interrupted replies, unsupported phases, unexpected tools and token usage problems, with the event number when available.
+
 - Set per-mode call limits and an optional estimated dollar cap per message in **Settings → General**. Manual defaults to 32 calls and Auto to 200 including reviews. Billing confirmations show the limits. Changes never extend a running turn.
 - Long builds can request up to 24 hours, with a warning over 30 minutes. Active inferences can run for 30 minutes but stop after 120 seconds idle. The input limit now reflects the selected model’s context window.
 

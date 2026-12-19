@@ -951,6 +951,8 @@ pub struct Request<'a> {
 /// Untrusted, transient display data. No delta is a model reply or a tool event.
 #[derive(Clone, Copy, Debug)]
 pub enum Delta<'a> {
+    /// A complete progress update, separate from answer text and never replayed.
+    Progress(&'a str),
     Text(&'a str),
     Stdout(&'a str),
     Stderr(&'a str),

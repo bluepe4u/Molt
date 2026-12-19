@@ -16,20 +16,23 @@ impl Molt {
         let mut sections = Sections::default();
         for chat in self.chats.values().filter(|c| c.in_inbox()) {
             let id = chat.id;
+            // A project can have no quiet rows and still offer “New in …”.
+            let project = (!chat.retired).then(|| {
+                sections
+                    .projects
+                    .entry(chat.session.cwd().to_owned())
+                    .or_default()
+            });
             if chat.attention().is_some() {
                 sections.needs.push(id);
             } else if chat.pinned {
                 sections.pinned.push(id);
             } else if self.running(id) {
                 sections.working.push(id);
-            } else if chat.has_content() || id == self.active {
-                let rows = sections
-                    .projects
-                    .entry(chat.session.cwd().to_owned())
-                    .or_default();
-                if chat.has_content() {
-                    rows.push(id);
-                }
+            } else if chat.has_content()
+                && let Some(rows) = project
+            {
+                rows.push(id);
             }
         }
         sections.needs.sort_by_key(|id| self.chats[id].attention());
@@ -224,7 +227,9 @@ impl Molt {
             None => "",
         };
         let selected = self.inbox.selected.contains(&id);
-        let (r, _) = ui.allocate_exact_size(vec2(bar - 20., 28.), Sense::hover());
+        let show_project = chat.pinned || !status.is_empty();
+        let height = if show_project { 42. } else { 28. };
+        let (r, _) = ui.allocate_exact_size(vec2(bar - 20., height), Sense::hover());
         let show_more = ui.rect_contains_pointer(r)
             || ui.memory(|m| {
                 m.has_focus(ui.id().with(("chat", id))) || m.has_focus(ui.id().with(("menu", id)))
@@ -295,9 +300,21 @@ impl Molt {
             );
             false
         };
+        let mut title = r.left_center() + vec2(31., 0.);
+        if show_project {
+            name_line(
+                p,
+                title + vec2(0., 8.),
+                r.width() - 88.,
+                &folder(chat.session.cwd()),
+                FontId::proportional(11.),
+                c.faint,
+            );
+            title.y -= 7.;
+        }
         line(
             p,
-            r.left_center() + vec2(31., 0.),
+            title,
             r.width()
                 - if show_more || status.is_empty() {
                     64.

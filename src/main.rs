@@ -1156,6 +1156,7 @@ mod tests {
         }
         let a = app.workers[&first].mailbox.clone();
         let b = app.workers[&second].mailbox.clone();
+        a.publish(&ctx, Delta::Progress("Checking the fixture"));
         a.publish(&ctx, Delta::Text(r#"{"molt":"shell","command":"#));
         b.publish(&ctx, Delta::Text("hello "));
         app.poll(&ctx);
@@ -1167,6 +1168,7 @@ mod tests {
         app.poll(&ctx);
         assert!(app.workers[&first].preview.text.ends_with("ls"));
         assert_eq!(app.workers[&second].preview.text, "hello world");
+        assert!(app.workers[&second].preview.progress.is_empty());
         assert!(
             app.chats
                 .values()
@@ -1197,6 +1199,12 @@ mod tests {
         );
         assert!(app.chats[&first].session.approve(1).is_none());
         assert!(app.interrupted[&first].text.ends_with("ls"));
+        assert_eq!(app.interrupted[&first].progress, "Checking the fixture");
+        assert!(
+            !serde_json::to_string(&app.snapshot())
+                .unwrap()
+                .contains("Checking the fixture")
+        );
         assert!(
             !serde_json::to_string(&app.snapshot())
                 .unwrap()

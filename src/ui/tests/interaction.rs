@@ -694,6 +694,58 @@ fn widget(frame: &FullOutput, label: &str) -> Rect {
 }
 
 #[test]
+fn progress_is_literal_and_visually_separate_from_the_response() {
+    let update = "**Checking** `fixture.rs`";
+    let answer = r#"{"molt":"shell","command":"ls","timeout_s":5}"#;
+    for light in [false, true] {
+        let ctx = Context::default();
+        crate::art::style(&ctx, light);
+        let c = colors(light);
+        for interrupted in [false, true] {
+            let view = crate::live::Preview {
+                progress: update.into(),
+                text: answer.into(),
+                ..Default::default()
+            };
+            let out = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, COMPACT)),
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        ui.set_max_width(320.);
+                        reply::preview(ui, &view, false, interrupted, 15., c);
+                    });
+                },
+            );
+            let order = [
+                "Progress · Preview only",
+                update,
+                "Final response · Preview only",
+                answer,
+            ]
+            .map(|label| bounds(&out, label));
+            assert!(
+                order
+                    .windows(2)
+                    .all(|pair| pair[0].bottom() <= pair[1].top())
+            );
+            if interrupted {
+                assert!(
+                    bounds(&out, "Interrupted · Preview only · Not sent back").bottom()
+                        < order[0].top()
+                );
+            }
+            assert!(out.shapes.iter().any(|s| {
+                matches!(&s.shape, Shape::Text(t) if t.galley.text() == update
+                    && t.galley.job.sections[0].format.color == c.muted)
+            }));
+        }
+    }
+}
+
+#[test]
 fn sidebar_yields_to_drawers_without_losing_the_manual_choice() {
     let mut w = Window::new(DESKTOP);
     w.settle();
@@ -1101,12 +1153,40 @@ fn inbox_batch_rename_settle_undo_and_snooze_at_minimum_width() {
 }
 
 #[test]
+fn inbox_keeps_a_project_when_its_only_chat_needs_attention() {
+    let mut w = Window::new(DESKTOP);
+    let original = w.app.active;
+    let root = w.app.session().cwd().to_owned();
+    w.app.chats[0].title = "Failed task".into();
+    w.app.chats[0].session.end("fixture error".into());
+    w.settle();
+    let out = w.render(vec![]);
+    let new = format!("New in {}", root.display());
+    assert!(widget(&out, "Failed task").bottom() < widget(&out, &new).top());
+    let tree = out.platform_output.accesskit_update.unwrap();
+    for label in ["Failed task", &new] {
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .filter(|(_, node)| node.label() == Some(label))
+                .count(),
+            1
+        );
+    }
+    w.click_button(&new);
+    assert_ne!(w.app.active, original);
+    assert_eq!(w.app.session().cwd(), root);
+    assert!(w.app.chats[&original].failed());
+}
+
+#[test]
 fn inbox_priority_pins_and_single_chat_menu() {
     let mut w = Window::new(DESKTOP);
     let active = w.app.active;
     w.app.chats[0].title = "Quiet".into();
+    let root = tempfile::tempdir().unwrap();
     for name in ["Answer", "Error", "Review me", "Saved", "Running now"] {
-        let mut chat = crate::Chat::new(w.app.session().cwd().to_owned());
+        let mut chat = crate::Chat::new(root.path().join(name));
         chat.title = name.into();
         w.app.insert_chat(chat);
     }
@@ -1150,6 +1230,12 @@ fn inbox_priority_pins_and_single_chat_menu() {
             .all(|(_, n)| n.label() != Some("Running now"))
     );
     widget(&out, "Saved");
+    for name in ["Answer", "Error", "Review me", "Saved", "Running now"] {
+        widget(
+            &out,
+            &format!("New in {}", root.path().join(name).display()),
+        );
+    }
     w.click_button("Session menu");
     w.click_button("Settle");
     w.click_button("Undo settle");

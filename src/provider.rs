@@ -643,6 +643,9 @@ fn watch(provider: Provider, sink: Option<Sink>) -> Watch {
     let Some(emit) = sink else {
         return Watch::default();
     };
+    if provider == Provider::OpenAI {
+        return codex::preview(emit);
+    }
     Watch {
         stdout: Some(Box::new(move |line| {
             let Ok(frame) = serde_json::from_str::<Value>(line) else {
@@ -658,12 +661,6 @@ fn watch(provider: Provider, sink: Option<Sink>) -> Watch {
                         && event["delta"]["type"] == "text_delta" =>
                 {
                     event["delta"]["text"].as_str()
-                }
-                Provider::OpenAI
-                    if kind == Some("item.completed")
-                        && frame["item"]["type"] == "agent_message" =>
-                {
-                    frame["item"]["text"].as_str()
                 }
                 Provider::Ollama
                     if frame["message"]["role"] == "assistant" && frame["error"].is_null() =>
