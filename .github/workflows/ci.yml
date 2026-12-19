@@ -1,84 +1,37 @@
-name: Native builds
-
-on: [push, pull_request]
-
+name: Mac 0.8 qualification
+on:
+  push:
+    branches: [qa/0.8-mac-qualification]
 permissions:
   contents: read
-
 jobs:
-  desktop:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - name: Install Linux windowing dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libx11-dev libgl1-mesa-dev libgl1-mesa-dri xvfb xauth xdotool openbox
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      # The default runner shell is pwsh. Initialize the Windows PowerShell
-      # runtime used by the parallel command fixtures outside their deadlines.
-      - name: Check Windows PowerShell startup
-        if: runner.os == 'Windows'
-        timeout-minutes: 2
-        shell: powershell
-        run: Write-Output $PSVersionTable.PSVersion
-      - run: cargo test --locked --no-default-features
-      - run: cargo test --locked
-      - run: cargo build --release --locked
-      - name: Exercise release keyboard routing and window close under X11
-        if: runner.os == 'Linux'
-        timeout-minutes: 2
-        run: |
-          xvfb-run -a -s '-screen 0 1600x1000x24' bash -c 'openbox & sleep 1; python3 scripts/smoke-x11.py'
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Check Inno Setup availability
-        if: runner.os == 'Windows'
-        run: |
-          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
-            choco install innosetup --version=6.4.3 --yes --no-progress
-          }
-      - name: Package native desktop and compute checksums
-        run: python scripts/package.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: molt-development-${{ runner.os }}
-          path: dist/*/*
-          if-no-files-found: error
-          retention-days: 7
-  install:
-    needs: desktop
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: actions/download-artifact@v4
-        with:
-          name: molt-development-${{ runner.os }}
-          path: artifacts
-      - name: Prepare isolated Linux display for the installed desktop
-        if: runner.os == 'Linux'
+      - name: Build 900 x 640 comparison executable
         run: |
-          sudo apt-get update
-          sudo apt-get install -y xvfb xauth xdotool openbox libgl1-mesa-dri
-      - name: Verify, install twice and remove on a fresh runner
-        run: python scripts/test-package.py
+          sw_vers
+          uname -m
+          rustc --version
+          sed -i '' 's/1280\., 840\./900., 640./' src/main.rs
+          cargo build --release --locked
+          git restore src/main.rs
+          python -m pip install psutil==7.1.3
+          bash scripts/qualification/setup.sh
+      - name: Matched idle in both orders
+        run: python -u scripts/qualification/idle.py "$REFERENCE"
+      - name: Molt only, synthetic inference
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          command -v ollama || brew install ollama
+          brew list --versions ollama || true
+          python -u scripts/active-macos.py
