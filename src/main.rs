@@ -37,6 +37,8 @@ struct Chat {
     retired: bool,
     #[serde(skip)]
     checkpoint: bool,
+    #[serde(skip)]
+    review: ui::ReviewDraft,
     session: Session,
     draft: String,
     #[serde(skip)]
@@ -63,6 +65,7 @@ impl Chat {
             tree: None,
             retired: false,
             checkpoint: false,
+            review: Default::default(),
             session: Session::new(cwd),
             draft: String::new(),
             queued: None,
@@ -794,6 +797,7 @@ impl Molt {
             let chat = &mut self.chats[&self.active];
             chat.cancel_queue();
             if chat.session.review().is_some() {
+                chat.review = Default::default();
                 chat.session.end("Command denied.".into());
             }
             self.focus = true;

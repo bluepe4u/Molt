@@ -105,6 +105,7 @@ impl Molt {
             if chat.session.steering().is_some() {
                 chat.cancel_steer();
             } else if can_steer && let Ok(next) = chat.session.steer(call, &chat.draft) {
+                chat.review = Default::default();
                 chat.draft.clear();
                 if let Some(job) = next {
                     self.launch(ui.ctx(), id, job);
