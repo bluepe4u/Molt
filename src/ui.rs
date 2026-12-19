@@ -2084,6 +2084,22 @@ mod tests {
         assert!(!app.setup.first_run && app.dialog.is_none() && app.workers.is_empty());
     }
     #[test]
+    fn welcome_local_server_choice_needs_no_ollama_cli_or_model_download() {
+        let (ctx, mut app) = fixture();
+        app.setup.fixture();
+        click(&mut app, &ctx, "Set up models");
+        click(&mut app, &ctx, "List models");
+        app.picker.simulate_local_tags(vec!["local:fixture".into()]);
+        click(&mut app, &ctx, "Use local:fixture");
+        assert_eq!(
+            app.session().model.provider,
+            crate::provider::Provider::Ollama
+        );
+        assert_eq!(app.session().model.id, "local:fixture");
+        assert_eq!(app.session().model, app.prefs.model);
+        assert!(app.session().history.is_empty() && app.workers.is_empty());
+    }
+    #[test]
     fn welcome_direct_api_never_submits_or_confirms_a_turn() {
         let (ctx, mut app) = fixture();
         app.setup.fixture();

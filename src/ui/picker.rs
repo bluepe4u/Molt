@@ -213,6 +213,11 @@ impl ModelPicker {
             self.list_local(ui.ctx());
         }
     }
+    #[cfg(test)]
+    pub(super) fn simulate_local_tags(&mut self, tags: Vec<String>) {
+        self.loading = None;
+        self.found = Some(Ok(tags));
+    }
     pub(super) fn list_local(&mut self, ctx: &Context) {
         if self.loading.is_some() {
             return;
