@@ -49,6 +49,8 @@ enum Data {
 #[derive(Default)]
 pub struct Workbench {
     pub open: bool,
+    pub terminals: crate::terminal::Terminals,
+    preview_port: String,
     pub branch: String,
     branch_rx: Option<mpsc::Receiver<Option<String>>>,
     view: View,
@@ -220,6 +222,9 @@ impl Workbench {
             self.branch = name.unwrap_or_default();
         }
     }
+    pub fn terminal_open(&self) -> bool {
+        self.open && self.view == View::Terminal
+    }
     pub fn hide(&mut self) {
         self.open = false;
         self.confirm = None;
@@ -227,6 +232,7 @@ impl Workbench {
     pub fn close(&mut self) {
         // A background write can finish while a different project is active.
         *self = Self {
+            terminals: std::mem::take(&mut self.terminals),
             write_errors: std::mem::take(&mut self.write_errors),
             ..Self::default()
         };
@@ -305,7 +311,11 @@ impl Workbench {
             let tabs = ui
                 .scope(|ui| {
                     ui.set_max_width(ui.available_width() - 67.);
-                    segments(ui, &["Changes", "Files", "Git", "Preview"], current)
+                    segments(
+                        ui,
+                        &["Changes", "Files", "Git", "Preview", "Terminal"],
+                        current,
+                    )
                 })
                 .inner;
             if let Some(i) = tabs {
@@ -315,6 +325,7 @@ impl Workbench {
                         View::Files(Default::default()),
                         View::Git,
                         View::Web,
+                        View::Terminal,
                     ][i]
                         .clone(),
                 );
@@ -388,31 +399,16 @@ impl Workbench {
                     );
                 }
             }
-            View::Web | View::Terminal => {
-                let web = self.view == View::Web;
-                if web {
-                    ui.add_enabled(
-                        false,
-                        TextEdit::singleline(&mut "localhost:3000").desired_width(f32::INFINITY),
-                    );
+            View::Web => panels::preview(ui, &mut self.preview_port),
+            View::Terminal => {
+                if self.confirm.is_none() {
+                    self.confirm = self.terminals.panel(ui, &self.root, blocked);
+                    if let Some(view) = next {
+                        self.view = view;
+                        self.load(ui.ctx());
+                    }
+                    return None;
                 }
-                ui.add_space(ui.available_height() * 0.36);
-                ui.vertical_centered(|ui| {
-                    ui.heading(if web {
-                        "Preview a local site"
-                    } else {
-                        "Terminal"
-                    });
-                    ui.weak(if web {
-                        "Interface preview only. No browser or local service is started."
-                    } else {
-                        "Interface preview only. No terminal is running."
-                    });
-                    ui.add_enabled(
-                        false,
-                        Button::new(if web { "Open" } else { "Open a terminal" }),
-                    );
-                });
             }
             View::Files(p) | View::Preview(p) => {
                 ui.horizontal(|ui| {
@@ -458,9 +454,12 @@ impl Workbench {
             let mut apply = false;
             ui.horizontal(|ui| {
                 cancel = ui.button("Cancel").clicked();
-                apply = ui
-                    .add_enabled(!blocked, Button::new("Apply once"))
-                    .clicked();
+                let label = if matches!(action, Action::Terminal(..)) {
+                    "Run once"
+                } else {
+                    "Apply once"
+                };
+                apply = ui.add_enabled(!blocked, Button::new(label)).clicked();
             });
             ScrollArea::vertical().show(ui, |ui| {
                 ui.add(

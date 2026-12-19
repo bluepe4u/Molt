@@ -856,7 +856,7 @@ impl Molt {
                         ("Show or hide the sidebar", "B"),
                         ("Files", "1"),
                         ("Git", "2"),
-                        ("Terminal preview", "3"),
+                        ("Terminal", "3"),
                         ("Activity", "4"),
                         ("Send", "Enter"),
                         ("New line", "Shift + Enter"),

@@ -377,8 +377,16 @@ impl Molt {
             ),
             ("Changes", "Side panel", Target::Drawer(View::Changes)),
             ("Git", "Side panel", Target::Drawer(View::History)),
-            ("Terminal", "Preview only", Target::Drawer(View::Terminal)),
-            ("Web preview", "Preview only", Target::Drawer(View::Web)),
+            (
+                "Terminal",
+                "Run a local command",
+                Target::Drawer(View::Terminal),
+            ),
+            (
+                "Web preview",
+                "Open a local port in your browser",
+                Target::Drawer(View::Web),
+            ),
             ("Activity", "Side panel", Target::Activity),
             ("Settings", "Preferences", Target::Settings),
         ] {

@@ -177,3 +177,50 @@ pub(super) fn worktrees(
         ui.separator();
     }
 }
+
+fn preview_url(input: &str) -> Option<String> {
+    if input.len() > 5 || !input.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port = input.parse::<std::num::NonZeroU16>().ok()?;
+    Some(format!("http://127.0.0.1:{port}/"))
+}
+pub(super) fn preview(ui: &mut Ui, port: &mut String) {
+    ui.strong("Preview a local site");
+    ui.weak("Start your trusted server separately. Molt does not scan ports or start a service.");
+    ui.horizontal(|ui| {
+        ui.monospace("http://127.0.0.1:");
+        ui.add(
+            TextEdit::singleline(port)
+                .hint_text("3000")
+                .desired_width(72.),
+        );
+    });
+    let url = preview_url(port);
+    if ui
+        .add_enabled(url.is_some(), Button::new("Open in browser"))
+        .clicked()
+        && let Some(url) = url
+    {
+        ui.ctx().open_url(OpenUrl::new_tab(url));
+    }
+    ui.weak("Use a port from 1 to 65535. Your browser handles cookies and redirects.");
+}
+#[cfg(test)]
+#[test]
+fn preview_only_opens_an_explicit_loopback_port() {
+    assert_eq!(preview_url("3000").unwrap(), "http://127.0.0.1:3000/");
+    for bad in [
+        "",
+        "0",
+        "65536",
+        " 80",
+        "80/path",
+        "localhost:80",
+        "80@example.org",
+        "80\n",
+        "+80",
+    ] {
+        assert!(preview_url(bad).is_none());
+    }
+}

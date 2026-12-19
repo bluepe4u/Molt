@@ -939,7 +939,10 @@ impl Molt {
             ui.memory_mut(|m| m.surrender_focus(id));
         }
         let p = ui.painter().clone();
-        let restore_focus = self.focus && self.dialog.is_none() && self.bench.confirm.is_none();
+        let restore_focus = self.focus
+            && self.dialog.is_none()
+            && self.bench.confirm.is_none()
+            && !self.bench.terminal_open();
         if restore_focus {
             ui.memory_mut(|m| m.request_focus(id));
         }
@@ -1186,6 +1189,8 @@ impl Molt {
             "Removed worktree · history only"
         } else if self.workspace_locked() {
             "Workspace update in progress"
+        } else if self.bench.terminals.active(self.session().cwd()) {
+            "Terminal active · project actions → Terminal"
         } else if self.writer() && !running {
             "Folder busy · use a worktree"
         } else if !valid && self.session().model.provider.protocol().is_some() {
@@ -2172,6 +2177,98 @@ mod tests {
         assert!(app.bench.confirm.is_none());
         assert!(app.session().review().is_some());
         assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn local_terminal_review_is_one_shot_and_never_enters_chat() {
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+        let (ctx, mut app) = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        app.new_chat(root.clone());
+        let project = app.active;
+        app.work(&ctx, View::Terminal);
+        let output = frame(&mut app, &ctx, vec![]);
+        for name in [
+            "Changes",
+            "Files",
+            "Git",
+            "Preview",
+            "Terminal",
+            "Enter a local command",
+            "Review command…",
+        ] {
+            bounds(&output, name);
+        }
+        assert!(!app.writer());
+        click(&mut app, &ctx, "Enter a local command");
+        #[cfg(unix)]
+        let script = "echo private-marker >> result; read -r input; echo got:$input";
+        #[cfg(windows)]
+        let script = "Add-Content result private-marker; $x=Read-Host; Write-Output got:$x";
+        frame(&mut app, &ctx, vec![Event::Text(script.into())]);
+        click(&mut app, &ctx, "Review command…");
+        let output = frame(&mut app, &ctx, vec![]);
+        bounds(&output, "Run local command?");
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.text().starts_with(&root.display().to_string()) && t.galley.text().ends_with(script))));
+        press_enter(&mut app, &ctx);
+        click(&mut app, &ctx, "Cancel");
+        assert!(!root.join("result").exists() && !app.writer());
+        click(&mut app, &ctx, "Review command…");
+        click(&mut app, &ctx, "Run once");
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while !root.join("result").exists() {
+            frame(&mut app, &ctx, vec![]);
+            assert!(app.writer() && Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(app.occupied(&root));
+        app.new_chat(root.with_file_name("sibling"));
+        assert!(!app.writer() && app.occupied(&root));
+        app.select(project);
+        app.work(&ctx, View::Terminal);
+        let output = frame(&mut app, &ctx, vec![]);
+        for label in [
+            "Interrupt",
+            "Stop",
+            "Input for running process",
+            "Send line",
+        ] {
+            bounds(&output, label);
+        }
+        click(&mut app, &ctx, "Input for running process");
+        frame(&mut app, &ctx, vec![Event::Text("private-reply".into())]);
+        click(&mut app, &ctx, "Send line");
+        while app.writer() {
+            assert!(Instant::now() < deadline);
+            frame(&mut app, &ctx, vec![]);
+            thread::sleep(Duration::from_millis(20));
+        }
+        let output = frame(&mut app, &ctx, vec![]);
+        bounds(&output, "Exit 0");
+        click(&mut app, &ctx, "Review command…");
+        frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+        assert!(app.bench.confirm.is_none() && !app.writer());
+        assert_eq!(
+            std::fs::read_to_string(root.join("result"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        assert!(app.workers.is_empty() && app.session().history.is_empty());
+        let snapshot = serde_json::to_string(&app.snapshot()).unwrap();
+        assert!(!snapshot.contains("private-marker") && !snapshot.contains("private-reply"));
+        for _ in 0..24 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let output = frame(&mut app, &ctx, vec![]);
+        assert_eq!(
+            output.viewport_output[&ViewportId::ROOT].repaint_delay,
+            Duration::MAX
+        );
     }
     #[test]
     fn workspace_errors_wrap_and_stay_with_the_failed_folder() {
