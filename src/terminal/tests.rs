@@ -4,6 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[track_caller]
 fn wait(mut ready: impl FnMut() -> bool) {
     let limit = Instant::now() + Duration::from_secs(20);
     while !ready() {

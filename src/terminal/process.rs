@@ -95,13 +95,18 @@ impl Worker {
             return Err("Invalid command or project moved. Reopen the folder.".into());
         }
         let mut cmd = shell(root, script)?;
-        cmd.cwd(root);
         cmd.env_remove("MOLT_TRANSCRIPT");
         cmd.env_remove("BASH_ENV");
         cmd.env("TERM", "xterm-256color");
         let pair = portable_pty::native_pty_system().openpty(size)?;
         let mut reader = pair.master.try_clone_reader()?;
         let mut writer = pair.master.take_writer()?;
+        // portable-pty 0.9 sets PSEUDOCONSOLE_INHERIT_CURSOR. Windows
+        // waits for the initial cursor position before attaching the child.
+        // Every panel starts at 1,1. Queue this *once*, before spawning;
+        // never send replies in response to process-controlled output.
+        #[cfg(windows)]
+        writer.write_all(b"\x1b[1;1R")?;
         let mut child = pair.slave.spawn_command(cmd)?;
         drop(pair.slave);
         let group = match Group::attach(&*child) {
@@ -183,6 +188,7 @@ impl Worker {
 #[cfg(unix)]
 fn shell(root: &Path, script: &str) -> Result<CommandBuilder, Error> {
     let mut cmd = CommandBuilder::new("/bin/bash");
+    cmd.cwd(root);
     // portable-pty may fall back to HOME if the directory disappears. Check
     // the actual launch directory before exec; never interpolate the script.
     cmd.args(["--noprofile", "--norc", "-c", r#"[[ $(builtin pwd -P) == "$1" ]] || exit 125; exec /bin/bash --noprofile --norc -c -- "$2""#, "molt"]);
@@ -200,9 +206,11 @@ fn shell(root: &Path, script: &str) -> Result<CommandBuilder, Error> {
     );
     let path = root.to_str().ok_or("Invalid working directory")?;
     let path = path.strip_prefix(r"\\?\").unwrap_or(path);
-    if !path.as_bytes().get(1).is_some_and(|v| *v == b':') {
+    if path.as_bytes().get(1) != Some(&b':') {
         return Err("Use a local drive for the terminal".into());
     }
+    // Windows PowerShell expects a drive path, not a verbatim Win32 prefix.
+    cmd.cwd(path);
     cmd.env("MOLT_PTY_ROOT", path);
     // EncodedCommand avoids Win32 argument requoting and preserves Unicode.
     let body =
