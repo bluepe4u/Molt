@@ -1,5 +1,6 @@
 ---
 import Icon from './Icon.astro';
+import harbor from '../assets/harbor-coast.png?url&no-inline';
 const { repo } = Astro.props;
 const commands = [`git clone ${repo}.git`, 'cd Molt', 'cargo run --release --locked'];
 const platforms = [
@@ -46,7 +47,7 @@ const platforms = [
       <p>Ready to chat? <a href="#providers">Choose a connection</a>.</p>
     </div>
   </div>
-  <img class="harbor" src={`${import.meta.env.BASE_URL}harbor-coast.png`} width="848" height="100" alt="Pip sails past the lighthouse in a red boat." loading="lazy" />
+  <img class="harbor" src={harbor} width="848" height="100" alt="Pip, wearing a skipper’s cap, sails past the lighthouse in a red boat." loading="lazy" />
 </section>
 <script>
   import { setupPanels } from '../panels';

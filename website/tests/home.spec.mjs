@@ -1,5 +1,70 @@
 import { expect, test } from '@playwright/test';
 
+test('preview and campaign links identify the official homepage', async ({ page }) => {
+  await page.goto(`${process.env.BASE_PATH || '/'}?ref=preview#architecture`);
+  await expect(page.locator('head link[rel="canonical"]')).toHaveAttribute('href', 'https://moltharness.dev/');
+});
+
+test('tab and home screen icons decode under the site base path', async ({ page }) => {
+  const base = process.env.BASE_PATH || '/';
+  await page.goto(base);
+  for (const region of ['header', 'footer']) {
+    const logo = page.locator(region).getByRole('link', { name: 'Molt home' }).locator('img');
+    await expect(logo).toHaveAttribute('src', `${base}molt.png`);
+    await logo.evaluate(img => img.decode());
+    await expect(logo).toBeVisible();
+  }
+  for (const [name, size] of [['favicon.ico', 48], ['favicon-16.png', 16], ['favicon-32.png', 32], ['apple-touch-icon.png', 180]]) {
+    const rel = size === 180 ? 'apple-touch-icon' : 'icon';
+    const [stem, extension] = name.split('.');
+    const link = page.locator(`head link[rel="${rel}"][sizes~="${size}x${size}"][href$=".${extension}"]`);
+    const href = await link.getAttribute('href');
+    expect(href).toMatch(new RegExp(`^${base}_astro/${stem}[.][\\w-]+[.]${extension}$`));
+    // Clients that discover icons at the conventional URLs get the same artwork.
+    const [linked, fallback] = await Promise.all([page.request.get(href), page.request.get(`${base}${name}`)]);
+    expect(fallback.ok()).toBe(true);
+    expect(await linked.body()).toEqual(await fallback.body());
+    const dimensions = await link.evaluate(async el => {
+      const icon = new Image();
+      icon.src = el.href;
+      await icon.decode();
+      return [icon.naturalWidth, icon.naturalHeight];
+    });
+    expect(dimensions).toEqual([size, size]);
+  }
+});
+
+test('Pip waves once on arrival unless the visitor prefers reduced motion', async ({ page }) => {
+  const base = process.env.BASE_PATH || '/';
+  for (const [reducedMotion, name] of [['reduce', 'coast'], ['no-preference', 'coast-wave']]) {
+    await page.emulateMedia({ reducedMotion });
+    await page.goto(base);
+    const hero = page.locator('.hero .coast');
+    await hero.evaluate(img => img.decode());
+    const src = await hero.evaluate(img => img.currentSrc);
+    expect(new URL(src).pathname.slice(base.length)).toMatch(new RegExp(`^_astro/${name}[.][\\w-]+[.]png$`));
+    const png = await (await page.request.get(src)).body();
+    const control = png.indexOf('acTL'); // APNG frame count and play count
+    if (reducedMotion === 'reduce') {
+      expect(control).toBe(-1);
+    } else {
+      expect(control).toBeGreaterThan(0);
+      expect(png.readUInt32BE(control + 4)).toBeGreaterThan(1);
+      expect(png.readUInt32BE(control + 8)).toBe(1);
+    }
+  }
+});
+
+test('the skipper scene has a versioned URL and loads at the bottom of the page', async ({ page }) => {
+  const base = process.env.BASE_PATH || '/';
+  await page.goto(base);
+  const harbor = page.locator('img.harbor');
+  await harbor.scrollIntoViewIfNeeded();
+  await harbor.evaluate(img => img.decode());
+  const src = await harbor.evaluate(img => img.currentSrc);
+  expect(new URL(src).pathname.slice(base.length)).toMatch(/^_astro\/harbor-coast\.[\w-]+\.png$/);
+});
+
 for (const [width, height] of [[320, 568], [390, 844], [1440, 900]]) {
   test(`navigation and layout at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height });
