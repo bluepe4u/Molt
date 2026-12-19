@@ -102,7 +102,8 @@ fn path(name: &str, file: bool) -> Option<PathBuf> {
     } else {
         component(last)
     };
-    (valid && parts.all(component)).then(|| PathBuf::from(name))
+    // Use the same native separators as paths discovered during directory traversal.
+    (valid && parts.all(component)).then(|| name.split('/').collect())
 }
 
 fn build_dir(name: &str) -> bool {

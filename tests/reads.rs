@@ -195,6 +195,18 @@ fn search_scope_and_sensitive_names() {
     );
 }
 #[test]
+fn search_reports_the_same_path_for_every_scope() {
+    let (_dir, root) = fixture();
+    let folder = Path::new("src").join("nested");
+    fs::create_dir_all(root.join(&folder)).unwrap();
+    let file = folder.join("a.rs");
+    fs::write(root.join(&file), "needle").unwrap();
+    let expected = format!("{}:1:needle\n", file.display());
+    for scope in ["", " src", " src/nested", " src/nested/a.rs"] {
+        assert_eq!(answer(&root, &format!("grep -rn needle{scope}")), expected);
+    }
+}
+#[test]
 fn byte_entry_and_match_caps() {
     let (_dir, root) = fixture();
     let file = root.join("a.txt");

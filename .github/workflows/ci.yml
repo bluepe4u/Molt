@@ -33,7 +33,7 @@ jobs:
         os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -53,14 +53,16 @@ jobs:
         run: Write-Output $PSVersionTable.PSVersion
       - run: cargo test --locked --no-default-features
       - name: Test harness, desktop interactions and visual baselines
+        id: desktop_tests
         run: cargo test --locked
       - name: Retain actual synthetic frames for comparison
-        if: always()
-        uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.desktop_tests.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: molt-visual-${{ runner.os }}
           path: target/visual/*.png
-          if-no-files-found: error
+          # A failed suite may stop before rendering. Successful runs must produce frames.
+          if-no-files-found: ${{ steps.desktop_tests.outcome == 'success' && 'error' || 'ignore' }}
           retention-days: 7
       - run: cargo build --release --locked
       - name: Exercise release keyboard routing and window close under X11
@@ -68,7 +70,7 @@ jobs:
         timeout-minutes: 2
         run: |
           xvfb-run -a -s '-screen 0 1600x1000x24' bash -c 'openbox & sleep 1; python3 scripts/smoke-x11.py'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Verify native AppKit review semantics and Deny
@@ -86,7 +88,7 @@ jobs:
           }
       - name: Package native desktop and compute checksums
         run: python scripts/package.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: molt-development-${{ runner.os }}
           path: dist/*/*
@@ -101,13 +103,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: molt-development-${{ runner.os }}
           path: artifacts
@@ -145,10 +147,10 @@ jobs:
       - name: Require the reviewed upstream branch
         if: github.repository != 'bluepe4u/Molt' || github.ref != 'refs/heads/main'
         run: exit 1
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Prepare isolated X11 and AT-SPI session
