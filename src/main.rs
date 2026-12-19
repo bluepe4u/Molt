@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use molt::{agent, files, now, process, provider};
 mod art;
+mod inbox;
 mod live;
+mod notifications;
 mod store;
 mod terminal;
 mod ui;
@@ -9,6 +11,7 @@ mod workbench;
 
 use agent::{Job, Policy, Reply, Session};
 use eframe::egui::*;
+use indexmap::IndexMap;
 use provider::Model;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -23,21 +26,42 @@ use std::{
     time::{Duration, Instant},
 };
 use store::{Snapshot, Store};
+use uuid::Uuid as ChatId;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Chat {
+    #[serde(default = "ChatId::new_v4")]
+    id: ChatId,
+    #[serde(skip)]
+    attention: notifications::Attention,
+    #[serde(default)]
+    named: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tree: Option<workbench::Tree>,
     #[serde(default)]
     retired: bool,
     #[serde(skip)]
     checkpoint: bool,
+    #[serde(skip)]
+    review: ui::ReviewDraft,
     session: Session,
     draft: String,
+    #[serde(skip)]
+    queued: Option<String>,
+    #[serde(default)]
+    chat_only_draft: String,
+    #[serde(default)]
+    attachments: String,
     elapsed: Duration,
     title: String,
     pinned: bool,
-    archived: bool,
+    // Keep the schema-1 name readable by older desktops.
+    #[serde(rename = "archived", alias = "settled")]
+    settled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snoozed_until: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    merged_tip: Option<String>,
     #[serde(default)]
     trashed: bool,
     unread: bool,
@@ -46,18 +70,82 @@ struct Chat {
 impl Chat {
     fn new(cwd: PathBuf) -> Self {
         Self {
+            id: ChatId::new_v4(),
+            attention: Default::default(),
+            named: false,
             tree: None,
             retired: false,
             checkpoint: false,
+            review: Default::default(),
             session: Session::new(cwd),
             draft: String::new(),
+            queued: None,
+            chat_only_draft: String::new(),
+            attachments: String::new(),
             elapsed: Duration::ZERO,
             title: String::new(),
             pinned: false,
-            archived: false,
+            settled: false,
+            snoozed_until: None,
+            merged_tip: None,
             trashed: false,
             unread: false,
             updated: now(),
+        }
+    }
+    fn queue_ready(&self) -> bool {
+        self.queued.is_some()
+            && self
+                .session
+                .history
+                .last()
+                .is_some_and(|e| e.role == agent::Role::Assistant)
+    }
+    fn needs_review(&self) -> bool {
+        self.session.review().is_some() || self.queue_ready()
+    }
+    fn restore_draft(&mut self, mut text: String) {
+        if !self.draft().is_empty() {
+            text.push_str("\n\n");
+            text.push_str(self.draft());
+        }
+        *self.draft_mut() = text;
+    }
+    fn cancel_queue(&mut self) {
+        if let Some(text) = self.queued.take() {
+            self.restore_draft(text);
+        }
+    }
+    fn cancel_steer(&mut self) {
+        if let Some(text) = self.session.cancel_steer() {
+            self.restore_draft(text);
+        }
+    }
+    fn draft(&self) -> &String {
+        if self.session.policy == Policy::ChatOnly {
+            &self.chat_only_draft
+        } else {
+            &self.draft
+        }
+    }
+    fn draft_mut(&mut self) -> &mut String {
+        if self.session.policy == Policy::ChatOnly {
+            &mut self.chat_only_draft
+        } else {
+            &mut self.draft
+        }
+    }
+    fn has_draft(&self) -> bool {
+        !self.draft.is_empty() || !self.chat_only_draft.is_empty() || !self.attachments.is_empty()
+    }
+    fn has_attachments(&self) -> bool {
+        self.session.policy != Policy::ChatOnly && !self.attachments.is_empty()
+    }
+    fn message(&self) -> String {
+        if self.has_attachments() {
+            format!("{}{}", self.draft, self.attachments)
+        } else {
+            self.draft().clone()
         }
     }
     fn title(&self) -> &str {
@@ -72,45 +160,89 @@ impl Chat {
     }
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
+struct PreviewChoice {
+    model: Model,
+    name: String,
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct Preferences {
+    #[serde(default)]
+    notifications: notifications::Settings,
     light: bool,
     reduced: bool,
     font: u8,
     model: Model,
-    plan: bool,
+    #[serde(default, alias = "plan")]
+    start_chat_only: bool,
+    #[serde(default)]
+    start_plan: bool,
+    // A missing preference denotes an existing profile, never a new install.
+    #[serde(default)]
+    share_reads: bool,
     budget: u64,
     #[serde(default)]
     gateways: Vec<Model>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    chatgpt: Vec<PreviewChoice>,
+    #[serde(default)]
+    reviewers: Vec<Model>,
     #[serde(default)]
     favorites: Vec<Model>,
     #[serde(default)]
     recent: Vec<Model>,
     #[serde(default)]
     compact: bool,
+    #[serde(default = "inbox::default_days")]
+    settle_days: u16,
 }
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            notifications: Default::default(),
             light: false,
             reduced: false,
             font: 14,
             model: Model::default(),
-            plan: false,
+            start_chat_only: false,
+            start_plan: false,
+            share_reads: true,
             budget: 0,
             gateways: vec![],
+            chatgpt: vec![],
+            reviewers: vec![],
             favorites: vec![],
             recent: vec![],
             compact: false,
+            settle_days: inbox::default_days(),
         }
     }
 }
 impl Preferences {
+    fn policy(&self) -> Policy {
+        if self.start_chat_only {
+            Policy::ChatOnly
+        } else if self.start_plan {
+            Policy::Plan
+        } else {
+            Policy::Manual
+        }
+    }
+    fn reviewer_id(&self, provider: provider::Provider) -> Option<&str> {
+        self.reviewers
+            .iter()
+            .find(|m| m.provider == provider)
+            .map(|m| m.id.as_str())
+    }
     fn enabled(&self, model: &Model) -> bool {
+        if model.provider.retired() {
+            return false;
+        }
         model.valid()
             && (provider::Provider::ACTIVE.contains(&model.provider)
                 || self.gateways.iter().any(|m| m.same_route_model(model)))
     }
     fn forget_gateway(&mut self, model: &Model) {
+        self.reviewers.retain(|m| !m.same_route_model(model));
         self.gateways.retain(|m| !m.same_route_model(model));
         self.recent.retain(|m| !m.same_route_model(model));
         self.favorites.retain(|m| !m.same_route_model(model));
@@ -130,6 +262,13 @@ impl Preferences {
         self.recent.insert(0, model.clone());
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    Here,
+    Background,
+    Queued,
+}
+
 struct Worker {
     mailbox: live::Mailbox,
     preview: live::Preview,
@@ -148,37 +287,43 @@ enum Dialog {
     Plan,
     Actions,
     Rename,
+    Snooze,
+    Boundaries,
     Session,
     Model,
     Project,
     Policy,
 }
 struct Molt {
-    chats: Vec<Chat>,
-    active: usize,
-    workers: BTreeMap<usize, Worker>,
-    interrupted: BTreeMap<usize, live::Preview>,
+    notifications: notifications::Notifications,
+    chats: IndexMap<ChatId, Chat>,
+    active: ChatId,
+    workers: BTreeMap<ChatId, Worker>,
+    interrupted: BTreeMap<ChatId, live::Preview>,
     // UI-only delivery metadata. Never enters history, context or exports.
-    shell_times: BTreeMap<(usize, usize), Duration>,
-    summaries: BTreeMap<usize, (usize, String)>,
-    acknowledged: Option<(usize, Instant)>,
+    shell_times: BTreeMap<(ChatId, usize), Duration>,
+    acknowledged: Option<(ChatId, Instant)>,
+    brand: art::Brand,
+    mascot: TextureHandle,
     splash: Option<Instant>,
     wave: Option<Instant>,
-    sidebar: bool,
+    sidebar: Option<bool>,
     focus: bool,
     prefs: Preferences,
     store: Option<Store>,
     data_busy: bool,
-    data_note: Option<String>,
+    data_note: Option<Result<String, String>>,
     save_due: Option<Instant>,
     warning: Option<String>,
     dialog: Option<Dialog>,
     page: ui::Page,
+    setup: ui::Setup,
     overlay: ui::Overlay,
     activity: Option<usize>,
     picker: ui::ModelPicker,
     search: String,
     collapsed: BTreeSet<PathBuf>,
+    inbox: inbox::Inbox,
     bench: workbench::Workbench,
     write: Option<workbench::Write>,
 }
@@ -186,16 +331,18 @@ impl Molt {
     fn new(ctx: &Context, cwd: PathBuf, explicit_project: bool) -> Self {
         art::fonts(ctx);
         let mut app = Self {
-            chats: vec![],
-            active: 0,
+            notifications: Default::default(),
+            chats: IndexMap::new(),
+            active: ChatId::nil(),
             workers: BTreeMap::new(),
             interrupted: BTreeMap::new(),
             shell_times: BTreeMap::new(),
-            summaries: BTreeMap::new(),
             acknowledged: None,
+            brand: art::brand(ctx),
+            mascot: art::pip_texture(ctx),
             splash: Some(Instant::now()),
             wave: None,
-            sidebar: true,
+            sidebar: None,
             focus: true,
             prefs: Preferences::default(),
             store: None,
@@ -205,11 +352,13 @@ impl Molt {
             warning: None,
             dialog: None,
             page: Default::default(),
+            setup: Default::default(),
             overlay: Default::default(),
             activity: None,
             picker: Default::default(),
             search: String::new(),
             collapsed: BTreeSet::new(),
+            inbox: inbox::Inbox::default(),
             bench: Default::default(),
             write: None,
         };
@@ -220,16 +369,27 @@ impl Molt {
                 .and_then(|home| Store::open(&home.join(".molt"), ctx.clone()))
             {
                 Ok((store, state)) => {
+                    app.setup.first_run = state.chats.is_empty();
                     app.store = Some(store);
                     saved = state;
                 }
-                Err(e) => app.warning = Some(format!("Not saving • {e}")),
+                Err(e) => {
+                    saved.prefs.share_reads = false;
+                    app.warning = Some(format!("Not saving • {e}"));
+                }
             }
         }
         app.prefs = saved.prefs;
-        app.chats = saved.chats;
-        app.active = saved.active;
+        if app.prefs.notifications.enabled {
+            app.notifications.connect(ctx, false);
+        }
+        // Only the schema-1 wire format refers to a position in the saved array.
+        if let Some(chat) = saved.chats.get(saved.active) {
+            app.active = chat.id;
+        }
+        app.chats = saved.chats.into_iter().map(|c| (c.id, c)).collect();
         app.start_project(cwd, explicit_project);
+        app.inbox.check_merges = true;
         if app.reduced() {
             app.splash = None;
         }
@@ -240,90 +400,110 @@ impl Molt {
         if !self.chats.is_empty() && (!explicit || self.session().cwd() == cwd) {
             return;
         }
-        if let Some(idx) = self
+        if let Some(chat) = self
             .chats
-            .iter()
-            .rposition(|c| !c.archived && !c.trashed && !c.retired && c.session.cwd() == cwd)
+            .values()
+            .rfind(|c| c.in_inbox() && !c.retired && c.session.cwd() == cwd)
         {
             // Persist a launcher selection just like a sidebar selection, even
             // when the person never edits the restored draft.
-            self.select(idx);
+            self.select(chat.id);
         } else {
             self.new_chat(cwd);
         }
     }
+    fn motion_disabled() -> bool {
+        std::env::var("MOLT_REDUCED_MOTION").as_deref() == Ok("1")
+    }
     fn reduced(&self) -> bool {
-        self.prefs.reduced || std::env::var("MOLT_REDUCED_MOTION").as_deref() == Ok("1")
+        self.prefs.reduced || Self::motion_disabled()
     }
     fn session(&self) -> &Session {
-        &self.chats[self.active].session
+        &self.chats[&self.active].session
     }
     #[cfg(test)]
     fn busy(&self) -> bool {
         self.running(self.active)
     }
-    fn running(&self, idx: usize) -> bool {
-        self.workers.contains_key(&idx) || self.chats[idx].session.review().is_some()
+    fn running(&self, id: ChatId) -> bool {
+        self.workers.contains_key(&id) || self.chats[&id].needs_review()
     }
-    fn select(&mut self, idx: usize) {
-        self.active = idx;
+    fn select(&mut self, id: ChatId) {
+        if self
+            .chats
+            .get(&self.active)
+            .is_some_and(|c| c.tree.is_some())
+        {
+            self.inbox.check_merges = true;
+        }
+        self.active = id;
         self.activity = None;
-        self.chats[idx].trashed = false;
-        self.chats[idx].unread = false;
-        self.chats[idx].archived = false;
-        self.focus = true;
-        self.dialog = None;
-        self.overlay = Default::default();
+        self.inbox.selected.clear();
+        let chat = &mut self.chats[&id];
+        chat.trashed = false;
+        chat.unread = false;
+        chat.settled = false;
+        chat.snoozed_until = None;
+        chat.updated = now();
+        self.dismiss_dialog();
         self.bench.close();
         self.dirty();
     }
+    fn insert_chat(&mut self, mut chat: Chat) -> ChatId {
+        // A new or recovered chat must never replace an existing session.
+        while self.chats.contains_key(&chat.id) {
+            chat.id = ChatId::new_v4();
+        }
+        let id = chat.id;
+        self.chats.insert(id, chat);
+        id
+    }
     fn new_chat(&mut self, cwd: PathBuf) {
-        let idx = if let Some(idx) = self.chats.iter().position(|c| {
-            !c.archived
+        let id = if let Some(chat) = self.chats.values().find(|c| {
+            c.in_inbox()
                 && !c.retired
                 && c.session.cwd() == cwd
                 && c.session.history.is_empty()
-                && c.draft.is_empty()
+                && !c.has_draft()
+                && c.session.boundaries.is_empty()
+                && c.session.policy != Policy::Auto
                 && c.title.is_empty()
         }) {
-            idx
+            chat.id
         } else {
             let assigned = self
                 .chats
-                .iter()
+                .values()
                 .find(|c| !c.retired && c.session.cwd() == cwd && c.tree.is_some())
                 .and_then(|c| c.tree.clone());
             let mut chat = Chat::new(cwd);
             chat.tree = assigned;
             chat.session.model = self.prefs.model.clone();
-            if self.prefs.plan {
-                chat.session.policy = Policy::Plan;
-            }
-            self.chats.push(chat);
-            self.chats.len() - 1
+            chat.session.policy = self.prefs.policy();
+            self.insert_chat(chat)
         };
-        self.select(idx);
+        self.select(id);
     }
-    fn fork_chat(&mut self, idx: usize) {
-        if self.running(idx) || self.chats[idx].retired {
+    fn fork_chat(&mut self, id: ChatId) {
+        if self.running(id) || self.chats[&id].retired {
             return;
         }
-        let Some(session) = self.chats[idx].session.fork() else {
+        let Some(session) = self.chats[&id].session.fork() else {
             return;
         };
         let mut chat = Chat::new(session.cwd().to_owned());
-        chat.tree = self.chats[idx].tree.clone();
+        chat.tree = self.chats[&id].tree.clone();
         chat.session = session;
         chat.title = format!(
             "Fork · {}",
-            self.chats[idx].title().chars().take(80).collect::<String>()
+            self.chats[&id].title().chars().take(80).collect::<String>()
         );
-        self.chats.push(chat);
-        self.select(self.chats.len() - 1);
+        let id = self.insert_chat(chat);
+        self.select(id);
     }
     fn projects(&self) -> Vec<PathBuf> {
         let mut projects = Vec::new();
-        for c in &self.chats {
+        for c in self.chats.values() {
             if c.retired {
                 continue;
             }
@@ -341,34 +521,30 @@ impl Molt {
     }
     fn snapshot(&self) -> Snapshot {
         Snapshot {
-            active: self.active,
-            chats: self.chats.clone(),
+            active: self.chats.get_index_of(&self.active).expect("active chat"),
+            chats: self.chats.values().cloned().collect(),
             prefs: self.prefs.clone(),
         }
     }
     fn persist(&mut self, ctx: &Context) {
-        let Some(store) = self.store.as_ref() else {
-            return;
-        };
-        while let Some(update) = store.update() {
+        while let Some(update) = self.store.as_ref().and_then(Store::update) {
             match update {
                 store::Update::SaveFailed(e) => self.warning = Some(e),
                 store::Update::Finished(result) => {
                     self.data_busy = false;
-                    self.data_note = Some(match result {
-                        Ok((note, chats)) => {
-                            if !chats.is_empty() {
-                                self.chats.extend(chats);
-                                self.save_due = Some(Instant::now());
+                    self.data_note = Some(result.map(|(note, chats)| {
+                        if !chats.is_empty() {
+                            for chat in chats {
+                                self.insert_chat(chat);
                             }
-                            note
+                            self.save_due = Some(Instant::now());
                         }
-                        Err(e) => format!("Data action failed: {e}"),
-                    });
+                        note
+                    }));
                 }
             }
         }
-        if let Some(due) = self.save_due {
+        if let (Some(store), Some(due)) = (&self.store, self.save_due) {
             if due <= Instant::now() && store.save(self.snapshot()) {
                 self.save_due = None;
             } else {
@@ -379,13 +555,71 @@ impl Molt {
             }
         }
     }
-    fn launch(&mut self, ctx: &Context, idx: usize, job: Job) {
-        assert!(!self.workers.contains_key(&idx));
-        self.chats[idx].updated = now();
+    // All new turns, including a background chat's queued turn, use the same
+    // readiness and consent checks. Never change selection for queued work.
+    fn send_message(
+        &mut self,
+        ctx: &Context,
+        id: ChatId,
+        delivery: Delivery,
+        consent: Option<provider::Consent>,
+    ) -> bool {
+        let chat = &self.chats[&id];
+        if self.workers.contains_key(&id)
+            || chat.session.review().is_some()
+            || match delivery {
+                Delivery::Queued => !chat.queue_ready(),
+                _ => chat.queued.is_some(),
+            }
+            || (delivery == Delivery::Background && !chat.session.history.is_empty())
+            || (delivery != Delivery::Queued && id != self.active)
+            || self.workspace_locked_for(id)
+            || (id == self.active && self.bench.confirm.is_some())
+            || self.setup.blocked(chat.session.model.provider).is_some()
+            || !self.prefs.enabled(&chat.session.model)
+            || !chat.session.model.authorized(consent)
+        {
+            return false;
+        }
+        let chat = &mut self.chats[&id];
+        let text = chat.queued.as_ref().unwrap_or_else(|| chat.draft());
+        let attach = delivery != Delivery::Queued && chat.has_attachments();
+        if text.trim().is_empty() && !attach {
+            return false;
+        }
+        self.prefs.remember(&chat.session.model);
+        let text = chat
+            .queued
+            .take()
+            .unwrap_or_else(|| std::mem::take(chat.draft_mut()));
+        let attachments = if attach {
+            std::mem::take(&mut chat.attachments)
+        } else {
+            String::new()
+        };
+        chat.session.reviewer_id = self
+            .prefs
+            .reviewer_id(chat.session.model.provider)
+            .map(str::to_owned);
+        chat.session.task_worktree = chat.tree.is_some();
+        let job = chat
+            .session
+            .submit_turn(text, &attachments, consent, self.prefs.share_reads);
+        self.launch(ctx, id, job);
+        if delivery == Delivery::Background {
+            self.new_chat(self.chats[&id].session.cwd().to_owned());
+        } else if self.active == id {
+            self.focus = true;
+        }
+        true
+    }
+    fn launch(&mut self, ctx: &Context, id: ChatId, job: Job) {
+        assert!(!self.workers.contains_key(&id));
+        self.chats[&id].updated = now();
         self.dirty();
         ctx.request_repaint();
         let shell = job.running_shell();
-        self.interrupted.remove(&idx);
+        self.interrupted.remove(&id);
         self.acknowledged = None;
         let mailbox = live::Mailbox::default();
         let stream = mailbox.clone();
@@ -393,8 +627,8 @@ impl Molt {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let ctx = ctx.clone();
-        let chat = &self.chats[idx];
-        let protected = shell && chat.checkpoint;
+        let chat = &self.chats[&id];
+        let protected = shell && (chat.checkpoint || chat.session.policy == Policy::Auto);
         let root = chat.session.cwd().to_owned();
         let vault = self.store.as_ref().map(|s| s.root.clone());
         // Never put the user's first prompt (the implicit chat title) in the file journal.
@@ -441,7 +675,7 @@ impl Molt {
             ctx.request_repaint();
         });
         self.workers.insert(
-            idx,
+            id,
             Worker {
                 mailbox,
                 preview: Default::default(),
@@ -455,9 +689,9 @@ impl Molt {
     }
     fn poll(&mut self, ctx: &Context) {
         let mut ready = Vec::new();
-        for (&idx, worker) in &mut self.workers {
+        for (&id, worker) in &mut self.workers {
             worker.mailbox.update(&mut worker.preview);
-            let chat = &mut self.chats[idx];
+            let chat = &mut self.chats[&id];
             chat.session.meter.elapsed_s = (chat.elapsed + worker.start.elapsed()).as_secs();
             let result = match worker.inbox.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {
@@ -470,37 +704,55 @@ impl Molt {
             };
             chat.elapsed += worker.start.elapsed();
             chat.updated = now();
-            ready.push((idx, result));
+            ready.push((id, result));
         }
-        for (idx, result) in ready {
-            let mut worker = self.workers.remove(&idx).unwrap();
-            if worker.shell && self.session().cwd() == self.chats[idx].session.cwd() {
+        for (id, result) in ready {
+            let mut worker = self.workers.remove(&id).unwrap();
+            self.inbox.check_merges |= worker.shell;
+            if worker.shell && self.session().cwd() == self.chats[&id].session.cwd() {
                 self.bench.reload_points(ctx);
             }
             worker.mailbox.update(&mut worker.preview);
-            let offset = self.chats[idx].session.history.len();
+            let offset = self.chats[&id].session.history.len();
             if matches!(result, Ok(Reply::Shell { .. })) {
                 self.shell_times
-                    .insert((idx, offset), worker.start.elapsed());
+                    .insert((id, offset), worker.start.elapsed());
             }
             if result.is_err() && !worker.preview.empty() {
                 self.interrupted
-                    .insert(idx, std::mem::take(&mut worker.preview));
+                    .insert(id, std::mem::take(&mut worker.preview));
             }
-            if let Some(job) = self.chats[idx].session.receive(result) {
-                self.launch(ctx, idx, job)
+            // Recheck exclusive access at the moment a reviewer finishes.
+            let writer_busy = self.chats[&id].session.judging()
+                && (self.workspace_locked_for(id) || self.writer_at(self.chats[&id].session.cwd()));
+            let chat = &mut self.chats[&id];
+            if result.is_err() {
+                chat.cancel_steer();
+            }
+            if let Some(job) = chat.session.receive_with_writer(result, writer_busy) {
+                self.launch(ctx, id, job)
             } else {
-                self.chats[idx].unread = idx != self.active;
-                if !worker.preview.summary.is_empty()
-                    && self.chats[idx]
-                        .session
-                        .history
-                        .get(offset)
-                        .is_some_and(|e| e.role == agent::Role::Assistant)
-                {
-                    self.summaries.insert(idx, (offset, worker.preview.summary));
+                if chat.session.review().is_none() && chat.queued.is_some() {
+                    // Only a terminal assistant entry can release the queue.
+                    // A new paid turn waits here for its own confirmation.
+                    if !chat.queue_ready() {
+                        chat.cancel_queue();
+                    } else if chat.session.model.authorized(None) {
+                        if self.send_message(ctx, id, Delivery::Queued, None) {
+                            continue;
+                        }
+                        self.chats[&id].cancel_queue();
+                    }
                 }
-                if idx == self.active {
+                self.chats[&id].unread = id != self.active;
+                if !worker.stop.load(Ordering::Relaxed) {
+                    self.notifications.completed(
+                        ctx,
+                        &self.prefs.notifications,
+                        &mut self.chats[&id],
+                    );
+                }
+                if id == self.active {
                     let session = self.session();
                     if !self.reduced()
                         && (session.review().is_some()
@@ -509,40 +761,48 @@ impl Molt {
                                 .last()
                                 .is_some_and(|entry| entry.role == agent::Role::Assistant))
                     {
-                        self.acknowledged = Some((idx, Instant::now()));
+                        self.acknowledged = Some((id, Instant::now()));
                     }
                     self.focus = true;
                 }
             }
             self.dirty();
         }
-        self.bench.terminals.poll();
-        self.bench.poll(ctx);
+        self.inbox.check_merges |= self.bench.terminals.poll();
+        self.inbox.check_merges |= self.bench.poll(ctx);
         if let Some(result) = self.write.as_ref().and_then(workbench::Write::poll) {
             let source = self.write.take().unwrap().root;
             self.complete_write(ctx, source, result);
+            self.inbox.check_merges = true;
         }
     }
     fn workspace_locked(&self) -> bool {
-        self.chats[self.active].retired
+        self.workspace_locked_for(self.active)
+    }
+    fn workspace_locked_for(&self, id: ChatId) -> bool {
+        let chat = &self.chats[&id];
+        chat.retired
             || self
                 .write
                 .as_ref()
-                .is_some_and(|w| w.touches(self.session().cwd()))
+                .is_some_and(|w| w.touches(chat.session.cwd()))
     }
     fn writer(&self) -> bool {
-        self.bench.terminals.active(self.session().cwd())
-            || self.workers.iter().any(|(i, w)| {
-                w.shell && workbench::overlaps(self.chats[*i].session.cwd(), self.session().cwd())
-            })
+        self.writer_at(self.session().cwd())
+    }
+    fn writer_at(&self, root: &std::path::Path) -> bool {
+        self.bench.terminals.active(root)
+            || self
+                .workers
+                .iter()
+                .any(|(i, w)| w.shell && workbench::overlaps(self.chats[i].session.cwd(), root))
     }
     fn occupied(&self, path: &std::path::Path) -> bool {
         self.bench.terminals.active(path)
             || self
                 .chats
-                .iter()
-                .enumerate()
-                .any(|(i, c)| self.running(i) && workbench::overlaps(c.session.cwd(), path))
+                .values()
+                .any(|c| self.running(c.id) && workbench::overlaps(c.session.cwd(), path))
     }
     fn workspace_panel(&mut self, ui: &mut Ui) {
         use workbench::Action;
@@ -550,13 +810,14 @@ impl Molt {
         let vault = self.store.as_ref().map(|s| s.root.clone());
         let blocked = self.write.is_some()
             || self.data_busy
-            || self.chats[self.active].retired
+            || self.chats[&self.active].retired
             || self.occupied(&root);
         if let Some(text) =
             self.bench
-                .panel(ui, &mut self.chats[self.active], vault.as_deref(), blocked)
+                .panel(ui, &mut self.chats[&self.active], vault.as_deref(), blocked)
+            && self.session().policy != Policy::ChatOnly
         {
-            self.chats[self.active].draft.push_str(&text);
+            self.chats[&self.active].attachments.push_str(&text);
             self.focus = true;
             self.dirty();
         }
@@ -567,7 +828,7 @@ impl Molt {
                 }
                 Action::Remove(tree, _) => {
                     self.occupied(&tree.parent)
-                        || self.chats[self.active].tree.as_ref() != Some(tree)
+                        || self.chats[&self.active].tree.as_ref() != Some(tree)
                 }
                 Action::Create(tree, _) => !tree.path().is_ok_and(|p| !self.occupied(&p)),
                 _ => false,
@@ -606,12 +867,10 @@ impl Molt {
                 chat.title = tree.branch();
                 chat.tree = Some(tree);
                 chat.session.model = self.prefs.model.clone();
-                if self.prefs.plan {
-                    chat.session.policy = Policy::Plan;
-                }
-                self.chats.push(chat);
+                chat.session.policy = self.prefs.policy();
+                let id = self.insert_chat(chat);
                 if here && self.dialog.is_none() {
-                    self.select(self.chats.len() - 1);
+                    self.select(id);
                 } else {
                     self.warning = Some("Worktree created. Open the new task in Activity.".into());
                 }
@@ -619,11 +878,12 @@ impl Molt {
             }
             Ok(Effect::Removed(tree)) => {
                 self.bench.terminals.forget(&root);
-                for chat in &mut self.chats {
+                for chat in self.chats.values_mut() {
                     if chat.session.cwd().starts_with(&root) {
                         chat.tree = None;
                         chat.retired = true;
-                        chat.archived = true;
+                        chat.settled = !chat.pinned;
+                        chat.snoozed_until = None;
                         chat.checkpoint = false;
                     }
                 }
@@ -641,10 +901,13 @@ impl Molt {
     fn stop(&mut self) {
         if let Some(worker) = self.workers.get(&self.active) {
             worker.stop.store(true, Ordering::Relaxed)
-        } else if self.session().review().is_some() {
-            self.chats[self.active]
-                .session
-                .end("Command denied.".into());
+        } else if self.chats[&self.active].needs_review() {
+            let chat = &mut self.chats[&self.active];
+            chat.cancel_queue();
+            if chat.session.review().is_some() {
+                chat.review = Default::default();
+                chat.session.end("Command denied.".into());
+            }
             self.focus = true;
             self.dirty();
         }
@@ -662,27 +925,40 @@ impl Molt {
             {
                 CentralPanel::default()
                     .frame(Frame::NONE.fill(art::colors(self.prefs.light).bg))
-                    .show(ctx, |ui| art::intro(ui, t, self.prefs.light));
+                    .show(ctx, |ui| {
+                        art::intro(ui, self.mascot.id(), t, self.prefs.light)
+                    });
                 return;
             }
             self.splash = None;
             self.focus = true;
-            if !self.reduced() {
-                self.wave = Some(Instant::now())
-            }
         }
-        if ctx.input(|i| i.key_pressed(Key::Escape))
-            && self.dialog.is_none()
+        let was_running = self.running(self.active);
+        if self.dialog.is_none()
             && !Popup::is_any_open(ctx)
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
             if self.bench.confirm.take().is_some() {
                 self.focus = true;
-            } else {
+            } else if self.running(self.active) {
+                // Non-modal drawers must not intercept Stop or Deny.
                 self.stop();
+            } else if !self.inbox.selected.is_empty() {
+                self.inbox.selected.clear();
+            } else if self.warning.take().is_some() {
+                self.focus = true;
+            } else if self.bench.open || self.activity.is_some() {
+                self.close_drawer();
             }
         }
         self.poll(ctx);
-        self.desktop(ctx);
+        self.update_inbox(ctx);
+        // A key pressed on the busy composer must not submit a newly restored
+        // draft if this frame also handled Stop, denial or a worker failure.
+        let allow_send_key = !was_running || self.running(self.active);
+        self.viewed_chat(ctx);
+        self.desktop(ctx, allow_send_key);
+        self.notification_events(ctx);
         self.persist(ctx);
     }
 }
@@ -699,11 +975,13 @@ impl Drop for Molt {
                 self.complete_write(&Context::default(), root, result);
             }
         }
-        for (idx, w) in std::mem::take(&mut self.workers) {
+        for (id, w) in std::mem::take(&mut self.workers) {
             let _ = w.handle.join();
-            self.chats[idx].session.end("Stopped on exit.".into());
+            self.chats[&id].cancel_steer();
+            self.chats[&id].session.end("Stopped on exit.".into());
         }
-        for c in &mut self.chats {
+        for c in self.chats.values_mut() {
+            c.cancel_queue();
             if c.session.review().is_some() {
                 c.session.end("Review dismissed on exit.".into());
             }
@@ -747,8 +1025,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !cwd.is_dir() {
         return Err("Provide a project folder, not a file".into());
     }
+    // Keep the bundle's multi-resolution, inset Dock icon when launched as a Mac app.
+    let icon = if bundled {
+        Default::default()
+    } else {
+        art::APP_ICON.clone()
+    };
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
+            .with_app_id("molt")
+            .with_icon(icon)
             .with_title_shown(false)
             .with_titlebar_shown(false)
             .with_fullsize_content_view(true)
@@ -778,11 +1064,11 @@ mod tests {
         app.new_chat(second);
         app.store = Some(Store::open(&root.path().join("profile"), ctx).unwrap().0);
         app.start_project(first.clone(), false);
-        assert_eq!(app.active, 1);
+        assert_eq!(app.active, app.chats[1].id);
         assert!(app.save_due.is_none());
         app.start_project(first, true);
         assert_eq!(app.chats.len(), 2);
-        assert_eq!(app.chats[app.active].draft, "keep this draft");
+        assert_eq!(app.chats[&app.active].draft, "keep this draft");
         assert!(app.save_due.is_some());
     }
     #[test]
@@ -790,16 +1076,18 @@ mod tests {
         use agent::Delta;
         let ctx = Context::default();
         let mut app = Molt::new(&ctx, std::env::temp_dir(), true);
+        let first = app.active;
         app.new_chat(std::env::temp_dir().join("another"));
+        let second = app.active;
         let mut senders = vec![];
-        for idx in 0..2 {
-            let session = &mut app.chats[idx].session;
-            session.policy = Policy::Inspect;
+        for id in [first, second] {
+            let session = &mut app.chats[&id].session;
+            session.policy = Policy::Plan;
             session.submit("offline task".into(), None);
             let (tx, inbox) = mpsc::sync_channel(1);
             senders.push(tx);
             app.workers.insert(
-                idx,
+                id,
                 Worker {
                     mailbox: Default::default(),
                     preview: Default::default(),
@@ -811,20 +1099,22 @@ mod tests {
                 },
             );
         }
-        let a = app.workers[&0].mailbox.clone();
-        let b = app.workers[&1].mailbox.clone();
+        let a = app.workers[&first].mailbox.clone();
+        let b = app.workers[&second].mailbox.clone();
         a.publish(&ctx, Delta::Text(r#"{"molt":"shell","command":"#));
         b.publish(&ctx, Delta::Text("hello "));
         app.poll(&ctx);
-        app.select(0);
+        app.chats.swap_indices(0, 1);
+        assert_eq!(app.active, second);
+        app.select(first);
         a.publish(&ctx, Delta::Text("ls"));
         b.publish(&ctx, Delta::Text("world"));
         app.poll(&ctx);
-        assert!(app.workers[&0].preview.text.ends_with("ls"));
-        assert_eq!(app.workers[&1].preview.text, "hello world");
+        assert!(app.workers[&first].preview.text.ends_with("ls"));
+        assert_eq!(app.workers[&second].preview.text, "hello world");
         assert!(
             app.chats
-                .iter()
+                .values()
                 .all(|c| c.session.review().is_none() && c.session.meter.calls == 0)
         );
         assert!(
@@ -839,16 +1129,19 @@ mod tests {
             .send(terminal(r#"{"molt":"shell","command":"ls","timeout_s":1}"#))
             .unwrap();
         app.stop();
-        app.select(1);
+        app.select(second);
         senders[1].send(terminal("hello world")).unwrap();
         app.poll(&ctx);
         a.publish(&ctx, Delta::Text("late"));
         app.poll(&ctx);
         assert!(app.workers.is_empty());
-        assert_eq!(app.chats[0].session.meter.calls, 0);
-        assert_eq!(app.chats[0].session.history.last().unwrap().text, "Stopped");
-        assert!(app.chats[0].session.approve(1).is_none());
-        assert!(app.interrupted[&0].text.ends_with("ls"));
+        assert_eq!(app.chats[&first].session.meter.calls, 0);
+        assert_eq!(
+            app.chats[&first].session.history.last().unwrap().text,
+            "Stopped"
+        );
+        assert!(app.chats[&first].session.approve(1).is_none());
+        assert!(app.interrupted[&first].text.ends_with("ls"));
         assert!(
             !serde_json::to_string(&app.snapshot())
                 .unwrap()
@@ -861,22 +1154,41 @@ mod tests {
         );
     }
     #[test]
-    fn trash_cannot_reindex_a_pending_review_and_preserves_active_chat() {
+    fn empty_trash_preserves_unrelated_review_and_cleans_only_deleted_metadata() {
         let ctx = Context::default();
         let mut app = Molt::new(&ctx, std::env::temp_dir(), true);
         app.chats[0].trashed = true;
-        app.chats[0].archived = true;
+        app.chats[0].settled = true;
         app.new_chat(std::env::temp_dir());
-        let s = &mut app.chats[1].session;
+        let deleted = app.chats[0].id;
+        let kept = app.active;
+        for id in [deleted, kept] {
+            app.interrupted.insert(id, Default::default());
+            app.shell_times.insert((id, 1), Duration::from_secs(2));
+        }
+        app.acknowledged = Some((kept, Instant::now()));
+        let s = &mut app.chats[&kept].session;
         s.submit("keep me".into(), None);
         let cmd = serde_json::json!({"molt":"shell","command":"echo pending","timeout_s":1});
         let frame = serde_json::json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":cmd.to_string()});
         s.receive(Completion::parse(&frame.to_string()).map(Reply::Model));
+        // Even a malformed Trash selection cannot delete a live review.
+        app.chats[&kept].trashed = true;
+        app.new_chat(std::env::temp_dir().join("other"));
         app.empty_trash();
-        assert_eq!(app.chats.len(), 2);
+        assert_eq!(app.chats.len(), 3);
+        app.select(kept);
+        app.empty_trash();
+        assert_eq!((app.active, app.chats.len()), (kept, 2));
+        assert!(!app.chats.contains_key(&deleted));
+        assert_eq!(app.interrupted.keys().copied().collect::<Vec<_>>(), [kept]);
+        assert_eq!(
+            app.shell_times.keys().copied().collect::<Vec<_>>(),
+            [(kept, 1)]
+        );
+        assert_eq!(app.acknowledged.unwrap().0, kept);
+        assert_eq!(app.session().review().unwrap().command, "echo pending");
         app.stop();
-        app.empty_trash();
-        assert_eq!((app.active, app.chats.len()), (0, 1));
         assert_eq!(app.session().history[0].text, "keep me");
         assert!(app.session().review().is_none());
     }
@@ -884,17 +1196,23 @@ mod tests {
     fn concurrent_replies_stay_with_their_project() {
         let ctx = Context::default();
         let mut app = Molt::new(&ctx, std::env::temp_dir(), true);
-        app.chats[0].session.submit("old task".into(), None);
+        let deleted = app.active;
+        app.chats[&deleted].trashed = true;
+        app.chats[&deleted].settled = true;
+        app.new_chat(std::env::temp_dir());
+        let first = app.active;
+        app.chats[&first].session.submit("old task".into(), None);
         app.new_chat(std::env::temp_dir().join("other"));
-        app.chats[1].session.model = Model::new(provider::Provider::Ollama);
-        app.chats[1].session.submit("new task".into(), None);
-        for idx in [1, 0] {
+        let second = app.active;
+        app.chats[&second].session.model = Model::new(provider::Provider::Ollama);
+        app.chats[&second].session.submit("new task".into(), None);
+        for (idx, id) in [(1, second), (0, first)] {
             let (tx, inbox) = mpsc::channel();
             let msg = serde_json::json!({"type":"result","subtype":"success","stop_reason":"end_turn","is_error":false,"result":format!("answer {idx}")});
             tx.send(Completion::parse(&msg.to_string()).map(Reply::Model))
                 .unwrap();
             app.workers.insert(
-                idx,
+                id,
                 Worker {
                     mailbox: Default::default(),
                     preview: Default::default(),
@@ -906,10 +1224,16 @@ mod tests {
                 },
             );
         }
+        app.chats[&first].trashed = true;
+        app.empty_trash();
+        assert_eq!(app.chats.len(), 3);
+        app.chats[&first].trashed = false;
+        app.empty_trash();
+        assert_eq!(app.chats.len(), 2);
+        assert_eq!(app.active, second);
         app.poll(&ctx);
-        assert_eq!(app.active, 1);
-        assert!(app.chats[0].unread);
-        for (idx, chat) in app.chats.iter().enumerate() {
+        assert!(app.chats[&first].unread);
+        for (idx, chat) in app.chats.values().enumerate() {
             assert_eq!(chat.session.history[1].text, format!("answer {idx}"));
         }
     }

@@ -166,38 +166,87 @@ fn answer(protocol: Protocol, text: &str) -> Value {
         }
     }
 }
-fn assert_replay(protocol: Protocol, request: Value) {
+fn replay_output(protocol: Protocol, request: &Value, edited: bool) -> &str {
+    // An approved edit adds one literal notice before the call/result pair.
+    let offset = usize::from(edited);
     let output = match protocol {
         Protocol::Anthropic => {
-            let m = &request["messages"];
+            let m = &request["messages"].as_array().unwrap()[offset..];
+            assert_eq!(m[1]["content"][0]["input"]["command"], COMMAND);
             assert_eq!(m[1]["content"][0]["id"], "call-1");
             assert_eq!(m[2]["content"][0]["tool_use_id"], "call-1");
             &m[2]["content"][0]["content"]
         }
         Protocol::OpenAI => {
-            let m = &request["input"];
+            let m = &request["input"].as_array().unwrap()[offset..];
             assert_eq!(request["store"], false);
             assert_eq!(m[1]["encrypted_content"], "opaque-reasoning");
+            let args: Value = serde_json::from_str(m[2]["arguments"].as_str().unwrap()).unwrap();
+            assert_eq!(args["command"], COMMAND);
             assert_eq!(m[2]["call_id"], "call-1");
             assert_eq!(m[3]["type"], "function_call_output");
             assert_eq!(m[3]["call_id"], "call-1");
             &m[3]["output"]
         }
         Protocol::Gemini => {
-            let m = &request["contents"];
+            let m = &request["contents"].as_array().unwrap()[offset..];
             assert_eq!(m[1]["parts"][0]["thoughtSignature"], "opaque-signature");
+            assert_eq!(m[1]["parts"][0]["functionCall"]["args"]["command"], COMMAND);
             assert_eq!(m[1]["parts"][0]["functionCall"]["id"], "call-1");
             let result = &m[2]["parts"][0]["functionResponse"];
             assert_eq!(result["id"], "call-1");
             &result["response"]["output"]
         }
     };
-    assert!(
-        output
-            .as_str()
-            .unwrap()
-            .contains("result-from-working-directory")
-    );
+    output.as_str().unwrap()
+}
+
+#[test]
+fn native_results_keep_original_arguments_and_ids_after_feedback_or_editing() {
+    for protocol in Protocol::ALL {
+        for edited in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (listener, g) = fixture(protocol);
+            let mut session = Session::new(tmp.path().into());
+            session.model = g.model(MODEL).unwrap();
+            let job = session.submit("task".into(), Some(Consent::Api(g)));
+            let (reply, _) = send(
+                &listener,
+                g,
+                job,
+                200,
+                &call(protocol, "call-1").to_string(),
+            );
+            assert!(session.receive(reply).is_none());
+            let follow = if edited {
+                let fresh = session.edit(1, "echo replacement".into()).unwrap();
+                assert!(session.approve(1).is_none());
+                let job = session.approve(fresh).unwrap();
+                session.receive(job.run(&AtomicBool::new(false))).unwrap()
+            } else {
+                session.deny_with(1, "read only").unwrap()
+            };
+            let (reply, request) = send(
+                &listener,
+                g,
+                follow,
+                200,
+                &answer(protocol, "done").to_string(),
+            );
+            let output = replay_output(protocol, &request, edited);
+            if edited {
+                assert!(output.starts_with(
+                    "The user edited the script before running it:\necho replacement\n"
+                ));
+                assert!(!output.contains("result-from-working-directory"));
+            } else {
+                assert_eq!(output, "Denied by the user: read only");
+            }
+            assert!(session.receive(reply).is_none());
+            assert_eq!(session.history.last().unwrap().text, "done");
+            assert!(!serde_json::to_string(&session).unwrap().contains("call-1"));
+        }
+    }
 }
 
 #[test]
@@ -237,7 +286,7 @@ fn native_round_trip_repeat_denial_and_restore() {
             200,
             &call(protocol, "call-2").to_string(),
         );
-        assert_replay(protocol, request);
+        assert!(replay_output(protocol, &request, false).contains("result-from-working-directory"));
         assert!(session.receive(reply).is_none());
         assert_eq!(session.review().unwrap().command, COMMAND);
         assert!(session.approve(1).is_none());
@@ -258,7 +307,7 @@ fn native_round_trip_repeat_denial_and_restore() {
                 .is_err()
         );
         assert!(listener.accept().is_err());
-        restored.policy = Policy::Plan;
+        restored.policy = Policy::ChatOnly;
         let job = restored.submit("plan".into(), Some(Consent::Api(g)));
         let example = r#"{"molt":"shell","command":"echo text","timeout_s":10}"#;
         let (reply, request) = send(
@@ -391,13 +440,13 @@ fn malformed_or_ambiguous_tool_calls_cannot_reach_review() {
 }
 
 #[test]
-fn auto_inspect_returns_native_results_but_reusing_the_same_id_fails() {
+fn plan_returns_native_results_but_reusing_the_same_id_fails() {
     for protocol in Protocol::ALL {
         let tmp = tempfile::tempdir().unwrap();
         let (listener, g) = fixture(protocol);
         let mut s = Session::new(tmp.path().into());
         s.model = g.model(MODEL).unwrap();
-        s.policy = Policy::Inspect;
+        s.policy = Policy::Plan;
         let job = s.submit("inspect".into(), Some(Consent::Api(g)));
         let frame = call(protocol, "identical")
             .to_string()
@@ -571,5 +620,71 @@ fn streamed_tools_require_clean_eof_usage_and_fresh_review() {
             }
             assert!(s.review().is_none() && s.approve(1).is_none());
         }
+    }
+}
+
+#[test]
+fn tool_free_auto_review_and_blocked_replay_stay_on_one_gateway() {
+    for protocol in Protocol::ALL {
+        let tmp = tempfile::tempdir().unwrap();
+        let (listener, g) = fixture(protocol);
+        let mut s = Session::new(tmp.path().into());
+        s.model = g.model(MODEL).unwrap();
+        s.reviewer_id = Some(MODEL.into());
+        s.boundaries.push("private boundary".into());
+        s.policy = Policy::Auto;
+        let job = s.submit(
+            "task\nFile: other\n```\nnot-for-review\n```".into(),
+            Some(Consent::Api(g)),
+        );
+        let (proposal, input) = send(
+            &listener,
+            g,
+            job,
+            200,
+            &call(protocol, "call-1").to_string(),
+        );
+        assert!(!input.to_string().contains("private boundary"));
+        let judge = s.receive(proposal).unwrap();
+        let verdict = r#"{"verdict":"block","reason":"outside task"}"#;
+        let (result, request) = send(
+            &listener,
+            g,
+            judge,
+            200,
+            &answer(protocol, verdict).to_string(),
+        );
+        assert!(request.get("tools").is_none());
+        let text = request.to_string();
+        for forbidden in [
+            "not-for-review",
+            "MOLT_TRANSCRIPT",
+            "opaque-",
+            "call-1",
+            "[Molt runtime]",
+        ] {
+            assert!(!text.contains(forbidden));
+        }
+        assert!(
+            text.contains("independent shell reviewer")
+                && text.contains("private boundary")
+                && text.contains(COMMAND)
+        );
+        let follow = s.receive(result).unwrap();
+        assert!(!follow.running_shell());
+        let (result, replay) = send(
+            &listener,
+            g,
+            follow,
+            200,
+            &answer(protocol, "done").to_string(),
+        );
+        assert!(!replay.to_string().contains("private boundary"));
+        assert!(
+            replay_output(protocol, &replay, false)
+                .contains("Not run. Auto review blocked: outside task")
+        );
+        assert!(s.receive(result).is_none());
+        assert_eq!(s.meter.details.review_calls, 1);
     }
 }

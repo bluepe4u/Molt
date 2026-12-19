@@ -41,21 +41,22 @@ impl eframe::App for Driver {
             }
             assert_eq!(signal, b'g');
             let mut chat = Chat::new(self.app.session().cwd().to_owned());
-            chat.session.policy = Policy::Plan;
+            chat.session.policy = Policy::ChatOnly;
             chat.session.model = Model::new(provider::Provider::Ollama).with_id("molt-fixture");
             self.started = Some(Instant::now());
             let job = chat.session.submit(
                 "Return the offline calibration sequence. No tools.".into(),
                 None,
             );
-            self.app.chats[0] = chat;
-            self.app.launch(ctx, 0, job);
+            self.app.chats.clear();
+            self.app.active = self.app.insert_chat(chat);
+            self.app.launch(ctx, self.app.active, job);
         }
         self.app.update(ctx, frame);
         let Some(start) = self.started else {
             return;
         };
-        if let Some(worker) = self.app.workers.get(&0) {
+        if let Some(worker) = self.app.workers.get(&self.app.active) {
             if !worker.preview.text.is_empty() && self.preview.is_none() {
                 self.preview = Some(start.elapsed());
             }

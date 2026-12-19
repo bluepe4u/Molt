@@ -1,5 +1,9 @@
-//! The only path from a model reply to a shell job is Session::approve.
+//! Only a one-shot decision at the host gate can reach Session::run_proposal.
+mod review;
+pub use review::Review;
+pub(crate) use review::ReviewCall;
 mod context;
+mod risks;
 pub use crate::provider::Completion;
 use crate::{
     files::Inspect,
@@ -8,6 +12,7 @@ use crate::{
 };
 pub use context::Transcript;
 use context::{MAX_INPUT, Workspace};
+pub use risks::{Risk, risks};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use serde_json::json;
@@ -24,6 +29,11 @@ const MAX_CALLS: usize = 32;
 #[serde(deny_unknown_fields)]
 pub struct Proposal {
     molt: String,
+    /// Bind every decision to this review, including after saving an edit.
+    #[serde(skip)]
+    pub call: usize,
+    #[serde(skip)]
+    pub edited: bool,
     #[serde(skip)]
     native_call: Option<NativeCall>,
     pub command: String,
@@ -34,24 +44,50 @@ pub struct Proposal {
 #[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Debug)]
 pub enum Policy {
     #[default]
-    Ask,
+    #[serde(rename = "Ask", alias = "Manual", alias = "Inspect", alias = "Auto")]
+    Manual,
+    #[serde(skip_deserializing)]
+    Auto,
+    // Old Plan promised no project access. Never broaden it on restore.
+    #[serde(rename = "ReadOnlyPlan")]
     Plan,
-    Inspect,
+    #[serde(alias = "Plan")]
+    ChatOnly,
 }
 impl Policy {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Ask => "Ask",
-            Self::Plan => "Plan",
-            Self::Inspect => "Auto inspect",
+    // Compatibility with the original harness and saved Ask sessions.
+    #[allow(non_upper_case_globals)]
+    pub const Ask: Self = Self::Manual;
+    fn saved<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if *self == Self::Auto {
+            Self::Manual.serialize(serializer)
+        } else {
+            self.serialize(serializer)
         }
     }
-    pub fn description(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Ask => "Review every shell command.",
-            Self::Plan => "Answer only. No project reads or commands.",
-            Self::Inspect => {
-                "Automatically share folder listings and requested source files with this provider. Ask before any shell execution. Resets on restart."
+            Self::Manual => "Manual",
+            Self::Auto => "Auto",
+            Self::Plan => "Plan",
+            Self::ChatOnly => "Chat only",
+        }
+    }
+    fn reads(self, sharing: bool) -> bool {
+        self == Self::Plan || (self == Self::Manual && sharing)
+    }
+    pub fn description(self, sharing: bool) -> &'static str {
+        match self {
+            Self::Auto => {
+                "A separate reviewer can approve scripts without asking you. Extra calls may cost money. Checkpoints required."
+            }
+            Self::Manual if sharing => {
+                "Share supported project reads automatically. Review every shell script."
+            }
+            Self::Manual => "Review every proposal. Automatic project reads are off in General.",
+            Self::Plan => "Share supported project reads automatically. No shell execution.",
+            Self::ChatOnly => {
+                "Separate draft and chat context. No project data, attachments or commands."
             }
         }
     }
@@ -81,10 +117,14 @@ pub fn reviewable_script(script: &str) -> bool {
 }
 
 fn validate(p: Proposal) -> Result<Option<Proposal>, String> {
-    if p.molt != "shell" || !(1..=600).contains(&p.timeout_s) || !reviewable_script(&p.command) {
+    if p.molt != "shell" || !valid_command(&p.command, p.timeout_s) {
         return Err("Rejected invalid command, invisible controls or timeout.".into());
     }
     Ok(Some(p))
+}
+
+fn valid_command(script: &str, timeout_s: u64) -> bool {
+    (1..=600).contains(&timeout_s) && reviewable_script(script)
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -100,14 +140,45 @@ pub enum Role {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
-    // Only a real approval creates this marker. Disk and model edits are data,
-    // never synthetic provider tool events, even when they use the command role.
     #[serde(skip)]
-    pub(crate) shell_timeout: Option<u64>,
+    transient: bool,
+    // Only a real provider call has replay data. Disk and transcript edits
+    // never create native tool events, even when they use the command role.
     #[serde(skip)]
     pub(crate) native_call: Option<NativeCall>,
     pub role: Role,
     pub text: String,
+}
+
+impl Entry {
+    fn in_context(&self) -> bool {
+        !self.transient || self.role == Role::Output
+    }
+    pub fn auto_approval(&self) -> Option<&str> {
+        if self.transient && self.role == Role::Notice {
+            self.text.strip_prefix("Auto-approved: ")
+        } else {
+            None
+        }
+    }
+}
+// Preserve indices used by the working prefix without saving reviewer text.
+fn save_history<S: serde::Serializer>(history: &[Entry], serializer: S) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeSeq;
+    let mut seq = serializer.serialize_seq(Some(history.len()))?;
+    for entry in history {
+        if entry.transient {
+            let text = if entry.role == Role::Output {
+                "Not run."
+            } else {
+                "Command review."
+            };
+            seq.serialize_element(&serde_json::json!({"role":entry.role,"text":text}))?;
+        } else {
+            seq.serialize_element(entry)?;
+        }
+    }
+    seq.end()
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -125,6 +196,9 @@ pub struct Meter {
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Details {
+    pub review_calls: usize,
+    pub review_input: u64,
+    pub review_output: u64,
     pub calls: usize,
     pub input: u64,
     pub read: u64,
@@ -141,6 +215,9 @@ pub struct Details {
 }
 impl Details {
     pub fn add(&mut self, other: &Self) {
+        self.review_calls = self.review_calls.saturating_add(other.review_calls);
+        self.review_input = self.review_input.saturating_add(other.review_input);
+        self.review_output = self.review_output.saturating_add(other.review_output);
         self.calls = self.calls.saturating_add(other.calls);
         self.input = self.input.saturating_add(other.input);
         self.read = self.read.saturating_add(other.read);
@@ -160,14 +237,45 @@ impl Details {
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub model: Model,
+    #[serde(serialize_with = "Policy::saved")]
     pub policy: Policy,
+    #[serde(skip)]
+    manual_reads: bool,
+    // Only this uninterrupted chat-only exchange is safe to send. Neither
+    // persisted history nor a model-edited prefix establishes provenance.
+    #[serde(skip)]
+    chat_start: Option<usize>,
+    #[serde(default)]
+    pub boundaries: Vec<String>,
+    // Byte boundary in the immutable visible user entry, never in Transcript.
+    #[serde(default)]
+    attachment_starts: BTreeMap<usize, usize>,
+    #[serde(skip)]
+    pub task_worktree: bool,
+    #[serde(skip)]
+    pub reviewer_id: Option<String>,
+    #[serde(skip)]
+    judging: Option<(Proposal, std::sync::Arc<ReviewCall>)>,
+    #[serde(skip)]
+    review_reason: Option<&'static str>,
+    #[serde(skip)]
+    consecutive_blocks: usize,
+    #[serde(default)]
+    blocks: usize,
     pub usage: BTreeMap<String, Meter>,
     pub limits: Vec<Limit>,
     cwd: PathBuf,
+    #[serde(serialize_with = "save_history")]
     pub history: Vec<Entry>,
     pub meter: Meter,
     #[serde(skip)]
     pending: Option<Proposal>,
+    // Held outside the transcript until the command has returned its real output.
+    #[serde(skip)]
+    steering: Option<String>,
+    // Edits invalidate the previous decision without charging a model call.
+    #[serde(skip)]
+    last_review: usize,
     // Before schema 1 the only editable prefix was a single summary (memory).
     memory: Option<String>,
     from: usize,
@@ -182,7 +290,7 @@ pub struct Session {
     #[serde(skip)]
     bound: Option<Provider>,
     #[serde(skip)]
-    turn_model: Option<Model>,
+    turn: Option<(Model, Policy)>,
 }
 
 impl Session {
@@ -197,10 +305,20 @@ impl Session {
             return Err("Invalid saved session".into());
         }
         self.bound = (!self.history.is_empty()).then_some(self.model.provider);
-        if self.policy == Policy::Inspect {
-            self.policy = Policy::Ask;
+        self.pending = None;
+        self.judging = None;
+        self.candidate = None;
+        self.consent = None;
+        self.turn = None;
+        self.chat_start = None;
+        self.steering = None;
+        if self.policy == Policy::Auto {
+            self.policy = Policy::Manual;
         }
         Ok(())
+    }
+    pub fn blocked(&self) -> bool {
+        self.blocks != 0
     }
     pub fn cwd(&self) -> &std::path::Path {
         &self.cwd
@@ -208,16 +326,19 @@ impl Session {
     /// Branch a settled conversation. Copy the accepted context as plain data,
     /// never the runtime, grants, account snapshots or native replay metadata.
     pub fn fork(&self) -> Option<Self> {
-        if self.pending.is_some() || self.turn_model.is_some() || self.candidate.is_some() {
+        if self.pending.is_some() || self.turn.is_some() || self.candidate.is_some() {
             return None;
         }
         let mut branch = Self {
             model: self.model.clone(),
-            policy: if self.policy == Policy::Plan {
-                Policy::Plan
+            policy: if self.policy == Policy::Auto {
+                Policy::Manual
             } else {
-                Policy::Ask
+                self.policy
             },
+            boundaries: self.boundaries.clone(),
+            attachment_starts: self.attachment_starts.clone(),
+            task_worktree: self.task_worktree,
             history: self.history.clone(),
             memory: self.memory.clone(),
             from: self.from,
@@ -226,24 +347,60 @@ impl Session {
             ..Self::new(self.cwd.clone())
         };
         for entry in branch.history.iter_mut().chain(&mut branch.prefix.items) {
-            entry.shell_timeout = None;
             entry.native_call = None;
         }
         Some(branch)
     }
     fn push(&mut self, role: Role, text: String) {
         self.history.push(Entry {
+            transient: false,
             role,
             text,
-            shell_timeout: None,
             native_call: None,
         });
     }
+    fn transient(&mut self, role: Role, text: String) {
+        self.push(role, text);
+        self.history.last_mut().unwrap().transient = true;
+    }
     pub fn submit(&mut self, text: String, consent: Option<Consent>) -> Job {
+        self.submit_with_reads(text, consent, false)
+    }
+    /// The desktop supplies its Manual preference for this turn only. Hosts
+    /// without a profile retain review-by-default behavior.
+    pub fn submit_with_reads(
+        &mut self,
+        text: String,
+        consent: Option<Consent>,
+        sharing: bool,
+    ) -> Job {
+        self.submit_turn(text, "", consent, sharing)
+    }
+    pub fn submit_with_attachments(
+        &mut self,
+        text: String,
+        attachments: &str,
+        consent: Option<Consent>,
+    ) -> Job {
+        self.submit_turn(text, attachments, consent, false)
+    }
+    /// Only the typed prefix is eligible for an independent review. Chat only
+    /// omits project attachments regardless of the caller's preferences.
+    pub fn submit_turn(
+        &mut self,
+        mut text: String,
+        attachments: &str,
+        consent: Option<Consent>,
+        sharing: bool,
+    ) -> Job {
+        self.manual_reads = sharing;
         self.pending = None;
+        self.steering = None;
+        self.judging = None;
+        self.review_reason = None;
         self.candidate = None;
         self.consent = None;
-        self.turn_model = None;
+        self.turn = None;
         if self.bound.is_some_and(|route| route != self.model.provider)
             || !self.model.valid()
             || !self.model.authorized(consent)
@@ -254,9 +411,19 @@ impl Session {
             };
         }
         self.bound = Some(self.model.provider);
-        self.turn_model = Some(self.model.clone());
+        self.turn = Some((self.model.clone(), self.policy));
         self.consent = consent;
         self.steps = 0;
+        if self.policy == Policy::ChatOnly {
+            self.chat_start.get_or_insert(self.history.len());
+        } else {
+            self.chat_start = None;
+            if !attachments.is_empty() {
+                self.attachment_starts
+                    .insert(self.history.len(), text.len());
+                text.push_str(attachments);
+            }
+        }
         self.push(Role::User, text);
         self.ask()
     }
@@ -265,33 +432,67 @@ impl Session {
         let mut view = self.prefix.clone();
         if let Some(memory) = &self.memory {
             view.items.push(Entry {
+                transient: false,
                 role: Role::Notice,
                 text: memory.clone(),
-                shell_timeout: None,
                 native_call: None,
             });
         }
-        view.items.extend_from_slice(&self.history[self.from..]);
+        view.items.extend(
+            self.history[self.from..]
+                .iter()
+                .filter(|e| e.in_context())
+                .cloned(),
+        );
         view
     }
     pub fn context_len(&self) -> usize {
         self.prefix.items.len()
             + usize::from(self.memory.is_some())
-            + self.history.len().saturating_sub(self.from)
+            + self.history[self.from..]
+                .iter()
+                .filter(|e| e.in_context())
+                .count()
     }
-    fn input(&self) -> Input {
-        let (history, memory) = if let Some((prefix, from)) = &self.candidate {
+    fn input(&self, sharing: bool) -> Input {
+        let chat = self.policy == Policy::ChatOnly;
+        let (history, memory) = if chat {
+            let start = self.chat_start.unwrap_or(self.history.len());
+            (
+                self.history[start..]
+                    .iter()
+                    .filter(|e| matches!(e.role, Role::User | Role::Assistant))
+                    .cloned()
+                    .collect(),
+                None,
+            )
+        } else if let Some((prefix, from)) = &self.candidate {
             let mut items = prefix.items.clone();
-            items.extend_from_slice(&self.history[*from..]);
+            items.extend(
+                self.history[*from..]
+                    .iter()
+                    .filter(|e| e.in_context())
+                    .cloned(),
+            );
             (items, None)
         } else {
             let mut items = self.prefix.items.clone();
-            items.extend_from_slice(&self.history[self.from..]);
+            items.extend(
+                self.history[self.from..]
+                    .iter()
+                    .filter(|e| e.in_context())
+                    .cloned(),
+            );
             (items, self.memory.clone())
         };
         Input {
             mode: self.policy.label(),
-            cwd: self.cwd.to_string_lossy().into_owned(),
+            native_reads: self.policy.reads(sharing),
+            cwd: if chat {
+                String::new()
+            } else {
+                self.cwd.to_string_lossy().into_owned()
+            },
             shell: SHELL,
             memory,
             history,
@@ -302,25 +503,37 @@ impl Session {
     /// The next neutral request, before provider-specific wrapping or approval.
     /// Attachments are already literal parts of the draft. This grants nothing.
     pub fn preview(&self, draft: &str) -> Result<String, String> {
-        let mut input = self.input();
+        self.preview_with_reads(draft, false)
+    }
+    pub fn preview_with_reads(&self, draft: &str, sharing: bool) -> Result<String, String> {
+        let mut input = self.input(sharing);
         input.calls_left = MAX_CALLS - 1;
         if !draft.is_empty() {
             input.history.push(Entry {
+                transient: false,
                 role: Role::User,
                 text: draft.to_owned(),
-                shell_timeout: None,
                 native_call: None,
             });
         }
         input.encode()?;
         serde_json::to_string_pretty(&input).map_err(|e| e.to_string())
     }
+    fn current_turn(&self) -> bool {
+        self.turn
+            .as_ref()
+            .is_some_and(|(model, policy)| model == &self.model && *policy == self.policy)
+    }
     fn ask(&mut self) -> Job {
         self.steps += 1;
         Job {
             cwd: self.cwd.clone(),
-            action: if self.turn_model.as_ref() == Some(&self.model) {
-                Action::Ask(Box::new(self.input()), self.model.clone(), self.consent)
+            action: if self.current_turn() {
+                Action::Ask(
+                    Box::new(self.input(self.manual_reads)),
+                    self.model.clone(),
+                    self.consent,
+                )
             } else {
                 Action::Rejected
             },
@@ -329,27 +542,67 @@ impl Session {
     pub fn review(&self) -> Option<&Proposal> {
         self.pending.as_ref()
     }
-    // The UI binds its decision to a single model response, not just a command string.
-    pub fn approve(&mut self, call: usize) -> Option<Job> {
-        if self.policy == Policy::Plan
-            || call != self.meter.calls
-            || self.turn_model.as_ref().is_some_and(|m| m != &self.model)
-        {
+    fn current_review(&mut self, call: usize) -> Option<&mut Proposal> {
+        if !self.current_turn() || !matches!(self.policy, Policy::Manual | Policy::Auto) {
+            return None;
+        }
+        self.pending.as_mut().filter(|p| p.call == call)
+    }
+    /// Replace only the pending script. Even an identical save needs a fresh review.
+    pub fn edit(&mut self, call: usize, script: String) -> Result<usize, String> {
+        let p = self.current_review(call).ok_or("Review expired")?;
+        if !valid_command(&script, p.timeout_s) {
+            return Err("Rejected invalid command, invisible controls or timeout.".into());
+        }
+        let next = call.checked_add(1).ok_or("Review limit reached")?;
+        p.command = script;
+        p.edited = true;
+        p.call = next;
+        self.last_review = next;
+        Ok(next)
+    }
+    /// Return a result to this turn's provider without ever creating a shell job.
+    pub fn deny_with(&mut self, call: usize, reason: impl AsRef<str>) -> Option<Job> {
+        self.current_review(call)?;
+        let reason = reason.as_ref().trim();
+        if reason.is_empty() {
             return None;
         }
         let p = self.pending.take()?;
-        let view = self.context();
-        self.remember(p.memory);
         self.history.push(Entry {
             role: Role::Command,
-            text: p.command.clone(),
-            shell_timeout: Some(p.timeout_s),
+            transient: false,
+            text: format!("Not run: {}", p.command),
             native_call: p.native_call,
         });
-        Some(Job {
+        self.push(Role::Output, format!("Denied by the user: {reason}"));
+        self.after_output()
+    }
+    pub fn approve(&mut self, call: usize) -> Option<Job> {
+        self.current_review(call)?;
+        let p = self.pending.take()?;
+        Some(self.run_proposal(p))
+    }
+    fn command_entry(&mut self, p: &Proposal) {
+        if p.edited {
+            self.push(Role::Notice, "Script edited by the user.".into());
+        }
+        self.history.push(Entry {
+            transient: false,
+            role: Role::Command,
+            text: p.command.clone(),
+            native_call: p.native_call.clone(),
+        });
+    }
+    fn run_proposal(&mut self, mut p: Proposal) -> Job {
+        self.consecutive_blocks = 0;
+        let view = self.context();
+        self.remember(p.memory.take());
+        self.command_entry(&p);
+        Job {
             cwd: self.cwd.clone(),
-            action: Action::Run(p.command, p.timeout_s, view),
-        })
+            action: Action::Run(p.command, p.timeout_s, view, p.edited),
+        }
     }
     fn remember(&mut self, memory: Option<String>) {
         if let Some(memory) = memory {
@@ -362,77 +615,136 @@ impl Session {
             self.memory = Some(memory);
         }
     }
+    fn dismiss_review(&mut self) {
+        if let Some(p) = self.pending.take() {
+            self.push(Role::Notice, format!("Not run: {}", p.command));
+        }
+    }
+    pub fn can_steer(&self) -> bool {
+        self.current_turn()
+            && !self.judging()
+            && self.steps < MAX_CALLS
+            && self.steering.is_none()
+            && (self.pending.is_some()
+                || self.history.last().is_some_and(|e| e.role == Role::Command))
+    }
+    /// Continue this turn, never approve a proposal or reset the call budget.
+    /// During execution defer the message until after output and any context edit.
+    pub fn steer(&mut self, call: usize, text: &str) -> Result<Option<Job>, &'static str> {
+        if call != self.meter.calls || !self.can_steer() || text.trim().is_empty() {
+            return Err("Cannot steer this step.");
+        }
+        if self.pending.is_some() {
+            self.dismiss_review();
+            self.push(Role::User, text.to_owned());
+            Ok(Some(self.ask()))
+        } else {
+            self.steering = Some(text.to_owned());
+            Ok(None)
+        }
+    }
+    pub fn steering(&self) -> Option<&str> {
+        self.steering.as_deref()
+    }
+    pub fn cancel_steer(&mut self) -> Option<String> {
+        self.steering.take()
+    }
     pub fn end(&mut self, message: String) {
+        self.steering = None;
+        self.judging = None;
         self.consent = None;
-        self.turn_model = None;
+        self.turn = None;
         if self.candidate.take().is_some() {
             self.push(
                 Role::Notice,
                 "Context edit not confirmed. Previous context retained.".into(),
             );
         }
-        if let Some(p) = self.pending.take() {
-            self.push(Role::Notice, format!("Not run: {}", p.command));
-        }
+        self.dismiss_review();
         self.push(Role::Notice, message);
     }
+    fn record(&mut self, c: &mut Completion, model: &Model, review: bool) {
+        let equivalent = c.equivalent(model);
+        for limit in c.limits.drain(..) {
+            self.limits
+                .retain(|l| l.rate_limit_type != limit.rate_limit_type);
+            self.limits.push(limit);
+        }
+        let route = match model.provider {
+            Provider::Api(g) => format!("{} :{}", g.protocol.name(), g.port),
+            Provider::Direct(p) => format!("{} direct", p.name()),
+            p => p.name().to_owned(),
+        };
+        let key = format!("{route} / {}", model.id);
+        let u = &c.usage;
+        let reported = c.total_cost_usd.filter(|usd| usd.is_finite() && *usd >= 0.);
+        let estimate = if reported.is_none() {
+            model.estimate(u)
+        } else {
+            None
+        };
+        let details = Details {
+            review_calls: usize::from(review),
+            review_input: if review { u.context() } else { 0 },
+            review_output: if review { u.output_tokens } else { 0 },
+            calls: 1,
+            input: u.input_tokens,
+            read: u.cache_read_input_tokens,
+            write: u.cache_creation_input_tokens,
+            output: u.output_tokens,
+            reasoning: u.reasoning_tokens.unwrap_or_default(),
+            reasoning_calls: usize::from(u.reasoning_tokens.is_some()),
+            reported_calls: usize::from(reported.is_some()),
+            estimated_calls: usize::from(estimate.is_some()),
+            estimated_usd: estimate.unwrap_or_default(),
+            cli_calls: usize::from(matches!(
+                model.provider,
+                Provider::Claude | Provider::OpenAI
+            )),
+            equivalent_calls: usize::from(equivalent.is_some()),
+            equivalent_usd: equivalent.unwrap_or_default(),
+        };
+        for m in [&mut self.meter, self.usage.entry(key).or_default()] {
+            m.calls = m.calls.saturating_add(1);
+            if !review {
+                m.context = u.context();
+            }
+            m.tokens = m
+                .tokens
+                .saturating_add(u.context())
+                .saturating_add(u.output_tokens);
+            m.details.add(&details);
+            if let Some(cost) = reported {
+                *m.list_usd.get_or_insert(0.) += cost;
+            }
+        }
+    }
     pub fn receive(&mut self, result: Result<Reply, String>) -> Option<Job> {
+        self.receive_with_writer(result, false)
+    }
+    /// A desktop writer can veto an otherwise approved launch, never grant one.
+    pub fn receive_with_writer(
+        &mut self,
+        result: Result<Reply, String>,
+        writer_busy: bool,
+    ) -> Option<Job> {
+        if self.judging.is_some() {
+            return self.verdict(result, writer_busy);
+        }
         match result {
-            Ok(Reply::Model(c)) => {
-                let equivalent = c.equivalent(&self.model);
-                for limit in c.limits {
-                    self.limits
-                        .retain(|l| l.rate_limit_type != limit.rate_limit_type);
-                    self.limits.push(limit);
-                }
-                let route = match self.model.provider {
-                    Provider::Api(g) => format!("{} :{}", g.protocol.name(), g.port),
-                    Provider::Direct(p) => format!("{} direct", p.name()),
-                    p => p.name().to_owned(),
-                };
-                let key = format!("{route} / {}", self.model.id);
-                let u = &c.usage;
-                let reported = c.total_cost_usd.filter(|usd| usd.is_finite() && *usd >= 0.);
-                let estimate = if reported.is_none() {
-                    self.model.estimate(u)
-                } else {
-                    None
-                };
-                let details = Details {
-                    calls: 1,
-                    input: u.input_tokens,
-                    read: u.cache_read_input_tokens,
-                    write: u.cache_creation_input_tokens,
-                    output: u.output_tokens,
-                    reasoning: u.reasoning_tokens.unwrap_or_default(),
-                    reasoning_calls: usize::from(u.reasoning_tokens.is_some()),
-                    reported_calls: usize::from(reported.is_some()),
-                    estimated_calls: usize::from(estimate.is_some()),
-                    estimated_usd: estimate.unwrap_or_default(),
-                    cli_calls: usize::from(matches!(
-                        self.model.provider,
-                        Provider::Claude | Provider::OpenAI
-                    )),
-                    equivalent_calls: usize::from(equivalent.is_some()),
-                    equivalent_usd: equivalent.unwrap_or_default(),
-                };
-                for m in [&mut self.meter, self.usage.entry(key).or_default()] {
-                    m.calls = m.calls.saturating_add(1);
-                    m.context = u.context();
-                    m.tokens = m
-                        .tokens
-                        .saturating_add(m.context)
-                        .saturating_add(u.output_tokens);
-                    m.details.add(&details);
-                    if let Some(cost) = reported {
-                        *m.list_usd.get_or_insert(0.) += cost;
-                    }
-                }
+            Ok(Reply::Model(_)) if !self.current_turn() => {
+                self.end("Turn ended or model or mode changed. Reply discarded.".into());
+            }
+            Ok(Reply::Verdict(_)) => return None,
+            Ok(Reply::Model(mut c)) => {
+                self.record(&mut c, &self.model.clone(), false);
                 let next = match c.intent {
                     Intent::Bridge => proposal(&c.result),
                     Intent::Answer => Ok(None),
                     Intent::Shell { command, timeout_s } => validate(Proposal {
                         molt: "shell".into(),
+                        call: 0,
+                        edited: false,
                         native_call: c.native_call,
                         command,
                         timeout_s,
@@ -447,25 +759,38 @@ impl Session {
                     self.memory = None;
                 }
                 match next {
-                    Ok(Some(_)) if self.policy == Policy::Plan => {
-                        self.end("Plan mode blocked a command. Nothing ran.".into())
+                    Ok(Some(_)) if self.policy == Policy::ChatOnly => {
+                        self.end("Chat only blocked a command. Nothing ran.".into())
                     }
-                    Ok(Some(p)) => {
+                    Ok(Some(mut p)) => {
                         if self.cwd.to_str().is_some_and(|s| !s.chars().any(hidden)) {
-                            if self.policy == Policy::Inspect
+                            if self.policy.reads(self.manual_reads)
                                 && let Some(request) = Inspect::parse(&p.command)
                             {
                                 self.remember(p.memory);
                                 self.history.push(Entry {
+                                    transient: false,
                                     role: Role::Command,
                                     text: format!("Native read: {}", p.command),
-                                    shell_timeout: None,
                                     native_call: p.native_call,
                                 });
                                 return Some(Job {
                                     cwd: self.cwd.clone(),
                                     action: Action::Inspect(request),
                                 });
+                            }
+                            if self.policy == Policy::Plan {
+                                self.end("Plan blocked a shell command. Nothing ran.".into());
+                                return None;
+                            }
+                            let Some(next) = self.last_review.checked_add(1) else {
+                                self.end("Review limit reached.".into());
+                                return None;
+                            };
+                            p.call = next.max(self.meter.calls);
+                            self.last_review = p.call;
+                            if self.policy == Policy::Auto {
+                                return self.judge(p);
                             }
                             self.pending = Some(p);
                         } else {
@@ -474,7 +799,7 @@ impl Session {
                     }
                     Ok(None) => {
                         self.consent = None;
-                        self.turn_model = None;
+                        self.turn = None;
                         self.push(Role::Assistant, c.result)
                     }
                     Err(e) => self.end(e),
@@ -507,6 +832,9 @@ impl Session {
     }
     fn after_output(&mut self) -> Option<Job> {
         if self.steps < MAX_CALLS {
+            if let Some(text) = self.steering.take() {
+                self.push(Role::User, text);
+            }
             return Some(self.ask());
         }
         self.end("Step limit reached. Send a message to continue.".into());
@@ -518,6 +846,7 @@ impl Session {
 #[derive(Clone, Serialize)]
 pub struct Input {
     pub mode: &'static str,
+    pub native_reads: bool,
     pub cwd: String,
     pub shell: &'static str,
     pub memory: Option<String>,
@@ -539,6 +868,7 @@ impl Input {
 pub struct Request<'a> {
     pub model: &'a Model,
     pub input: &'a Input,
+    pub review: Option<&'a Review>,
     pub(crate) encoded: Vec<u8>,
     pub cwd: &'a std::path::Path,
     pub(crate) consent: Option<Consent>,
@@ -547,7 +877,6 @@ pub struct Request<'a> {
 #[derive(Clone, Copy, Debug)]
 pub enum Delta<'a> {
     Text(&'a str),
-    Summary(&'a str),
     Stdout(&'a str),
     Stderr(&'a str),
 }
@@ -560,11 +889,13 @@ pub struct Job {
 enum Action {
     Rejected,
     Ask(Box<Input>, Model, Option<Consent>),
+    Judge(Box<Review>, Model, Option<Consent>),
     Inspect(Inspect),
-    Run(String, u64, Transcript),
+    Run(String, u64, Transcript, bool),
 }
 pub enum Reply {
     Model(Completion),
+    Verdict(Completion),
     Output(String),
     Shell {
         output: String,
@@ -611,32 +942,68 @@ impl Job {
         }
         let reply = match self.action {
             Action::Rejected => Err("Connection changed or unconfirmed. No request sent.".into()),
-            Action::Inspect(request) => {
-                let mut output = request.run(&self.cwd)?;
-                if output.len() > 32768 {
-                    output.truncate(output.floor_char_boundary(32768));
-                    output.push_str("\n[output truncated]");
-                }
-                Ok(Reply::Output(output))
-            }
+            Action::Inspect(request) => request.run_until(&self.cwd, stop).map(Reply::Output),
             Action::Ask(input, model, consent) => {
                 if !model.valid() || !model.authorized(consent) {
                     return Err("Invalid model or unconfirmed request.".into());
                 }
                 let bytes = input.encode()?;
+                // Even the CLI process and the inference adapter must not see
+                // the project directory in Chat only.
+                let isolated = (input.mode == Policy::ChatOnly.label())
+                    .then(tempfile::tempdir)
+                    .transpose()
+                    .map_err(|e| e.to_string())?;
                 infer(
                     Request {
                         model: &model,
                         input: &input,
+                        review: None,
                         encoded: bytes,
-                        cwd: &self.cwd,
+                        cwd: isolated.as_ref().map_or(self.cwd.as_path(), |d| d.path()),
                         consent,
                     },
                     stop,
                 )
                 .map(Reply::Model)
             }
-            Action::Run(script, secs, view) => {
+            Action::Judge(review, model, consent) => {
+                let grant = consent.filter(|_| model.provider.protocol().is_some());
+                if !model.valid() || !model.authorized(grant) || model.ultracode || model.is_fable()
+                {
+                    return Err("Invalid reviewer or unconfirmed request.".into());
+                }
+                let encoded = serde_json::to_vec(&review).map_err(|e| e.to_string())?;
+                if encoded.len() > MAX_INPUT {
+                    return Err("Review input too large.".into());
+                }
+                // Keep the ordinary inference interface, but never construct a chat
+                // input from the session here. Only the Review is sent on the wire.
+                let input = Input {
+                    mode: Policy::ChatOnly.label(),
+                    native_reads: false,
+                    cwd: review.cwd.clone(),
+                    shell: SHELL,
+                    memory: None,
+                    history: vec![],
+                    meter: Meter::default(),
+                    calls_left: 0,
+                };
+                let mut completion = infer(
+                    Request {
+                        model: &model,
+                        input: &input,
+                        review: Some(&review),
+                        encoded,
+                        cwd: &self.cwd,
+                        consent,
+                    },
+                    stop,
+                )?;
+                completion.review_call = Some(review.call.clone());
+                Ok(Reply::Verdict(completion))
+            }
+            Action::Run(script, secs, view, edited) => {
                 let workspace = Workspace::create(&view)?;
                 #[cfg(unix)]
                 let mut cmd = {
@@ -686,10 +1053,13 @@ impl Job {
                     }
                     edit => edit,
                 };
-                Ok(Reply::Shell {
-                    output: format!("{}\n{}{}", out.status, out.stdout, err),
-                    edit,
-                })
+                let mut output = format!("{}\n{}{}", out.status, out.stdout, err);
+                if edited {
+                    output = format!(
+                        "The user edited the script before running it:\n{script}\n{output}"
+                    );
+                }
+                Ok(Reply::Shell { output, edit })
             }
         };
         if cancelled() {
@@ -830,6 +1200,75 @@ mod tests {
         }
     }
     #[test]
+    fn steering_a_review_is_not_approval_even_for_identical_repeats() {
+        let mut s = pending();
+        assert!(s.steer(1, "stale").is_err());
+        assert!(s.steer(2, "  ").is_err());
+        assert!(s.review().is_some());
+        let Action::Ask(input, _, _) = s.steer(2, "Run once").unwrap().unwrap().action else {
+            panic!("steering can only request inference");
+        };
+        assert!(s.review().is_none() && s.approve(2).is_none());
+        assert!(s.steer(2, "twice").is_err());
+        assert_eq!(input.calls_left, MAX_CALLS - 2);
+        assert!(input.memory.is_none());
+        let tail = &input.history[input.history.len() - 2..];
+        assert!(tail[0].role == Role::Notice && tail[0].text == format!("Not run: {SCRIPT}"));
+        assert!(tail[1].role == Role::User && tail[1].text == "Run once");
+        assert!(!s.history.iter().any(|e| e.role == Role::Command));
+        let repeat = json!({"molt":"shell","command":SCRIPT,"timeout_s":10});
+        assert!(s.receive(reply(&repeat.to_string())).is_none());
+        assert!(s.approve(2).is_none());
+        assert!(s.approve(3).unwrap().running_shell());
+    }
+    #[test]
+    fn steering_follows_output_outside_the_edited_prefix() {
+        let mut s = pending();
+        let _approved = s.approve(2).unwrap();
+        let steer = "Now check the tests";
+        assert!(s.steer(2, steer).unwrap().is_none());
+        assert!(s.steer(2, "duplicate").is_err());
+        assert!(!serde_json::to_string(&s).unwrap().contains(steer));
+        assert!(s.history.last().unwrap().role == Role::Command);
+        let shell = Reply::Shell {
+            output: "finished".into(),
+            edit: Ok(Some(Transcript::default())),
+        };
+        let Action::Ask(input, _, _) = s.receive(Ok(shell)).unwrap().action else {
+            panic!()
+        };
+        assert_eq!(input.history.len(), 3);
+        assert!(input.history[0].role == Role::Command);
+        assert!(input.history[1].role == Role::Output);
+        assert_eq!(input.history[1].text, "finished");
+        assert!(input.history[2].role == Role::User);
+        assert_eq!(input.history[2].text, steer);
+        assert!(s.steering().is_none() && !s.can_steer());
+        assert!(
+            s.receive(reply(r#"{"molt":"shell","timeout_s":1}"#))
+                .is_none()
+        );
+        assert!(s.review().is_none() && !s.can_steer());
+        assert_eq!(
+            s.context().items.last().unwrap().text,
+            "Invalid Molt proposal"
+        );
+    }
+    #[test]
+    fn steering_cannot_extend_a_turn_or_survive_cancellation() {
+        let mut s = pending();
+        s.steps = MAX_CALLS;
+        assert!(s.steer(2, "more").is_err());
+        s.end("Denied".into());
+        assert!(s.steer(2, "more").is_err());
+        let mut s = pending();
+        s.approve(2).unwrap();
+        s.steer(2, "discard me").unwrap();
+        assert!(s.receive(Err("Stopped".into())).is_none());
+        assert!(!s.can_steer() && s.steering().is_none());
+        assert!(!s.history.iter().any(|e| e.text == "discard me"));
+    }
+    #[test]
     fn denial_consumes_the_request() {
         let mut s = pending();
         s.end("Denied".into());
@@ -842,7 +1281,7 @@ mod tests {
         let job = s.approve(2).unwrap();
         assert!(s.approve(2).is_none());
         assert_eq!(job.cwd, s.cwd());
-        assert!(matches!(&job.action,Action::Run(command,10,_) if command==SCRIPT));
+        assert!(matches!(&job.action,Action::Run(command,10,_,false) if command==SCRIPT));
         let result = job.run(&AtomicBool::new(false)).unwrap();
         let Action::Ask(bytes, _, _) = s.receive(Ok(result)).unwrap().action else {
             panic!()
@@ -916,6 +1355,7 @@ mod tests {
                 input.encode().unwrap(),
                 &AtomicBool::new(false),
                 Some(std::sync::Arc::new(|_| {})),
+                provider::PROMPT,
             )
             .map(Reply::Model)
         };
@@ -939,26 +1379,59 @@ mod tests {
         assert!(last.role == Role::Assistant);
         assert_eq!(last.text, "all done");
         assert_eq!(session.meter.calls, 2);
+        session.policy = Policy::Auto;
+        session.submit("offline task".into(), None);
+        let judge = session.receive(fixture("start", &input)).unwrap();
+        let verdict = judge.run_with(&AtomicBool::new(false), |req, stop| {
+            let mut child = Command::new("/bin/bash");
+            child.env_remove("BASH_ENV").args([
+                "--noprofile",
+                "--norc",
+                "-c",
+                include_str!("../tests/claude-fixture.sh"),
+                "review",
+            ]);
+            provider::ask_claude(
+                child,
+                req.model,
+                req.cwd,
+                req.encoded,
+                stop,
+                None,
+                provider::REVIEW,
+            )
+        });
+        assert!(!session.receive(verdict).unwrap().running_shell());
+        assert_eq!(
+            session.history.last().unwrap().text,
+            "Not run. Auto review blocked: not requested"
+        );
     }
 
     #[test]
     fn auto_inspection_never_becomes_a_shell() {
-        for (mode, script) in [
-            (Policy::Plan, "ls"),
-            (Policy::Inspect, "pwd"),
-            (Policy::Inspect, "pwd; echo surprise"),
+        for (mode, sharing, script, native, review) in [
+            (Policy::Plan, false, "ls", true, false),
+            (Policy::Plan, true, "pwd; echo surprise", false, false),
+            (Policy::ChatOnly, true, "pwd", false, false),
+            (Policy::Manual, false, "pwd", false, true),
+            (Policy::Manual, true, "pwd", true, false),
+            (Policy::Manual, true, "pwd; echo surprise", false, true),
         ] {
             let mut session = Session::new(std::env::temp_dir());
             session.policy = mode;
-            session.submit("test".into(), None);
+            session.submit_with_reads("test".into(), None, sharing);
             let job = session.receive(reply(
                 &json!({"molt":"shell","command":script,"timeout_s":1}).to_string(),
             ));
-            if script == "pwd" {
+            if native {
                 assert!(matches!(job.unwrap().action, Action::Inspect(_)))
             } else {
                 assert!(job.is_none());
-                assert_eq!(session.review().is_some(), mode == Policy::Inspect);
+                assert_eq!(session.review().is_some(), review);
+                if !review {
+                    assert!(session.approve(1).is_none());
+                }
             }
         }
     }

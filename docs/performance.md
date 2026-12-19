@@ -4,6 +4,30 @@
 
 The [0.7 workbench preview at 4e833cc](https://github.com/bluepe4u/Molt/tree/4e833cc096c4ef01ed313d646051406bba6c6727) predates the cursor fix and is not a published release. On 2026-12-19, macOS 26.3.1 arm64, Rust 1.99.0, a clean source export built with `cargo build --release --locked --offline` produced a stripped `target/release/molt` of **8,943,856 bytes (8.53 MiB)** (`stat -f %z`). This is the native desktop file alone, without the capture fixture, provider CLIs, local servers or model weights. It does not measure download size, memory or CPU.
 
+## 0.8 macOS qualification — separate from 0.7 results
+
+[Hosted Mac, both orders](https://github.com/bluepe4u/Molt/actions/runs/50461725065/job/155702612021): macOS 26.7.3 arm64, release build of the published [Pip revision](https://github.com/bluepe4u/Molt/commit/857d726), with only initial dimensions adjusted to 900 × 640 for comparison. This is **not** the later working tree or a signed release. The [QA sampler](https://github.com/bluepe4u/Molt/blob/882ff1e/scripts/qualification/idle.py) checked visible window sizes, fresh profiles, an empty folder and stable PID sets, including Freehand’s detached service. Each launch had 15 s warmup and 31 one-second snapshots. CPU is cumulative process CPU time / elapsed time, as a percentage of one core. RSS is summed across processes and can double-count shared pages.
+
+| Launch | Desktop | Processes | Elapsed s | Mean RSS MiB | Peak RSS MiB | CPU s | One core |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 1A | Freehand 0.1.5 | 5 | 30.037 | 445.87 | 465.70 | 0.80280 | 2.673% |
+| 1B | Molt | 1 | 30.060 | 120.85 | 120.92 | 0.00773 | 0.026% |
+| 2A | Molt | 1 | 30.020 | 116.58 | 116.62 | 0.00192 | 0.006% |
+| 2B | Freehand 0.1.5 | 5 | 30.179 | 511.34 | 514.70 | 0.77681 | 2.574% |
+
+The equal-sample mean RSS was approximately **118.72 MiB for Molt vs 478.61 MiB for Freehand** (75.2% lower). Combined CPU seconds / combined elapsed seconds were **0.016% vs 2.623%**. Both idle orders completed. The overall run failed later during a separate Molt-only Ollama 0.40.22 `/api/version` timeout; no active results were taken from that step. Do not infer active resource savings from an idle result.
+
+**[Synthetic active retry](https://github.com/bluepe4u/Molt/actions/runs/50462464963/job/155704955634)** — Molt only, same public desktop source on a fresh hosted Mac. [QA configuration](https://github.com/bluepe4u/Molt/tree/1f92db0) pinned checksum-verified Ollama 0.35.1, used the generated model and increased only the version probe timeout from 15 to 90 seconds. These two changes do not isolate a cause of the earlier timeout. The first turn was excluded. All five measured turns passed exact-answer verification and reported 502 input and 63 output tokens.
+
+| Metric | Median | Observed range |
+|---|---:|---:|
+| First preview update | 102.75 ms | 91.02–112.47 ms |
+| Answer wall time | 1.449 s | 0.981–2.204 s |
+| Total CPU time | 3.806 s | 2.635–4.894 s |
+| Sampled peak RSS | 220.38 MiB | 219.97–220.92 MiB |
+
+The [workload](../scripts/active-macos.py) accounts for the desktop, isolated server, runner and `curl` child. CPU is summed across processes and cores; RSS is sampled, not an allocation maximum. This is not a matched active comparison with Freehand or the earlier physical M2 Pro trial. No production model or paid account was used.
+
 ## Release size — measured
 
 macOS 26.3.1, arm64, Rust 1.99.0, `cargo build --release --locked`, Freehand Desktop 0.1.5. File lengths, **not** compressed downloads:

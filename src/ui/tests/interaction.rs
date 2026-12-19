@@ -1,0 +1,1371 @@
+//! Exercise egui's actual hit testing, including previous-frame widget geometry.
+use super::*;
+
+const COMPACT: Vec2 = vec2(810., 580.);
+const DESKTOP: Vec2 = vec2(1280., 840.);
+
+struct Window {
+    app: Molt,
+    ctx: Context,
+    size: Vec2,
+}
+impl Window {
+    fn new(size: Vec2) -> Self {
+        let (ctx, mut app) = fixture();
+        ctx.enable_accesskit();
+        app.chats[0].draft = "unchanged".into();
+        Self { app, ctx, size }
+    }
+    fn render(&mut self, events: Vec<Event>) -> FullOutput {
+        self.ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+                events,
+                ..Default::default()
+            },
+            |ctx| self.app.show(ctx),
+        )
+    }
+    fn settle(&mut self) {
+        for _ in 0..6 {
+            self.render(vec![]);
+        }
+    }
+    fn press(&mut self, k: Key, modifiers: Modifiers) {
+        let down = key(k, modifiers);
+        let mut up = down.clone();
+        if let Event::Key { pressed, .. } = &mut up {
+            *pressed = false;
+        }
+        self.render(vec![down, up]);
+    }
+    fn click(&mut self, pos: Pos2) {
+        self.render(vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            self.render(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+    }
+    fn control(&mut self, label: &str) -> Rect {
+        self.settle();
+        let tree = self
+            .render(vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        let r = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(label) && !node.is_disabled())
+            .unwrap_or_else(|| panic!("missing {label}"))
+            .1
+            .bounds()
+            .unwrap();
+        Rect::from_min_max(
+            pos2(r.x0 as f32, r.y0 as f32),
+            pos2(r.x1 as f32, r.y1 as f32),
+        )
+    }
+    fn click_button(&mut self, label: &str) {
+        let pos = self.control(label).center();
+        self.click(pos);
+    }
+    fn focused(&mut self) -> String {
+        self.settle();
+        let tree = self
+            .render(vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        let node = &tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .expect("missing focus")
+            .1;
+        assert!(!node.is_disabled());
+        node.label()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| panic!("unnamed {:?} at {:?}", node.role(), node.bounds()))
+            .into()
+    }
+    fn restored(&mut self) {
+        assert!(self.app.dialog.is_none());
+        assert_eq!(self.focused(), "Message");
+        assert_eq!(self.app.chats[0].draft, "unchanged");
+        assert!(self.app.workers.is_empty() && self.app.session().history.is_empty());
+    }
+}
+
+#[test]
+fn settings_close_across_pages_sizes_themes_and_scroll_positions() {
+    // Independently target the painted X, not its response rect: a correct
+    // accessibility tree alone cannot detect an intercepting scroll region.
+    for size in [COMPACT, DESKTOP, vec2(1440., 900.)] {
+        for (light, reduced, scroll) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, true, true),
+        ] {
+            let mut w = Window::new(size);
+            w.app.prefs.light = light;
+            w.app.prefs.reduced = reduced;
+            crate::art::style(&w.ctx, light);
+            for (page, ..) in settings::PAGES {
+                w.app.page = page;
+                w.app.open(Dialog::Settings);
+                w.settle();
+                if scroll {
+                    w.render(vec![
+                        Event::PointerMoved(size.to_pos2() * 0.5),
+                        Event::MouseWheel {
+                            unit: MouseWheelUnit::Point,
+                            delta: vec2(0., -233.),
+                            modifiers: Modifiers::NONE,
+                        },
+                    ]);
+                    for _ in 0..28 {
+                        w.render(vec![]);
+                    }
+                }
+                assert!(w.app.dialog == Some(Dialog::Settings));
+                let panel = vec2(1120., 800.).min(size - Vec2::splat(36.));
+                let pos = pos2(
+                    (size.x + panel.x) * 0.5 - 35.,
+                    (size.y - panel.y) * 0.5 + 35.,
+                );
+                let hover = w.render(vec![Event::PointerMoved(pos)]);
+                assert_eq!(
+                    hover.platform_output.cursor_icon,
+                    CursorIcon::PointingHand,
+                    "{size:?} {page:?} light={light} reduced={reduced} scroll={scroll}"
+                );
+                w.click(pos);
+                assert!(
+                    w.app.dialog.is_none(),
+                    "{size:?} {page:?} light={light} reduced={reduced} scroll={scroll}"
+                );
+                w.restored();
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_entry_and_exit_routes_restore_focus() {
+    for sidebar in [false, true] {
+        for route in ["Close", "Escape", "Tab Space", "Backdrop"] {
+            let mut w = Window::new(DESKTOP);
+            w.settle();
+            if sidebar {
+                w.click(pos2(69., 810.));
+            } else {
+                w.press(Key::Comma, Modifiers::COMMAND);
+            }
+            w.settle();
+            assert!(w.app.dialog == Some(Dialog::Settings));
+            match route {
+                "Close" => w.click(pos2(1165., 55.)),
+                "Escape" => w.press(Key::Escape, Modifiers::NONE),
+                "Tab Space" => {
+                    w.press(Key::Tab, Modifiers::NONE);
+                    assert_eq!(w.focused(), "Close settings");
+                    w.press(Key::Space, Modifiers::NONE);
+                }
+                _ => w.click(pos2(52., 400.)),
+            }
+            w.restored();
+        }
+    }
+}
+
+#[test]
+fn tab_stays_inside_settings_and_visits_named_controls_in_order() {
+    let mut w = Window::new(COMPACT);
+    w.app.open(Dialog::Settings);
+    w.settle();
+    let mut stops = Vec::new();
+    for _ in 0..30 {
+        w.press(Key::Tab, Modifiers::NONE);
+        let current = w.focused();
+        if !stops.is_empty() && current == "Close settings" {
+            break;
+        }
+        stops.push(current);
+    }
+    assert_eq!(&stops[..3], ["Close settings", "General", "Appearance"]);
+    for control in [
+        "Start in Plan mode",
+        "Share project reads automatically",
+        "Desktop notifications",
+        "Command awaiting review",
+        "Answer finished",
+        "Turn failed",
+        "Hide conversation titles in notifications",
+    ] {
+        assert!(stops.iter().any(|s| s == control), "missing {control}");
+    }
+    assert!(!stops.iter().any(|s| s == "Message"));
+    assert_eq!(w.focused(), "Close settings");
+    w.press(Key::Tab, Modifiers::SHIFT);
+    assert_eq!(&w.focused(), stops.last().unwrap());
+}
+
+#[test]
+fn every_modal_and_anchored_menu_dismisses_without_activating_content() {
+    use Dialog::*;
+    for dialog in [
+        Settings,
+        ConfirmTurn,
+        Search,
+        Rename,
+        Plan,
+        Actions,
+        Session,
+        Model,
+        Project,
+        Policy,
+    ] {
+        for escape in [false, true] {
+            let mut w = Window::new(COMPACT);
+            match dialog {
+                Plan | Actions | Session | Model | Project | Policy => w.app.popup(
+                    dialog,
+                    Rect::from_min_size(pos2(590., 475.), vec2(100., 30.)),
+                ),
+                ConfirmTurn => {
+                    w.app.chats[0].session.model =
+                        crate::Model::default().with_id("claude-fable-5-2");
+                    w.app.open(dialog);
+                    w.app.start_turn_check(&w.ctx, Delivery::Here);
+                    w.app.simulate_tier(Ok(crate::provider::Tier::Pro));
+                }
+                _ => w.app.open(dialog),
+            }
+            w.settle();
+            assert!(w.app.dialog == Some(dialog));
+            if dialog == ConfirmTurn {
+                w.press(Key::Tab, Modifiers::NONE);
+                assert_eq!(w.focused(), "Cancel");
+            }
+            if escape {
+                w.press(Key::Escape, Modifiers::NONE);
+            } else {
+                w.click(pos2(5., 5.));
+            }
+            assert!(w.app.overlay.anchor.is_none());
+            w.restored();
+        }
+    }
+}
+
+#[test]
+fn rename_and_search_let_tab_leave_the_input() {
+    let mut w = Window::new(COMPACT);
+    w.click_button("Session menu");
+    w.click_button("Rename");
+    assert_eq!(w.focused(), "Conversation name");
+    w.press(Key::Tab, Modifiers::NONE);
+    assert_eq!(w.focused(), "Save");
+    w.press(Key::Escape, Modifiers::NONE);
+    w.restored();
+    w.click_button("Search");
+    assert_eq!(w.focused(), "Search sessions, projects and actions");
+    w.press(Key::Tab, Modifiers::NONE);
+    assert!(!w.focused().starts_with("Search sessions"));
+    w.press(Key::Escape, Modifiers::NONE);
+    w.restored();
+}
+
+#[test]
+fn nested_preset_escape_leaves_settings_open_and_returns_focus() {
+    let mut w = Window::new(DESKTOP);
+    w.app.open(Dialog::Settings);
+    w.app.page = Page::Models;
+    w.app.overlay.models = ModelPage::Direct(Default::default());
+    w.click_button("Model presets");
+    w.settle();
+    assert!(Popup::is_any_open(&w.ctx));
+    w.press(Key::Escape, Modifiers::NONE);
+    assert!(!Popup::is_any_open(&w.ctx));
+    assert_eq!(w.focused(), "Model presets");
+    assert!(matches!(w.app.overlay.models, ModelPage::Direct(_)));
+    w.press(Key::Escape, Modifiers::NONE);
+    assert!(matches!(w.app.overlay.models, ModelPage::Overview));
+    w.restored();
+}
+
+#[test]
+fn drawer_and_terminal_cancel_restore_input_without_starting_work() {
+    let mut w = Window::new(COMPACT);
+    w.click_button("Activity");
+    assert!(w.app.activity.is_some());
+    w.click_button("Close Activity");
+    assert!(w.app.activity.is_none());
+    w.restored();
+    w.app.work(&w.ctx, View::Terminal);
+    let root = w.app.session().cwd().to_owned();
+    for escape in [true, false] {
+        w.app.bench.confirm = Some(crate::workbench::Action::Terminal(
+            root.clone(),
+            "echo fixture".into(),
+        ));
+        w.settle();
+        if escape {
+            w.press(Key::Escape, Modifiers::NONE);
+        } else {
+            w.click_button("Cancel");
+        }
+        assert!(w.app.bench.confirm.is_none());
+        assert_eq!(w.focused(), "Local command");
+        assert!(w.app.bench.terminals.running().next().is_none());
+    }
+    w.press(Key::Comma, Modifiers::COMMAND);
+    w.click_button("Close settings");
+    assert_eq!(w.focused(), "Local command");
+    w.click_button("Close panel");
+    assert!(!w.app.bench.open);
+    w.restored();
+}
+
+#[test]
+fn dismiss_during_command_review_returns_to_deny_and_escape_still_denies() {
+    let mut w = Window::new(COMPACT);
+    let session = &mut w.app.chats[0].session;
+    session.submit("fixture".into(), None);
+    let text = json!({"molt":"shell","command":"echo literal","timeout_s":4});
+    let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
+    session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+    w.app.activity = Some(0);
+    w.press(Key::Comma, Modifiers::COMMAND);
+    w.click_button("Close settings");
+    assert_eq!(w.focused(), "Deny");
+    assert!(w.app.session().review().is_some());
+    w.press(Key::Escape, Modifiers::NONE);
+    assert!(w.app.session().review().is_none() && w.app.workers.is_empty());
+}
+
+#[test]
+fn close_hit_area_is_stable_and_does_not_swallow_neighboring_clicks() {
+    let mut w = Window::new(COMPACT);
+    let center = pos2(757., 53.);
+    for offset in [
+        vec2(-15., -15.),
+        vec2(-15., 15.),
+        vec2(15., -15.),
+        vec2(15., 15.),
+    ] {
+        w.app.open(Dialog::Settings);
+        w.settle();
+        w.click(center - vec2(26., 0.));
+        assert!(w.app.dialog == Some(Dialog::Settings));
+        w.click(center + offset);
+        w.restored();
+    }
+}
+
+#[test]
+fn resize_dismisses_anchored_menu_and_warning_click_returns_to_message() {
+    let mut w = Window::new(DESKTOP);
+    w.click_button("Project actions");
+    w.settle();
+    assert!(w.app.dialog == Some(Dialog::Actions));
+    w.size = COMPACT;
+    w.settle();
+    w.restored();
+    w.app.warning = Some("Fixture warning".into());
+    w.click_button("Fixture warning");
+    assert!(w.app.warning.is_none());
+    w.restored();
+}
+
+#[test]
+fn general_changes_new_chats_only_and_links_to_models() {
+    let mut w = Window::new(COMPACT);
+    w.app.open(Dialog::Settings);
+    w.click_button("Start in Plan mode");
+    assert!(w.app.prefs.start_plan);
+    assert_eq!(w.app.session().policy, crate::Policy::Manual);
+    let original = w.app.session().model.clone();
+    w.click_button("Manage models");
+    assert_eq!(w.app.page, Page::Models);
+    assert_eq!(w.app.prefs.model, original);
+    w.press(Key::Escape, Modifiers::NONE);
+    w.restored();
+    w.press(Key::N, Modifiers::COMMAND);
+    assert_eq!(w.app.session().policy, crate::Policy::Plan);
+    assert_eq!(w.app.chats[0].draft, "unchanged");
+    assert_eq!(w.app.chats[0].session.policy, crate::Policy::Manual);
+}
+
+#[test]
+fn settings_controls_fit_and_static_shortcuts_are_not_buttons() {
+    for light in [false, true] {
+        let mut w = Window::new(COMPACT);
+        w.app.prefs.light = light;
+        crate::art::style(&w.ctx, light);
+        w.app.open(Dialog::Settings);
+        for (page, ..) in settings::PAGES {
+            w.app.page = page;
+            w.settle();
+            let out = w.render(vec![]);
+            for paint in &out.shapes {
+                if let Shape::Text(t) = &paint.shape {
+                    let text = t.galley.text();
+                    assert!(!matches!(
+                        text,
+                        "Preview only"
+                            | "Progress updates"
+                            | "Next question"
+                            | "MCP servers"
+                            | "Skills"
+                    ));
+                }
+            }
+            if page == Page::Shortcuts {
+                center(&out, "Shift + Enter");
+                assert!(
+                    !out.platform_output
+                        .accesskit_update
+                        .unwrap()
+                        .nodes
+                        .iter()
+                        .any(|(_, node)| {
+                            node.role() == accesskit::Role::Button
+                                && node.label() == Some("Shift + Enter")
+                        })
+                );
+            }
+        }
+        w.app.page = Page::Models;
+        w.app.overlay.models = ModelPage::Direct(Default::default());
+        w.settle();
+        let out = w.render(vec![]);
+        for label in ["Save", "Check", "Delete", "Verify live…"] {
+            assert!(
+                out.shapes.iter().any(|paint| {
+                    let Shape::Text(text) = &paint.shape else {
+                        return false;
+                    };
+                    text.galley.text() == label
+                        && !text.galley.elided
+                        && paint
+                            .clip_rect
+                            .contains_rect(text.galley.rect.translate(text.pos.to_vec2()))
+                }),
+                "clipped {label}"
+            );
+        }
+        assert!(w.app.workers.is_empty());
+    }
+}
+
+#[test]
+fn context_inspection_is_local_and_blocked_during_review() {
+    let mut w = Window::new(COMPACT);
+    w.app.page = Page::Context;
+    w.app.open(Dialog::Settings);
+    w.settle();
+    let out = w.render(vec![]);
+    center(&out, "No requests yet");
+    w.click(center(&out, "Inspect input"));
+    w.settle();
+    let out = w.render(vec![]);
+    assert!(
+        out.platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.value().is_some_and(|v| v.contains("\"unchanged\"")))
+    );
+    w.press(Key::Escape, Modifiers::NONE);
+    w.restored();
+    let session = &mut w.app.chats[0].session;
+    session.submit("fixture".into(), None);
+    let text = json!({"molt":"shell","command":"echo literal","timeout_s":4});
+    let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
+    session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+    w.app.open(Dialog::Settings);
+    w.settle();
+    let out = w.render(vec![]);
+    center(
+        &out,
+        "Unavailable: Finish the current turn or review to inspect the next input.",
+    );
+    assert!(w.app.session().review().is_some() && w.app.workers.is_empty());
+}
+
+#[test]
+fn usage_distinguishes_empty_totals_and_reported_and_estimated_prices() {
+    let mut w = Window::new(DESKTOP);
+    w.app.page = Page::Usage;
+    w.app.open(Dialog::Settings);
+    w.settle();
+    center(&w.render(vec![]), "No usage yet");
+    let session = &mut w.app.chats[0].session;
+    let cli = session.usage.entry("Fixture CLI".into()).or_default();
+    cli.calls = 1;
+    cli.tokens = 503;
+    cli.list_usd = Some(0.125);
+    let api = session.usage.entry("Fixture API".into()).or_default();
+    api.calls = 1;
+    api.tokens = 400;
+    api.details.estimated_calls = 1;
+    api.details.estimated_usd = 0.25;
+    w.settle();
+    let out = w.render(vec![]);
+    for label in ["903", "$0.125000", "~$0.250000", "Local token goal"] {
+        center(&out, label);
+    }
+    assert!(w.app.workers.is_empty());
+}
+
+#[test]
+fn invalid_gateway_disables_add_and_names_the_error() {
+    let mut w = Window::new(COMPACT);
+    w.app.page = Page::Models;
+    w.app.open(Dialog::Settings);
+    w.app.overlay.models = ModelPage::Gateway(settings::ApiForm {
+        port: "65536".into(),
+        id: "fixture".into(),
+        ..Default::default()
+    });
+    w.settle();
+    let out = w.render(vec![]);
+    center(&out, "Error: Enter a port between 1 and 65535.");
+    let tree = out.platform_output.accesskit_update.unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Add API model") && node.is_disabled())
+    );
+    assert!(w.app.prefs.gateways.is_empty() && w.app.workers.is_empty());
+}
+
+#[test]
+fn model_overview_separates_saved_profiles_from_local_and_live_evidence() {
+    use crate::provider::{Gateway, Protocol};
+    for size in [COMPACT, DESKTOP] {
+        let mut w = Window::new(size);
+        w.app.setup.fixture();
+        let gateway = Gateway {
+            protocol: Protocol::Gemini,
+            port: 12345,
+        };
+        w.app.prefs.gateways = vec![
+            Protocol::Anthropic.direct("test-a").unwrap(),
+            Protocol::OpenAI.direct("test-b").unwrap(),
+            gateway.model("test-c").unwrap(),
+        ];
+        w.app.open_models();
+        w.settle();
+        let out = w.render(vec![]);
+        for label in [
+            "CLI found · Unverified",
+            "Codex / ChatGPT",
+            "Server unverified",
+            "Anthropic · OpenAI",
+            "Gemini",
+            "2 configured · Unverified",
+            "1 configured · Unverified",
+            "API access · Billed separately from subscriptions",
+        ] {
+            bounds(&out, label);
+        }
+        let tree = out.platform_output.accesskit_update.unwrap();
+        let direct = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Direct API"))
+            .unwrap();
+        assert!(
+            direct
+                .1
+                .description()
+                .unwrap()
+                .contains("2 configured · Unverified")
+        );
+        assert!(matches!(w.app.picker.poll_local(), (false, None)));
+        assert!(matches!(w.app.overlay.models, ModelPage::Overview));
+        w.click_button("Ollama");
+        w.app
+            .picker
+            .simulate_local_tags(vec!["installed:fixture".into()]);
+        w.click_button("Back");
+        bounds(&w.render(vec![]), "1 listed · Unverified");
+        w.press(Key::Escape, Modifiers::NONE);
+        w.restored();
+    }
+}
+
+#[test]
+fn picker_management_and_staged_default_do_not_route_a_draft() {
+    use crate::provider::Protocol;
+    let mut w = Window::new(COMPACT);
+    let original = w.app.session().model.clone();
+    let direct = Protocol::OpenAI.direct("fixture-1").unwrap();
+    w.app.prefs.gateways.push(direct.clone());
+    let prefs = w.app.prefs.clone();
+    w.click_button("Model: Claude Code · Claude Sonnet 5.5");
+    w.render(vec![Event::Text("not-a-match".into())]);
+    w.click_button("Manage models");
+    assert!(w.app.dialog == Some(Dialog::Settings) && w.app.page == Page::Models);
+    assert!(matches!(w.app.overlay.models, ModelPage::Overview));
+    for save in [false, true] {
+        w.click_button("Change default");
+        w.settle();
+        w.render(vec![Event::Text("fixture-1".into())]);
+        w.settle();
+        let out = w.render(vec![]);
+        bounds(&out, "Direct HTTPS · API billing");
+        w.click_button("OpenAI API · Direct HTTPS · fixture-1");
+        assert!(matches!(&w.app.overlay.models, ModelPage::Choose {model, ..} if model == &direct));
+        assert!(w.app.prefs == prefs);
+        w.click_button(if save {
+            "Use for new conversations"
+        } else {
+            "Back"
+        });
+        assert_eq!(
+            w.app.prefs.model,
+            if save {
+                direct.clone()
+            } else {
+                original.clone()
+            }
+        );
+        assert_eq!(w.app.session().model, original);
+    }
+    w.press(Key::Escape, Modifiers::NONE);
+    w.restored();
+}
+
+#[test]
+fn anchored_model_search_and_management_stay_in_place_as_results_narrow() {
+    for size in [COMPACT, DESKTOP] {
+        let mut w = Window::new(size);
+        w.click_button("Model: Claude Code · Claude Sonnet 5.5");
+        w.settle();
+        let before = w.render(vec![]);
+        let search = bounds(&before, "Search models");
+        let manage = bounds(&before, "Manage models");
+        assert!(search.top() > 0. && manage.bottom() < size.y);
+        assert!(
+            bounds(&before, "Claude Code").right()
+                < bounds(&before, "CLI billing · Unverified").left()
+        );
+        w.render(vec![Event::Text("Ollama".into())]);
+        w.settle();
+        let after = w.render(vec![]);
+        bounds(&after, "Example");
+        assert_eq!(bounds(&after, "Manage models"), manage);
+        assert!((bounds(&after, "Ollama").center().y - search.center().y).abs() < 2.);
+        w.press(Key::Escape, Modifiers::NONE);
+        w.restored();
+    }
+}
+
+fn widget(frame: &FullOutput, label: &str) -> Rect {
+    let rect = frame
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some(label))
+        .unwrap_or_else(|| panic!("missing {label}"))
+        .1
+        .bounds()
+        .unwrap();
+    Rect::from_min_max(
+        pos2(rect.x0 as f32, rect.y0 as f32),
+        pos2(rect.x1 as f32, rect.y1 as f32),
+    )
+}
+
+#[test]
+fn sidebar_yields_to_drawers_without_losing_the_manual_choice() {
+    let mut w = Window::new(DESKTOP);
+    w.settle();
+    let wide = widget(&w.render(vec![]), "Hide sidebar");
+    w.app.activity = Some(3);
+    w.settle();
+    let middle = widget(&w.render(vec![]), "Hide sidebar");
+    assert!(middle.left() < wide.left());
+    w.size = COMPACT;
+    w.settle();
+    widget(&w.render(vec![]), "Show sidebar");
+    assert_eq!(w.app.sidebar, Some(true));
+    w.size = DESKTOP;
+    w.settle();
+    assert_eq!(widget(&w.render(vec![]), "Hide sidebar"), middle);
+    w.click_button("Hide sidebar");
+    w.click_button("Show sidebar");
+    assert_eq!(w.app.activity, Some(3));
+    w.click_button("Hide sidebar");
+    w.click_button("Close Activity");
+    assert_eq!(w.app.sidebar, Some(false));
+    w.restored();
+}
+
+#[test]
+fn multiline_paste_reflows_at_the_caret_and_shrinks_after_deletion() {
+    let mut w = Window::new(DESKTOP);
+    w.app.prefs.reduced = true;
+    w.app.prefs.font = 18;
+    w.settle();
+    w.app.chats[0].draft.clear();
+    w.render(vec![Event::Text("unchanged".into())]);
+    let line = widget(&w.render(vec![]), "Message");
+    w.press(Key::Enter, Modifiers::SHIFT);
+    w.settle();
+    assert!(widget(&w.render(vec![]), "Message").height() > line.height());
+    let pasted = "measured wrapping of a large draft with a visible caret ".repeat(44);
+    w.render(vec![Event::Paste(pasted.clone())]);
+    for size in [DESKTOP, COMPACT] {
+        w.size = size;
+        if size == COMPACT {
+            w.app.activity = Some(0);
+        }
+        w.settle();
+        let frame = w.render(vec![]);
+        let input = widget(&frame, "Message");
+        let send = widget(&frame, "Send");
+        let caret = frame.platform_output.ime.unwrap().cursor_rect;
+        assert!(input.height() > size.y * 0.75);
+        assert!(
+            caret.bottom() < send.top() && caret.top() > send.top() - size.y * 0.25,
+            "{caret:?} vs {send:?}"
+        );
+        assert_eq!(w.app.chats[0].draft, format!("unchanged\n{pasted}"));
+    }
+    w.press(Key::A, Modifiers::COMMAND);
+    w.press(Key::Backspace, Modifiers::NONE);
+    w.settle();
+    assert!(w.app.chats[0].draft.is_empty());
+    assert_eq!(widget(&w.render(vec![]), "Message").height(), line.height());
+    assert!(w.app.workers.is_empty());
+}
+
+#[test]
+fn narrow_toolbar_keeps_the_branch_suffix_policy_model_and_actions_separate() {
+    let mut w = Window::new(COMPACT);
+    w.app.activity = Some(0);
+    let branch = "feature/naïve-wide-WWWWWWWWWWWWWWWWWWW-12345";
+    w.app.bench.branch = branch.into();
+    w.app.chats[0].session.policy = crate::Policy::ChatOnly;
+    for light in [false, true] {
+        w.app.prefs.light = light;
+        crate::art::style(&w.ctx, light);
+        w.settle();
+        let frame = w.render(vec![]);
+        let git = widget(&frame, &format!("Git status and branches: {branch}"));
+        let policy = widget(&frame, "Approval mode: Chat only");
+        let model = widget(&frame, "Model: Claude Code · Claude Sonnet 5.5");
+        assert!(
+            git.right() < policy.left()
+                && policy.right() < model.left()
+                && model.right() < widget(&frame, "Send").left()
+        );
+        assert!(policy.contains_rect(bounds(&frame, "Chat only")));
+        assert!(model.contains_rect(bounds(&frame, "Sonnet 5.5")));
+        assert!(frame.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text().ends_with("12345") && t.galley.text().contains('…') && git.contains_rect(Rect::from_min_size(t.pos, t.galley.size())))));
+    }
+}
+
+#[test]
+fn empty_search_does_not_move_or_lose_focus_on_enter() {
+    for size in [COMPACT, DESKTOP] {
+        let mut w = Window::new(size);
+        w.click_button("Search");
+        w.settle();
+        let label = "Search sessions, projects and actions";
+        let before = widget(&w.render(vec![]), label);
+        w.render(vec![Event::Text("nothing matches this query".into())]);
+        w.settle();
+        let frame = w.render(vec![]);
+        bounds(&frame, "No matches");
+        assert_eq!(widget(&frame, label), before);
+        w.press(Key::Enter, Modifiers::NONE);
+        assert_eq!(w.focused(), label);
+        w.click_button("Close Search");
+        w.restored();
+    }
+}
+
+#[test]
+fn packaging_first_run_without_providers() {
+    for size in [COMPACT, DESKTOP, vec2(1920., 1080.)] {
+        for light in [false, true] {
+            for (font, reduced) in [(14, false), (16, true), (18, true)] {
+                let mut w = Window::new(size);
+                w.app.chats[0].draft.clear();
+                w.app.setup.missing_tools();
+                w.app.prefs.light = light;
+                w.app.prefs.font = font;
+                w.app.prefs.reduced = reduced;
+                crate::art::style(&w.ctx, light);
+                let prefs = w.app.prefs.clone();
+                assert_eq!(w.focused(), "Message");
+                if reduced {
+                    assert_eq!(w.ctx.style().animation_time, 0.);
+                    w.click_button("Wave at Pip");
+                    assert!(w.app.wave.is_none());
+                }
+                let welcome = w.render(vec![]);
+                let screen = Rect::from_min_size(Pos2::ZERO, size);
+                for name in ["Set up models", "Explore files", "Not now"] {
+                    let r = widget(&welcome, name);
+                    assert!(screen.contains_rect(r) && r.contains(bounds(&welcome, name).center()));
+                }
+                w.click_button("Set up models");
+                w.settle();
+                let overview = w.render(vec![]);
+                bounds(&overview, "CLI not found");
+                bounds(&overview, "Requires curl");
+                w.click_button("Ollama");
+                w.settle();
+                let local = w.render(vec![]);
+                bounds(
+                    &local,
+                    "Unavailable: Install curl and rescan tools to list models.",
+                );
+                let list = widget(&local, "List models");
+                assert!(
+                    local
+                        .platform_output
+                        .accesskit_update
+                        .unwrap()
+                        .nodes
+                        .iter()
+                        .any(|(_, n)| n.label() == Some("List models") && n.is_disabled())
+                );
+                w.click(list.center());
+                assert!(matches!(w.app.picker.poll_local(), (false, None)));
+                w.press(Key::Escape, Modifiers::NONE);
+                w.click_button("Not now");
+                assert_eq!(w.focused(), "Message");
+                w.render(vec![Event::Text("unchanged".into())]);
+                w.restored();
+                assert!(!w.app.setup.first_run && w.app.prefs == prefs);
+                assert_eq!(w.app.session().model, prefs.model);
+            }
+        }
+    }
+}
+
+#[test]
+fn compact_auto_navigation_preserves_explicit_choices_and_draft() {
+    let mut w = Window::new(COMPACT);
+    w.app.sidebar = None;
+    w.settle();
+    widget(&w.render(vec![]), "Show sidebar");
+    assert!(widget(&w.render(vec![]), "Message").width() > 700.);
+    w.size = DESKTOP;
+    w.settle();
+    widget(&w.render(vec![]), "Hide sidebar");
+    w.size = COMPACT;
+    w.settle();
+    w.press(Key::B, Modifiers::COMMAND);
+    w.settle();
+    widget(&w.render(vec![]), "Hide sidebar");
+    w.press(Key::Num4, Modifiers::COMMAND);
+    w.settle();
+    widget(&w.render(vec![]), "Show sidebar");
+    w.press(Key::B, Modifiers::COMMAND);
+    w.settle();
+    assert!(w.app.activity.is_none());
+    w.click_button("Hide sidebar");
+    w.size = DESKTOP;
+    w.settle();
+    widget(&w.render(vec![]), "Show sidebar");
+    assert_eq!(w.app.chats[0].draft, "unchanged");
+}
+
+#[test]
+fn first_run_default_requires_the_local_tool_without_sending() {
+    for size in [COMPACT, DESKTOP] {
+        for route in ["Change default", "Claude Code"] {
+            for found in [false, true] {
+                let mut w = Window::new(size);
+                w.app.sidebar = None;
+                w.app.chats[0].draft.clear();
+                if found {
+                    w.app.setup.fixture();
+                } else {
+                    w.app.setup.missing_tools();
+                }
+                w.click_button("Set up models");
+                w.click_button(route);
+                w.settle();
+                if !found {
+                    let output = w.render(vec![]);
+                    bounds(&output, "Install Claude Code");
+                    widget(&output, "Rescan tools");
+                    w.click_button("Save preference only");
+                    assert!(matches!(w.app.overlay.models, ModelPage::Overview));
+                    assert!(w.app.setup.first_run);
+                    w.press(Key::Escape, Modifiers::NONE);
+                } else {
+                    w.click_button("Use here and for new chats");
+                    assert!(!w.app.setup.first_run);
+                }
+                assert!(w.app.dialog.is_none());
+                assert_eq!(w.focused(), "Message");
+                w.render(vec![Event::Text("unchanged".into())]);
+                let out = w.render(vec![]);
+                let send = widget(&out, "Send");
+                assert!(
+                    out.platform_output
+                        .accesskit_update
+                        .unwrap()
+                        .nodes
+                        .iter()
+                        .any(|(_, n)| n.label() == Some("Send") && n.is_disabled() != found)
+                );
+                if !found {
+                    w.press(Key::Enter, Modifiers::NONE);
+                    w.click(send.center());
+                    w.app
+                        .send_message(&w.ctx, w.app.active, Delivery::Here, None);
+                    w.click_button("Claude Code not found · Set up models");
+                    w.click_button("Rescan tools");
+                    w.press(Key::Escape, Modifiers::NONE);
+                }
+                assert_eq!(w.app.chats[0].draft, "unchanged");
+                assert!(w.app.workers.is_empty() && w.app.session().history.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn full_project_and_branch_are_disclosed_on_keyboard_focus() {
+    let mut w = Window::new(COMPACT);
+    let project = w
+        .app
+        .session()
+        .cwd()
+        .join("team-common-long-prefix-Überwinterung-release-43210");
+    let branch = "feature/same-prefix-same-prefix-same-prefix-54321";
+    w.app.chats[0].session = crate::agent::Session::new(project.clone());
+    w.app.bench.branch = branch.into();
+    w.settle();
+    let path = project.display().to_string();
+    let mut expected = [
+        (format!("Collapse {path}"), path.clone()),
+        (
+            format!("Git status and branches: {branch}"),
+            format!("{branch} · Git status and branches"),
+        ),
+    ];
+    for _ in 0..36 {
+        w.press(Key::Tab, Modifiers::NONE);
+        let focus = w.focused();
+        for (label, full) in &mut expected {
+            if *label == focus {
+                w.settle();
+                let frame = w.render(vec![]);
+                assert!(
+                    frame
+                        .shapes
+                        .iter()
+                        .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == full)),
+                    "{focus}"
+                );
+                label.clear();
+            }
+        }
+        if expected.iter().all(|(name, _)| name.is_empty()) {
+            return;
+        }
+    }
+    panic!("Unreached names: {expected:?}");
+}
+
+#[test]
+fn offline_choice_and_local_recheck_are_not_a_send_or_a_route_change() {
+    use crate::provider::{Model, Provider};
+    let mut w = Window::new(COMPACT);
+    w.app.setup = Default::default();
+    assert!(
+        w.app
+            .setup
+            .blocked(Provider::Claude)
+            .unwrap()
+            .contains("not checked")
+    );
+    w.app.setup.missing_tools();
+    let original = w.app.session().model.clone();
+    let chosen = Model::new(Provider::OpenAI);
+    w.app.open_models();
+    w.app.setup_default(chosen.clone());
+    assert_eq!(w.app.prefs.model, chosen);
+    assert!(w.app.setup.first_run && w.app.setup.blocked(Provider::OpenAI).is_some());
+    assert!(w.app.setup.blocked(Provider::Ollama).is_some());
+    w.click_button("Rescan tools");
+    w.settle();
+    w.press(Key::Escape, Modifiers::NONE);
+    w.app.setup.fixture();
+    assert!(w.app.setup.blocked(Provider::Ollama).is_none()); // curl alone suffices
+    assert!(w.app.setup.blocked(Provider::OpenAI).is_none());
+    assert_eq!(w.app.session().model, original);
+    w.restored();
+}
+
+fn shift_click_chat(w: &mut Window, label: &str) {
+    w.settle();
+    let pos = widget(&w.render(vec![]), label).center();
+    for pressed in [true, false] {
+        let _ = w.ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, w.size)),
+                modifiers: Modifiers::SHIFT,
+                events: vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::SHIFT,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ctx| w.app.show(ctx),
+        );
+    }
+    w.settle();
+}
+
+#[test]
+fn inbox_batch_rename_settle_undo_and_snooze_at_minimum_width() {
+    let mut w = Window::new(COMPACT);
+    let active = w.app.active;
+    w.app.chats[0].title = "First".into();
+    for name in ["Second", "Third"] {
+        let mut chat = crate::Chat::new(w.app.session().cwd().to_owned());
+        chat.title = name.into();
+        w.app.insert_chat(chat);
+    }
+    shift_click_chat(&mut w, "Third");
+    assert_eq!(w.app.inbox.selected.len(), 3);
+    assert_eq!(w.app.active, active);
+    w.click_button("Rename");
+    assert_eq!(w.focused(), "Conversation name");
+    w.render(vec![Event::Text("Batch".into())]);
+    w.click_button("Save");
+    for i in 0..3 {
+        assert_eq!(w.app.chats[i].title, format!("Batch {}", i + 1));
+    }
+    shift_click_chat(&mut w, "Batch 2");
+    w.click_button("Settle");
+    assert!(w.app.chats[0].settled && w.app.chats[1].settled && !w.app.chats[2].settled);
+    assert_ne!(w.app.active, active);
+    w.settle();
+    widget(&w.render(vec![]), "Undo settle");
+    w.press(Key::Z, Modifiers::COMMAND);
+    assert_eq!(w.app.active, active);
+    assert!(w.app.chats.values().all(crate::Chat::in_inbox));
+    assert_eq!(w.app.chats[0].draft, "unchanged");
+    shift_click_chat(&mut w, "Batch 3");
+    w.click_button("Snooze");
+    w.click_button("1 hour");
+    let until = w.app.chats[0].snoozed_until.unwrap();
+    assert!(
+        w.app
+            .chats
+            .values()
+            .take(3)
+            .all(|c| c.snoozed_until == Some(until))
+    );
+    assert!(w.app.inbox.selected.is_empty());
+    w.settle();
+    let delay = w.render(vec![]).viewport_output[&ViewportId::ROOT].repaint_delay;
+    assert!((3590..=3600).contains(&delay.as_secs()), "{delay:?}");
+    w.app.chats[0].snoozed_until = Some(1);
+    w.settle();
+    assert!(w.app.chats[0].unread);
+    w.click_button("Batch 1");
+    w.restored();
+}
+
+#[test]
+fn inbox_priority_pins_and_single_chat_menu() {
+    let mut w = Window::new(DESKTOP);
+    let active = w.app.active;
+    w.app.chats[0].title = "Quiet".into();
+    for name in ["Answer", "Error", "Review me", "Saved", "Running now"] {
+        let mut chat = crate::Chat::new(w.app.session().cwd().to_owned());
+        chat.title = name.into();
+        w.app.insert_chat(chat);
+    }
+    w.app.chats[1].unread = true;
+    w.app.chats[2].session.end("fixture error".into());
+    let review = &mut w.app.chats[3].session;
+    review.submit("fixture".into(), None);
+    let command = json!({"molt":"shell","command":"echo test","timeout_s":2});
+    let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":command.to_string()});
+    review.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+    w.app.chats[4].pinned = true;
+    let id = w.app.chats[5].id;
+    let job = w.app.chats[5].session.submit("offline".into(), None);
+    w.app.launch(&w.ctx, id, job);
+    // Keep completion under test control while exercising the disclosure.
+    let (_tx, rx) = std::sync::mpsc::sync_channel(1);
+    w.app.workers.get_mut(&id).unwrap().inbox = rx;
+    w.settle();
+    let out = w.render(vec![]);
+    let order = [
+        "Review me",
+        "Error",
+        "Answer",
+        "Collapse Working",
+        "Running now",
+        "Saved",
+        "Quiet",
+    ]
+    .map(|label| widget(&out, label).top());
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+    w.click_button("Collapse Working");
+    w.settle();
+    let out = w.render(vec![]);
+    assert!(
+        out.platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .all(|(_, n)| n.label() != Some("Running now"))
+    );
+    widget(&out, "Saved");
+    w.click_button("Session menu");
+    w.click_button("Settle");
+    w.click_button("Undo settle");
+    assert_eq!(w.app.active, active);
+    w.click_button("Session menu");
+    w.click_button("Snooze");
+    w.click_button("1 day");
+    assert!(w.app.chats[&active].snoozed_until.is_some());
+    assert_eq!(
+        w.app.chats[3].session.review().unwrap().command,
+        "echo test"
+    );
+}
+
+fn reviewing() -> Window {
+    let mut w = Window::new(COMPACT);
+    w.app.activity = Some(0);
+    let session = &mut w.app.chats[0].session;
+    session.submit("fixture".into(), None);
+    session.receive(Ok(Reply::Model(Completion::shell(
+        "echo original".into(),
+        4,
+    ))));
+    w.settle();
+    w.press(Key::F6, Modifiers::NONE);
+    assert_eq!(w.focused(), "Deny");
+    w
+}
+
+#[test]
+fn review_reason_requires_an_explicit_send_and_escape_is_plain_denial() {
+    for send in [false, true] {
+        let mut w = reviewing();
+        w.press(Key::Tab, Modifiers::SHIFT);
+        assert_eq!(w.focused(), "Reason for denial");
+        w.render(vec![Event::Text("read only please".into())]);
+        w.press(Key::Enter, Modifiers::NONE);
+        let input = w.control("Reason for denial");
+        let send_button = w.control("Deny and continue");
+        assert!(input.right() < send_button.left() && send_button.right() < 470.);
+        assert_eq!(w.focused(), "Reason for denial");
+        assert!(w.app.session().review().is_some() && w.app.workers.is_empty());
+        assert!(
+            !serde_json::to_string(&w.app.snapshot())
+                .unwrap()
+                .contains("read only please")
+        );
+        if send {
+            w.press(Key::Tab, Modifiers::NONE);
+            assert_eq!(w.focused(), "Deny and continue");
+            w.press(Key::Space, Modifiers::NONE);
+            assert!(!w.app.workers[&w.app.active].shell);
+            assert_eq!(
+                w.app.session().history.last().unwrap().text,
+                "Denied by the user: read only please"
+            );
+        } else {
+            w.press(Key::Escape, Modifiers::NONE);
+            assert!(w.app.workers.is_empty());
+            assert_eq!(
+                w.app.session().history.last().unwrap().text,
+                "Command denied."
+            );
+        }
+        assert!(w.app.session().review().is_none());
+    }
+}
+
+#[test]
+fn review_edit_returns_to_a_literal_fresh_review_without_running() {
+    let mut w = reviewing();
+    w.press(Key::Tab, Modifiers::NONE);
+    assert_eq!(w.focused(), "Edit");
+    w.press(Key::Enter, Modifiers::NONE);
+    assert_eq!(w.focused(), "Edit script");
+    w.press(Key::Enter, Modifiers::NONE);
+    w.render(vec![Event::Text("echo '**edited**'".into())]);
+    assert_eq!(w.app.session().review().unwrap().command, "echo original");
+    assert!(
+        !serde_json::to_string(&w.app.snapshot())
+            .unwrap()
+            .contains("**edited**")
+    );
+    let out = w.render(vec![]);
+    bounds(&out, "Save for review");
+    let save = w.control("Save for review");
+    assert!(
+        out.platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .all(|(_, n)| n.label() != Some("Run once"))
+    );
+    for name in ["Deny", "Cancel edit", "Save for review"] {
+        w.press(Key::Tab, Modifiers::NONE);
+        assert_eq!(w.focused(), name);
+    }
+    w.press(Key::Enter, Modifiers::NONE);
+    assert_eq!(w.focused(), "Deny");
+    let out = w.render(vec![]);
+    assert!(save.right() < w.control("Run once").left());
+    bounds(&out, "Run edited script?");
+    let literal = "echo original\necho '**edited**'";
+    assert_eq!(w.app.session().review().unwrap().command, literal);
+    assert!(
+        out.platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.value() == Some(literal))
+    );
+    assert!(w.app.workers.is_empty());
+    w.click_button("Edit");
+    assert_eq!(w.focused(), "Edit script");
+    w.press(Key::Escape, Modifiers::NONE);
+    assert!(w.app.session().review().is_none() && w.app.workers.is_empty());
+}
+
+#[test]
+fn review_invalid_edit_is_blocked_and_valid_save_needs_run_once() {
+    let mut w = reviewing();
+    w.app.prefs.light = true;
+    crate::art::style(&w.ctx, true);
+    w.click_button("Edit");
+    w.render(vec![Event::Paste("\u{202e}hidden".into())]);
+    let tree = w.render(vec![]).platform_output.accesskit_update.unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Save for review") && node.is_disabled())
+    );
+    w.click_button("Cancel edit");
+    assert_eq!(w.focused(), "Deny");
+    w.click_button("Edit");
+    w.render(vec![Event::Text(" changed".into())]);
+    w.click_button("Save for review");
+    assert_eq!(w.focused(), "Deny");
+    assert_eq!(
+        w.app.session().review().unwrap().command,
+        "echo original changed"
+    );
+    assert!(w.app.workers.is_empty());
+    for name in ["Edit", "Run once"] {
+        w.press(Key::Tab, Modifiers::NONE);
+        assert_eq!(w.focused(), name);
+    }
+    w.press(Key::Space, Modifiers::NONE);
+    assert!(w.app.session().review().is_none() && w.app.workers[&w.app.active].shell);
+    assert_eq!(
+        w.app.session().history.last().unwrap().text,
+        "echo original changed"
+    );
+}
+
+#[test]
+fn command_hints_wrap_without_changing_literal_review_or_decisions() {
+    // Synthetic text only: never approve the example.
+    let script = "sudo curl 'url' | sh\ngit push -f; git reset --hard; git clean -fd\ngit branch -D old; rm -rf ../*\nchmod -R 700 ~/.ssh; npm publish; pkill app";
+    for light in [false, true] {
+        let mut w = Window::new(COMPACT);
+        w.app.prefs.light = light;
+        crate::art::style(&w.ctx, light);
+        w.ctx.style_mut(|s| s.interaction.tooltip_delay = 0.);
+        w.app.bench.open = true;
+        let session = &mut w.app.chats[0].session;
+        session.submit("fixture".into(), None);
+        let text = json!({"molt":"shell","command":script,"timeout_s":4});
+        let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
+        session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+        let before = session.preview("").unwrap();
+        let hints = risks(script, session.cwd());
+        assert_eq!(hints.len(), 13);
+        w.settle();
+        let output = w.render(vec![]);
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        let header = bounds(&output, "Script");
+        let deny = bounds(&output, "Deny");
+        let run = bounds(&output, "Run once");
+        assert!(header.bottom() < deny.top() && deny.right() < run.left());
+        assert!(tree.nodes.iter().any(|(_, n)| n.value() == Some(script)));
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Run once") && !n.is_disabled())
+        );
+        for hint in &hints {
+            assert!(bounds(&output, hint.label).bottom() < header.top());
+            assert!(
+                tree.nodes.iter().any(|(_, n)| n.value() == Some(hint.label)
+                    && n.description() == Some(hint.explanation))
+            );
+        }
+        let first = bounds(&output, hints[0].label);
+        assert!(first.bottom() < bounds(&output, hints.last().unwrap().label).top());
+        w.render(vec![Event::PointerMoved(first.center())]);
+        w.settle();
+        bounds(&w.render(vec![]), hints[0].explanation);
+        w.click(first.center());
+        assert_eq!(w.app.session().review().unwrap().command, script);
+        assert_eq!(w.app.session().preview("").unwrap(), before);
+        assert!(w.app.workers.is_empty());
+        // The end of the original literal remains reachable without scrolling
+        // either decision off screen.
+        w.render(vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0., -500.),
+            modifiers: Modifiers::NONE,
+        }]);
+        w.settle();
+        let scrolled = w.render(vec![]);
+        assert!(bounds(&scrolled, script).bottom() < deny.top());
+        assert_eq!(bounds(&scrolled, "Deny"), deny);
+        assert_eq!(bounds(&scrolled, "Run once"), run);
+        w.click_button("Deny");
+        assert!(w.app.session().review().is_none() && w.app.workers.is_empty());
+    }
+}

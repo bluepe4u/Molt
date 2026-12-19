@@ -2,6 +2,7 @@
 [Setup]
 AppId=bluepe4u.Molt
 AppName=Molt
+SetupIconFile=Molt.ico
 AppVersion={#Version}
 DefaultDirName={localappdata}\Programs\Molt
 DisableProgramGroupPage=yes
@@ -17,4 +18,4 @@ CloseApplications=no
 [Files]
 Source: "payload\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 [Icons]
-Name: "{userprograms}\Molt"; Filename: "{app}\molt.exe"; Parameters: "--choose-project"
+Name: "{userprograms}\Molt"; Filename: "{app}\molt.exe"; Parameters: "--choose-project"; AppUserModelID: "bluepe4u.Molt"; IconFilename: "{app}\molt.exe"

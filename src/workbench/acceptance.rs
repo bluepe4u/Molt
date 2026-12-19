@@ -42,6 +42,7 @@ impl Fixture {
     fn task(&self, task: &str) -> Tree {
         Tree {
             parent: self.root.clone(),
+            origin: None,
             task: task.into(),
         }
     }
@@ -190,7 +191,7 @@ fn cleanup_refuses_unowned_dirty_ignored_hidden_and_moved_head() {
     for name in ["-option", "../escape", "a/b", "", ".git", "a:b"] {
         assert!(f.task(name).path().is_err());
     }
-    let tree = f.task("one");
+    let mut tree = f.task("one");
     let root = tree.create(&head).unwrap();
     assert!(tree.create(&head).is_err());
     assert!(tree.remove(&f.root, &head).is_err());
@@ -234,10 +235,10 @@ fn two_chats_stop_one_restart_inspect_both_diffs_and_fork() {
     app.store = Some(Store::open(&f.vault, ctx.clone()).unwrap().0);
     let head = projects::commit(&f.root).unwrap();
     for task in ["alpha", "beta"] {
-        let tree = f.task(task);
+        let mut tree = f.task(task);
         let path = tree.create(&head).unwrap();
         app.complete_write(&ctx, f.root.clone(), Ok(Effect::Created(path, tree)));
-        app.select(0);
+        app.select(app.chats[0].id);
     }
     assert_eq!(app.chats.len(), 3);
     for idx in [1, 2] {
@@ -262,19 +263,19 @@ fn two_chats_stop_one_restart_inspect_both_diffs_and_fork() {
         assert!(chat.session.fork().is_none());
         assert!(chat.session.approve(2).is_none());
     }
-    app.select(1);
+    app.select(app.chats[1].id);
     let job = app.chats[1].session.approve(1).unwrap();
-    app.launch(&ctx, 1, job);
+    app.launch(&ctx, app.active, job);
     assert!(app.writer());
     app.new_chat(app.session().cwd().to_owned());
     assert!(app.writer());
-    app.select(2);
+    app.select(app.chats[2].id);
     assert!(!app.writer());
     assert!(app.session().review().unwrap().command.contains("task2"));
     let job = app.chats[2].session.approve(1).unwrap();
-    app.launch(&ctx, 2, job);
+    app.launch(&ctx, app.active, job);
     let end = Instant::now() + Duration::from_secs(30);
-    app.select(1);
+    app.select(app.chats[1].id);
     while !fs::read_to_string(app.session().cwd().join("text.txt"))
         .unwrap_or_default()
         .contains("task1")
@@ -283,7 +284,7 @@ fn two_chats_stop_one_restart_inspect_both_diffs_and_fork() {
         thread::sleep(Duration::from_millis(25));
     }
     app.stop();
-    app.select(2);
+    app.select(app.chats[2].id);
     while !app.workers.is_empty() {
         app.poll(&ctx);
         assert!(Instant::now() < end);
@@ -296,11 +297,11 @@ fn two_chats_stop_one_restart_inspect_both_diffs_and_fork() {
             .iter()
             .any(|e| e.role == crate::agent::Role::Output)
     );
-    app.fork_chat(2);
-    assert_ne!(app.active, 2);
+    app.fork_chat(app.chats[2].id);
+    assert_ne!(app.active, app.chats[2].id);
     assert_eq!(app.session().meter.calls, 0);
     assert!(app.session().usage.is_empty());
-    assert!(!app.chats[app.active].checkpoint);
+    assert!(!app.chats[&app.active].checkpoint);
     assert_eq!(
         app.session().context_len(),
         app.chats[2].session.context_len()
@@ -345,4 +346,56 @@ fn interrupted_copy_is_durable_read_only_and_cannot_be_replaced() {
     );
     f.capture().finish().unwrap();
     assert!(checkpoints::pending(&f.root, &f.vault).unwrap().is_none());
+}
+
+#[test]
+fn inbox_settles_a_clean_task_only_after_merge_to_original_parent_or_cleanup() {
+    let f = Fixture::new();
+    let ctx = Context::default();
+    let mut app = Molt::new(&ctx, f.root.clone(), true);
+    let parent = app.active;
+    let base = projects::commit(&f.root).unwrap();
+    let source = run(&f.root, &["symbolic-ref", "--short", "HEAD"]).unwrap();
+    let mut tree = f.task("topic");
+    let root = tree.create(&base).unwrap();
+    assert!(tree.merged_tip(&root).is_err(), "new branch is not a merge");
+    fs::write(root.join("text.txt"), "topic change\n").unwrap();
+    run(&root, &["commit", "-am", "task"]).unwrap();
+    let tip = projects::commit(&root).unwrap();
+    run(&f.root, &["checkout", "-b", "different", &tree.branch()]).unwrap();
+    assert!(
+        tree.merged_tip(&root).is_err(),
+        "current checkout isn't the parent"
+    );
+    run(&f.root, &["checkout", source.trim()]).unwrap();
+    run(&f.root, &["merge", "--ff-only", &tree.branch()]).unwrap();
+    fs::write(root.join("not-done.txt"), "still working").unwrap();
+    assert!(tree.merged_tip(&root).is_err());
+    fs::remove_file(root.join("not-done.txt")).unwrap();
+    let restored: Tree = serde_json::from_value(serde_json::to_value(&tree).unwrap()).unwrap();
+    app.complete_write(
+        &ctx,
+        f.root.clone(),
+        Ok(Effect::Created(root.clone(), restored)),
+    );
+    let task = app.active;
+    app.new_chat(root.clone());
+    let pin = app.active;
+    app.chats[&pin].title = "reference".into();
+    app.chats[&pin].pinned = true;
+    app.select(parent);
+    let end = Instant::now() + Duration::from_secs(15);
+    while !app.chats[&task].settled {
+        app.update_inbox(&ctx);
+        assert!(Instant::now() < end, "no merge result");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(app.chats[&task].merged_tip.as_ref(), Some(&tip));
+    assert!(app.chats[&pin].in_inbox() && root.exists());
+    app.select(task);
+    tree.remove(&root, &tip).unwrap();
+    app.complete_write(&ctx, root, Ok(Effect::Removed(tree)));
+    assert!(app.chats[&task].settled && app.chats[&task].retired);
+    assert!(app.chats[&pin].in_inbox() && app.chats[&pin].retired);
+    assert_eq!(app.session().cwd(), f.root);
 }

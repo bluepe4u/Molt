@@ -12,6 +12,40 @@ def xdo(*args):
     return sp.check_output(['xdotool', *args], text=True, timeout=5).strip()
 
 
+def accessible(pid):
+    # Signed-candidate runs have their own session bus, display and AT-SPI registry.
+    import gi
+    gi.require_version('Atspi', '2.0')
+    from gi.repository import Atspi, GLib
+
+    def descendants(node):
+        for i in range(node.get_child_count()):
+            child = node.get_child_at_index(i)
+            if child is not None:
+                yield child
+                yield from descendants(child)
+
+    Atspi.init()
+    desktop = Atspi.get_desktop(0)
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        ctx = GLib.MainContext.default()
+        while ctx.pending():
+            ctx.iteration(False)
+        for i in range(desktop.get_child_count()):
+            app = desktop.get_child_at_index(i)
+            if app is None or app.get_process_id() != pid:
+                continue
+            names = {(n.get_name(), n.get_role()) for n in descendants(app)}
+            if any(name == 'Message' for name, _ in names) and all(
+                    (name, Atspi.Role.PUSH_BUTTON) in names
+                    for name in ('Set up models', 'Explore files', 'Not now')):
+                print('PASS AT-SPI: Message and first-run buttons')
+                return
+        time.sleep(0.2)
+    raise RuntimeError('Missing first-run controls on the AT-SPI bus')
+
+
 if os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted' or os.environ.get('GITHUB_ACTIONS') != 'true':
     raise SystemExit('Only on a temporary hosted display')
 
@@ -20,9 +54,16 @@ with tempfile.TemporaryDirectory() as tmp:
     project.mkdir()
     env = dict(os.environ, HOME=tmp, MOLT_REDUCED_MOTION='1')
     binary = Path(sys.argv[1] if len(sys.argv) > 1 else 'target/release/molt').resolve()
+    check_access = '--atspi' in sys.argv[2:]
+    if check_access:
+        sp.run(['gdbus', 'call', '--session', '--dest', 'org.a11y.Bus', '--object-path',
+                '/org/a11y/bus', '--method', 'org.freedesktop.DBus.Properties.Set',
+                'org.a11y.Status', 'IsEnabled', '<true>'], check=True, timeout=10)
     client = sp.Popen([binary, project], cwd=project, env=env)
     try:
         time.sleep(4)
+        if check_access:
+            accessible(client.pid)
         (wid,) = xdo('search', '--onlyvisible', '--pid', str(client.pid)).split()
         xdo('windowfocus', '--sync', wid)
         assert xdo('getwindowfocus') == wid

@@ -2,6 +2,13 @@
 use super::*;
 use crate::agent::{Input, Policy, Request, Role};
 
+#[derive(Debug)]
+pub(crate) struct Replay {
+    command: String,
+    timeout_s: u64,
+    id: Option<String>,
+}
+
 fn tool() -> Value {
     json!({"type":"function","function":{
         "name":"shell","description":"Propose a script for the current shell and working directory.",
@@ -16,27 +23,48 @@ fn body(model: &Model, input: &Input) -> Value {
     // Tool results are data. Never promote an editable role into a system message.
     let mut entries = input.history.iter().peekable();
     while let Some(item) = entries.next() {
-        match item.role {
-            Role::Command
-                if item.shell_timeout.is_some()
-                    && entries.peek().is_some_and(|e| e.role == Role::Output) =>
-            {
-                let output = entries.next().unwrap();
-                messages.push(json!({"role":"assistant","content":"","tool_calls":[{"function":{"name":"shell","arguments":{"command":item.text,"timeout_s":item.shell_timeout}}}]}));
-                messages.push(json!({"role":"tool","tool_name":"shell","content":output.text}));
+        if let Some(NativeCall::Ollama(original)) = &item.native_call
+            && item.role == Role::Command
+            && let Some(output) = entries.next_if(|e| e.role == Role::Output)
+        {
+            let mut call = json!({"function":{"name":"shell","arguments":{"command":original.command,"timeout_s":original.timeout_s}}});
+            let mut result = json!({"role":"tool","tool_name":"shell","content":output.text});
+            if let Some(id) = &original.id {
+                call["id"] = json!(id);
+                result["tool_call_id"] = json!(id);
             }
+            messages.push(json!({"role":"assistant","content":"","tool_calls":[call]}));
+            messages.push(result);
+            continue;
+        }
+        match item.role {
             Role::Assistant => messages.push(json!({"role":"assistant","content":item.text})),
             Role::User => messages.push(json!({"role":"user","content":item.text})),
             _ => messages.push(json!({"role":"user","content":json!(item).to_string()})),
         }
     }
-    let runtime = json!({"mode":input.mode,"shell":input.shell,"cwd":input.cwd,"memory":input.memory,"meter":input.meter,"calls_left":input.calls_left});
+    let runtime = json!({"mode":input.mode,"native_reads":input.native_reads,"shell":input.shell,"cwd":input.cwd,"memory":input.memory,"meter":input.meter,"calls_left":input.calls_left});
     messages.push(json!({"role":"user","content":format!("[Molt runtime] {runtime}")}));
     let mut data = json!({"model":model.id,"stream":false,"messages":messages});
-    if input.mode != Policy::Plan.label() {
+    if input.mode != Policy::ChatOnly.label() {
         data["tools"] = json!([tool()]);
     }
     data
+}
+
+fn encode(request: &Request<'_>, streaming: bool) -> Result<Vec<u8>, String> {
+    let mut data = if request.review.is_some() {
+        let text = std::str::from_utf8(&request.encoded).map_err(|_| "Invalid review input")?;
+        json!({"model":request.model.id,"messages":[{"role":"system","content":REVIEW},{"role":"user","content":text}]})
+    } else {
+        body(request.model, request.input)
+    };
+    data["stream"] = json!(streaming && request.review.is_none());
+    let bytes = data.to_string().into_bytes();
+    if bytes.len() > 2_000_000 {
+        return Err("Ollama request exceeds the context limit.".into());
+    }
+    Ok(bytes)
 }
 
 pub(super) fn ask(
@@ -44,12 +72,7 @@ pub(super) fn ask(
     stop: &AtomicBool,
     sink: Option<Sink>,
 ) -> Result<Completion, String> {
-    let mut data = body(request.model, request.input);
-    data["stream"] = json!(sink.is_some());
-    let bytes = data.to_string().into_bytes();
-    if bytes.len() > 2_000_000 {
-        return Err("Ollama request exceeds the context limit.".into());
-    }
+    let bytes = encode(&request, sink.is_some())?;
     let mut cmd = local_client()?;
     cmd.args([
         "--no-buffer",
@@ -70,7 +93,7 @@ pub(super) fn ask(
     .map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err(format!(
-            "{} Use a tool-capable model or Plan mode.\n{}",
+            "{} Use a tool-capable model or Chat only.\n{}",
             Provider::Ollama.instructions(),
             out.stderr
         ));
@@ -102,8 +125,7 @@ struct Call {
     function: Function,
     #[serde(rename = "type")]
     kind: Option<String>,
-    #[serde(rename = "id")]
-    _id: Option<String>,
+    id: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -158,7 +180,16 @@ pub(super) fn parse(text: &str) -> Result<Completion, String> {
                 && call.function.index.unwrap_or(0) == 0 =>
         {
             let args = &call.function.arguments;
-            Completion::shell(args.command.clone(), args.timeout_s)
+            if let Some(id) = &call.id {
+                api::check_id(id).map_err(|_| invalid)?;
+            }
+            let mut reply = Completion::shell(args.command.clone(), args.timeout_s);
+            reply.native_call = Some(NativeCall::Ollama(std::sync::Arc::new(Replay {
+                command: args.command.clone(),
+                timeout_s: args.timeout_s,
+                id: call.id.clone(),
+            })));
+            reply
         }
         _ => return Err(invalid.into()),
     };
@@ -176,6 +207,26 @@ mod tests {
     }
     fn frame() -> Value {
         json!({"done":true,"done_reason":"stop","message":{"role":"assistant","content":"","tool_calls":[call()]}})
+    }
+    #[test]
+    fn auto_review_has_no_tools_runtime_or_agent_history() {
+        let mut s = Session::new(std::env::temp_dir());
+        s.model = Model::new(Provider::Ollama);
+        s.policy = Policy::Auto;
+        s.submit_with_attachments("hello".into(), "file-only", None);
+        let job = s
+            .receive(parse(&frame().to_string()).map(Reply::Model))
+            .unwrap();
+        let response = job.run_with(&AtomicBool::new(false), |request, _| {
+            let body: Value = serde_json::from_slice(&encode(&request, true)?).unwrap();
+            assert_eq!(body["stream"], false);
+            assert!(body.get("tools").is_none());
+            assert_eq!(body["messages"][0]["content"], REVIEW);
+            assert_eq!(body["messages"].as_array().unwrap().len(), 2);
+            assert!(!body.to_string().contains("file-only"));
+            Completion::answer(r#"{"verdict":"block","reason":"not requested"}"#.into())
+        });
+        assert!(!s.receive(response).unwrap().running_shell());
     }
     #[test]
     fn only_a_single_complete_native_shell_request_can_reach_review() {
@@ -199,7 +250,7 @@ mod tests {
         assert_eq!(s.review().unwrap().command, "echo hello");
         s.end("Denied".into());
         assert!(s.approve(1).is_none());
-        s.policy = Policy::Plan;
+        s.policy = Policy::ChatOnly;
         let job = s.submit("plan".into(), None);
         let result = job.run_with(&AtomicBool::new(false), |req, _| {
             assert!(body(req.model, req.input).get("tools").is_none());
@@ -207,7 +258,7 @@ mod tests {
         });
         assert!(s.receive(result).is_none());
         assert!(s.review().is_none());
-        s.policy = Policy::Ask;
+        s.policy = Policy::Manual;
         for bad in ["", "echo a\u{202e}b"] {
             let mut event = frame();
             event["message"]["tool_calls"][0]["function"]["arguments"]["command"] = json!(bad);
@@ -219,7 +270,7 @@ mod tests {
         }
     }
     #[test]
-    fn only_approved_history_can_produce_native_tool_messages() {
+    fn only_native_history_can_produce_native_tool_messages() {
         let mut session = Session::new(std::env::temp_dir());
         session.model = Model::new(Provider::Ollama);
         session.submit("task".into(), None);
@@ -252,6 +303,52 @@ mod tests {
             Completion::answer("done".into())
         })
         .unwrap();
+    }
+    #[test]
+    fn original_ollama_call_and_optional_id_survive_both_review_paths() {
+        for edited in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut session = Session::new(tmp.path().into());
+            session.model = Model::new(Provider::Ollama);
+            session.submit("task".into(), None);
+            let mut data = frame();
+            data["message"]["tool_calls"][0]["id"] = json!("fixture-id");
+            session.receive(parse(&data.to_string()).map(Reply::Model));
+            let stop = AtomicBool::new(false);
+            let next = if edited {
+                let call = session.edit(1, "echo changed".into()).unwrap();
+                let job = session.approve(call).unwrap();
+                session.receive(job.run(&stop)).unwrap()
+            } else {
+                session.deny_with(1, "use a different approach").unwrap()
+            };
+            assert!(
+                !serde_json::to_string(&session)
+                    .unwrap()
+                    .contains("fixture-id")
+            );
+            next.run_with(&stop, |req, _| {
+                let request = body(req.model, req.input);
+                let messages = request["messages"].as_array().unwrap();
+                let call = &messages[messages.len() - 3]["tool_calls"][0];
+                let result = &messages[messages.len() - 2];
+                assert_eq!(call["function"]["arguments"]["command"], "echo hello");
+                assert_eq!(call["id"], "fixture-id");
+                assert_eq!(result["tool_call_id"], "fixture-id");
+                if edited {
+                    assert!(result["content"].as_str().unwrap().starts_with(
+                        "The user edited the script before running it:\necho changed\n"
+                    ));
+                } else {
+                    assert_eq!(
+                        result["content"],
+                        "Denied by the user: use a different approach"
+                    );
+                }
+                Completion::answer("ok".into())
+            })
+            .unwrap();
+        }
     }
     #[test]
     fn streamed_answer_or_native_proposal_needs_one_clean_stop() {

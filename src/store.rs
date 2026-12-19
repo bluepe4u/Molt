@@ -1,5 +1,5 @@
 //! Atomic desktop snapshots. A live worker, review or grant is never restorable.
-use crate::{Chat, Preferences};
+use crate::{Chat, ChatId, Preferences};
 use eframe::egui::Context;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -90,13 +90,17 @@ fn manage(root: &Path, task: Task) -> Result<(String, Vec<Chat>), String> {
             let mut chats = backup.data.chats;
             for chat in &mut chats {
                 chat.session.restored()?;
+                chat.id = ChatId::new_v4();
                 chat.tree = None;
                 chat.session.usage.clear();
                 chat.session.limits.clear();
-                chat.archived = true;
+                chat.settled = true;
+                chat.snoozed_until = None;
+                chat.merged_tip = None;
                 chat.trashed = true;
                 chat.pinned = false;
                 chat.title = format!("Recovered · {}", chat.title());
+                chat.named = false;
             }
             return Ok((
                 format!(
@@ -183,10 +187,24 @@ fn load(root: &Path) -> Result<Snapshot, String> {
     {
         return Err("Invalid saved API route".into());
     }
+    if saved.prefs.chatgpt.iter().any(|c| {
+        !matches!(c.model.provider, crate::provider::Provider::ChatGPT(_))
+            || !c.model.valid()
+            || c.name.is_empty()
+            || c.name.len() > 128
+            || c.name.contains(char::is_control)
+    }) {
+        return Err("Invalid saved ChatGPT model".into());
+    }
     if saved.active >= saved.chats.len() || !saved.prefs.model.valid() {
         return Err("Invalid saved workspace".into());
     }
+    // Never let duplicate IDs collapse two records into one on insertion.
+    let mut ids = std::collections::HashSet::new();
     for chat in &mut saved.chats {
+        while chat.id.is_nil() || !ids.insert(chat.id) {
+            chat.id = ChatId::new_v4();
+        }
         chat.session.restored()?;
     }
     if header.schema.is_none() {
@@ -262,6 +280,45 @@ mod tests {
         provider::Provider,
     };
     #[test]
+    fn old_modes_and_preferences_never_expand_project_access() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        assert!(load(dir).unwrap().prefs.share_reads);
+        let snapshot = Snapshot {
+            chats: vec![Chat::new(dir.into()); 3],
+            ..Default::default()
+        };
+        let mut data = serde_json::to_value(snapshot).unwrap();
+        let prefs = data["prefs"].as_object_mut().unwrap();
+        prefs.remove("share_reads");
+        prefs.remove("start_plan");
+        prefs.remove("start_chat_only");
+        prefs.insert("plan".into(), true.into());
+        for (index, mode) in ["Ask", "Inspect", "Plan"].into_iter().enumerate() {
+            data["chats"][index]["session"]["policy"] = mode.into();
+        }
+        fs::write(
+            dir.join("sessions.json"),
+            serde_json::json!({"schema":1,"data":data}).to_string(),
+        )
+        .unwrap();
+        let mut old = load(dir).unwrap();
+        assert_eq!(old.prefs.policy(), Policy::ChatOnly);
+        assert_eq!(old.chats[0].session.policy, Policy::Manual);
+        assert_eq!(old.chats[1].session.policy, Policy::Manual);
+        assert_eq!(old.chats[2].session.policy, Policy::ChatOnly);
+        assert!(!old.prefs.share_reads);
+        write(dir, &old).unwrap();
+        assert!(!load(dir).unwrap().prefs.share_reads);
+        old.prefs.share_reads = true;
+        old.chats[0].session.policy = Policy::Plan;
+        write(dir, &old).unwrap();
+        let restored = load(dir).unwrap();
+        assert!(restored.prefs.share_reads);
+        assert_eq!(restored.chats[0].session.policy, Policy::Plan);
+        assert_eq!(restored.chats[2].session.policy, Policy::ChatOnly);
+    }
+    #[test]
     fn upgrade_is_repeatable_and_future_data_is_never_overwritten() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -272,6 +329,7 @@ mod tests {
         };
         saved.chats[0].draft = "legacy".into();
         let mut data = serde_json::to_value(saved).unwrap();
+        data["chats"][0].as_object_mut().unwrap().remove("id");
         let session = data["chats"][0]["session"].as_object_mut().unwrap();
         session.remove("prefix");
         session.insert("memory".into(), "summary".into());
@@ -294,6 +352,40 @@ mod tests {
         fs::write(&path, data.to_string()).unwrap();
         assert!(load(dir).is_err());
         assert_eq!(fs::read_to_string(dir.join(BACKUP)).unwrap(), original);
+    }
+    #[test]
+    fn schema_one_repairs_missing_and_duplicate_chat_ids_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let chat = Chat::new(dir.into());
+        let original = chat.id;
+        let saved = Snapshot {
+            chats: vec![chat; 4],
+            active: 2,
+            ..Default::default()
+        };
+        let mut data = serde_json::to_value(saved).unwrap();
+        data["chats"][1].as_object_mut().unwrap().remove("id");
+        data["chats"][2]["draft"] = "selected duplicate".into();
+        data["chats"][3]["id"] = ChatId::nil().to_string().into();
+        let envelope = serde_json::json!({"schema":1,"data":data});
+        fs::write(dir.join("sessions.json"), envelope.to_string()).unwrap();
+        let migrated = load(dir).unwrap();
+        let ids = |s: &Snapshot| s.chats.iter().map(|chat| chat.id).collect::<Vec<_>>();
+        let assigned = ids(&migrated);
+        assert_eq!(assigned[0], original);
+        assert!(!assigned.contains(&ChatId::nil()));
+        assert_eq!(
+            assigned
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            4
+        );
+        write(dir, &migrated).unwrap();
+        let reopened = load(dir).unwrap();
+        assert_eq!(ids(&reopened), assigned);
+        assert_eq!(reopened.chats[reopened.active].draft, "selected duplicate");
     }
     #[test]
     fn legacy_ultracode_migrates_without_consent() {
@@ -364,7 +456,7 @@ mod tests {
         let dir = tmp.path();
         let mut chat = Chat::new(dir.to_owned());
         chat.draft = "unsent fixture".into();
-        chat.session.policy = Policy::Inspect;
+        chat.session.policy = Policy::Manual;
         chat.session.submit("task".into(), None);
         let proposal = serde_json::json!({"molt":"shell","command":"echo fixture","timeout_s":2});
         let frame = serde_json::json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":proposal.to_string()});
@@ -381,8 +473,11 @@ mod tests {
         manage(dir, Task::Backup(saved)).unwrap();
         let (_, copies) = manage(dir, Task::Recover).unwrap();
         let copy = &copies[0];
-        assert!(copy.trashed && copy.archived && copy.session.review().is_none());
-        assert_eq!(copy.session.policy, Policy::Ask);
+        assert_ne!(copy.id, chat.id);
+        let (_, more) = manage(dir, Task::Recover).unwrap();
+        assert_ne!(copy.id, more[0].id);
+        assert!(copy.trashed && copy.settled && copy.session.review().is_none());
+        assert_eq!(copy.session.policy, Policy::Manual);
         assert!(copy.session.usage.is_empty());
         assert_eq!(copy.draft, "unsent fixture");
         let (note, _) = manage(dir, Task::Export(Box::new(chat))).unwrap();
@@ -395,6 +490,55 @@ mod tests {
         assert_eq!(fs::read(dir.join("sessions.json")).unwrap(), original);
     }
     #[test]
+    fn retired_preview_snapshot_keeps_history_default_and_draft_without_dispatch() {
+        use crate::provider::{Consent, Protocol};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let mut chat = Chat::new(dir.clone());
+        chat.draft = "private draft".into();
+        chat.session.submit("old conversation".into(), None);
+        chat.session.meter.details.cli_calls = 3;
+        let mut data = serde_json::to_value(Snapshot {
+            chats: vec![chat],
+            ..Default::default()
+        })
+        .unwrap();
+        let legacy = serde_json::json!({"provider":{"ChatGPT":3},"id":"gpt-5.4","effort":"auto"});
+        data["prefs"]["model"] = legacy.clone();
+        data["prefs"]["favorites"] = serde_json::json!([legacy]);
+        data["chats"][0]["session"]["model"] = legacy;
+        fs::write(
+            dir.join("sessions.json"),
+            serde_json::to_vec(&serde_json::json!({"schema":1,"data":data})).unwrap(),
+        )
+        .unwrap();
+        let mut saved = load(&dir).unwrap();
+        assert_eq!(saved.prefs.model.provider, Provider::ChatGPT(3));
+        assert!(!saved.prefs.enabled(&saved.prefs.model));
+        let session = &mut saved.chats[0].session;
+        assert_eq!(session.model, saved.prefs.model);
+        for grant in [None, Some(Consent::Direct(Protocol::OpenAI))] {
+            assert!(
+                session
+                    .submit("don't send".into(), grant)
+                    .run_with(&std::sync::atomic::AtomicBool::new(false), |_, _| panic!(
+                        "legacy inference"
+                    ))
+                    .is_err()
+            );
+        }
+        assert_eq!(session.history.len(), 1);
+        assert_eq!(session.history[0].text, "old conversation");
+        write(&dir, &saved).unwrap();
+        let restored = load(&dir).unwrap();
+        assert_eq!(restored.chats[0].draft, "private draft");
+        assert_eq!(restored.chats[0].session.meter.details.cli_calls, 3);
+        assert_eq!(
+            serde_json::to_value(restored.prefs.favorites[0].provider).unwrap(),
+            serde_json::json!({"ChatGPT":3})
+        );
+    }
+    #[test]
     fn restore_drafts_not_authority() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap();
@@ -403,8 +547,7 @@ mod tests {
         let mut chat = Chat::new(dir.clone());
         chat.draft = "draft".into();
         chat.pinned = true;
-        chat.session.policy = Policy::Inspect;
-        chat.session.model.provider = Provider::Studio;
+        chat.session.policy = Policy::Manual;
         chat.session.submit("task".into(), None);
         let cmd = serde_json::json!({"molt":"shell","command":"echo test","timeout_s":10});
         let c = serde_json::json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":cmd.to_string()});
@@ -420,7 +563,7 @@ mod tests {
         assert!(c.pinned);
         assert_eq!(c.draft, "draft");
         assert!(c.session.approve(1).is_none());
-        assert_eq!(c.session.policy, Policy::Ask);
+        assert_eq!(c.session.policy, Policy::Manual);
         assert_eq!(c.session.history[0].text, "task");
         fs::write(dir.join("sessions.json"), "bad").unwrap();
         assert!(Store::open(&dir, Context::default()).is_err());

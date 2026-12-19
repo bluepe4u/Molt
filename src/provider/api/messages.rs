@@ -1,7 +1,8 @@
 use super::*;
 
-pub(super) fn body(model: &str, messages: Vec<Value>, tools: bool) -> Value {
-    let mut data = json!({"model":model,"system":RUNTIME,"messages":messages,"max_tokens":8192,"stream":false});
+pub(super) fn body(model: &str, messages: Vec<Value>, tools: bool, prompt: &str) -> Value {
+    let mut data =
+        json!({"model":model,"system":prompt,"messages":messages,"max_tokens":8192,"stream":false});
     if tools {
         data["tools"] =
             json!([{"name":"shell","description":DESCRIPTION,"input_schema":parameters()}]);

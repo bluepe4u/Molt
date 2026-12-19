@@ -30,7 +30,7 @@ fn edit_script(json: &str) -> String {
 }
 fn edit(s: &mut Session, json: &str) -> Job {
     proposed(s, "unabridged task", &edit_script(json));
-    let call = s.meter.calls;
+    let call = s.review().unwrap().call;
     let action = s.approve(call).unwrap();
     assert!(action.running_shell());
     assert!(s.approve(call).is_none());
@@ -143,5 +143,208 @@ fn working_views_are_isolated_and_tool_shaped_text_stays_data() {
         assert!(session.receive(result).is_none());
         assert!(session.review().is_none());
         assert!(session.history.last().unwrap().role == Role::Assistant);
+    }
+}
+
+#[test]
+fn denial_with_feedback_never_runs_and_uses_the_same_turn_budget() {
+    let root = tempfile::tempdir().unwrap();
+    let mut s = session(root.path());
+    let script = "echo forbidden > marker";
+    proposed(&mut s, "task", script);
+    let stop = AtomicBool::new(false);
+    for call in 1..=32 {
+        assert_eq!(s.review().unwrap().call, call);
+        assert!(s.deny_with(call - 1, "stale").is_none());
+        assert!(s.edit(call - 1, "echo stale".into()).is_err());
+        assert!(s.deny_with(call, "  ").is_none());
+        let next = s.deny_with(call, "avoid writes");
+        assert!(s.approve(call).is_none() && s.review().is_none());
+        if call == 32 {
+            assert!(next.is_none());
+            assert!(s.history.last().unwrap().text.contains("Step limit"));
+            break;
+        }
+        let job = next.unwrap();
+        assert!(!job.running_shell());
+        let reply = job.run_with(&stop, |req, _| {
+            assert_eq!(req.input.calls_left, 31 - call);
+            let items = &req.input.history;
+            assert_eq!(items[items.len() - 2].text, format!("Not run: {script}"));
+            let result = items.last().unwrap();
+            assert!(result.role == Role::Output);
+            assert_eq!(result.text, "Denied by the user: avoid writes");
+            Ok(Completion::shell(script.into(), 5))
+        });
+        assert!(s.receive(reply).is_none());
+    }
+    assert_eq!(s.meter.calls, 32);
+    assert!(!root.path().join("marker").exists());
+}
+
+#[test]
+fn saving_an_edit_only_replaces_the_review_and_invalidates_old_decisions() {
+    let root = tempfile::tempdir().unwrap();
+    let mut s = session(root.path());
+    proposed(&mut s, "task", "echo forbidden > original");
+    let first = s.review().unwrap().call;
+    for bad in [
+        " \t",
+        "echo \u{202e}hidden",
+        "echo hi\u{200b}",
+        &"a".repeat(8193),
+    ] {
+        assert!(s.edit(first, bad.into()).is_err());
+        assert_eq!(s.review().unwrap().command, "echo forbidden > original");
+    }
+    let script = "echo 'changed **literally**'\necho approved > marker  ";
+    let second = s.edit(first, "echo intermediate".into()).unwrap();
+    let current = s.edit(second, script.into()).unwrap();
+    for stale in [first, second] {
+        assert!(s.approve(stale).is_none());
+        assert!(s.deny_with(stale, "obsolete").is_none());
+        assert!(s.edit(stale, "echo wrong".into()).is_err());
+    }
+    let p = s.review().unwrap();
+    assert!(p.edited && p.call == current && p.timeout_s == 5);
+    assert_eq!(p.command, script);
+    assert_eq!(s.history.len(), 1);
+    let snapshot = serde_json::to_string(&s).unwrap();
+    assert!(!snapshot.contains("marker"));
+    let mut restored: Session = serde_json::from_str(&snapshot).unwrap();
+    assert!(restored.review().is_none() && restored.approve(current).is_none());
+    let marker = root.path().join("marker");
+    assert!(!marker.exists());
+    let job = s.approve(current).unwrap();
+    assert!(job.running_shell() && s.approve(current).is_none());
+    let stop = AtomicBool::new(false);
+    let follow = s.receive(job.run(&stop)).unwrap();
+    assert!(marker.exists() && !root.path().join("original").exists());
+    assert!(
+        s.history
+            .iter()
+            .any(|e| e.role == Role::Notice && e.text.contains("edited by the user"))
+    );
+    let reply = follow.run_with(&stop, |req, _| {
+        assert_eq!(req.input.calls_left, 30);
+        let items = &req.input.history;
+        let command = &items[items.len() - 2];
+        assert!(command.role == Role::Command && command.text == script);
+        let output = &items.last().unwrap().text;
+        let actual = output
+            .strip_prefix(&format!(
+                "The user edited the script before running it:\n{script}\n"
+            ))
+            .unwrap();
+        assert!(actual.contains("changed **literally**"));
+        Ok(Completion::shell(script.into(), 5))
+    });
+    assert!(s.receive(reply).is_none());
+    assert!(s.approve(current).is_none());
+    assert!(!s.review().unwrap().edited);
+    s.end("Denied".into());
+    assert!(s.review().is_none() && s.fork().is_some());
+}
+
+#[test]
+fn chat_only_omits_project_context_even_after_a_native_read() {
+    use molt::agent::Policy;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    std::fs::write(root.join("a.txt"), "PROJECT-MARKER").unwrap();
+    let stop = AtomicBool::new(false);
+    let mut s = session(&root);
+    s.policy = Policy::Plan;
+    let job = s.submit("old attachment".into(), None);
+    let reply = job.run_with(&stop, |req, _| {
+        assert!(req.input.native_reads);
+        Ok(Completion::shell("cat a.txt".into(), 5))
+    });
+    let read = s.receive(reply).unwrap();
+    assert!(!read.running_shell() && s.review().is_none());
+    let next = s.receive(read.run(&stop)).unwrap();
+    let reply = next.run_with(&stop, |req, _| {
+        assert_eq!(req.input.history.last().unwrap().text, "PROJECT-MARKER");
+        Completion::answer("PROJECT-MARKER echoed".into())
+    });
+    assert!(s.receive(reply).is_none());
+    s.policy = Policy::ChatOnly;
+    let preview = s.preview_with_reads("new question", true).unwrap();
+    for private in [
+        "old attachment",
+        "PROJECT-MARKER",
+        "a.txt",
+        root.file_name().unwrap().to_str().unwrap(),
+    ] {
+        assert!(!preview.contains(private));
+    }
+    let first = s.submit_with_reads("new question".into(), None, true);
+    let reply = first.run_with(&stop, |req, _| {
+        assert!(!req.input.native_reads && req.input.cwd.is_empty());
+        assert_ne!(req.cwd, root);
+        assert_eq!(req.input.history.len(), 1);
+        assert!(req.input.memory.is_none());
+        Completion::answer("new answer".into())
+    });
+    assert!(s.receive(reply).is_none());
+    let second = s.submit("follow up".into(), None);
+    let reply = second.run_with(&stop, |req, _| {
+        assert_eq!(req.input.history.len(), 3);
+        Ok(Completion::shell("cat a.txt".into(), 5))
+    });
+    assert!(s.receive(reply).is_none());
+    assert!(s.review().is_none() && s.approve(s.meter.calls).is_none());
+}
+
+#[test]
+fn manual_near_misses_still_need_exact_review_and_reads_cancel() {
+    let root = tempfile::tempdir().unwrap();
+    let mut s = session(root.path());
+    for script in [
+        "cat a; rm b",
+        "grep -rn x $(pwd)",
+        "git diff --output=f",
+        "git -c alias.foo=!sh foo",
+        "cat .env",
+        "git status --short && pwd",
+    ] {
+        let job = s.submit_with_reads("task".into(), None, true);
+        let reply = job.run_with(&AtomicBool::new(false), |req, _| {
+            assert!(req.input.native_reads);
+            Ok(Completion::shell(script.into(), 3))
+        });
+        assert!(s.receive(reply).is_none());
+        assert_eq!(s.review().unwrap().command, script);
+        s.end("Denied".into());
+        assert!(s.approve(s.meter.calls).is_none());
+    }
+    let job = s.submit_with_reads("task".into(), None, true);
+    let reply = job.run_with(&AtomicBool::new(false), |_, _| {
+        Ok(Completion::shell("git status --short".into(), 3))
+    });
+    let read = s.receive(reply).unwrap();
+    assert!(!read.running_shell());
+    let result = read.run(&AtomicBool::new(true));
+    assert!(result.is_err() && s.receive(result).is_none());
+    assert!(s.review().is_none());
+}
+
+#[test]
+fn switching_modes_cannot_enable_a_late_proposal() {
+    use molt::agent::Policy;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path());
+    for (before, after, script) in [
+        (Policy::ChatOnly, Policy::Plan, "pwd"),
+        (Policy::Plan, Policy::Manual, "echo test"),
+    ] {
+        s.policy = before;
+        let job = s.submit("task".into(), None);
+        let reply = job.run_with(&AtomicBool::new(false), |_, _| {
+            Ok(Completion::shell(script.into(), 5))
+        });
+        s.policy = after;
+        assert!(s.receive(reply).is_none());
+        assert!(s.review().is_none() && s.approve(s.meter.calls).is_none());
     }
 }

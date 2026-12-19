@@ -20,6 +20,13 @@ pub enum Protocol {
     Gemini,
 }
 impl Protocol {
+    pub(super) fn default_reviewer(self) -> &'static str {
+        match self {
+            Self::Anthropic => "claude-haiku-5-5",
+            Self::OpenAI => "gpt-6-luna",
+            Self::Gemini => "gemini-3.5-flash-lite",
+        }
+    }
     pub const ALL: [Self; 3] = [Self::Anthropic, Self::OpenAI, Self::Gemini];
     pub fn name(self) -> &'static str {
         match self {
@@ -78,10 +85,8 @@ pub(super) fn valid_id(id: &str) -> bool {
 
 // Opaque replay state belongs to a real result only. Never serialize it to disk
 // or to the editable transcript, and never accept a raw message as a replay.
-#[derive(Clone, Debug)]
-pub(crate) struct NativeCall(Arc<Replay>);
 #[derive(Debug)]
-struct Replay {
+pub(crate) struct Replay {
     model: Model,
     args: Args,
     correlation: Correlation,
@@ -140,7 +145,7 @@ fn parameters() -> Value {
 const DESCRIPTION: &str = "Propose one script for the indicated shell in the working directory.";
 const INVALID: &str =
     "Expected one complete API answer or a single valid shell call. No command was approved.";
-fn check_id(id: &str) -> Result<(), String> {
+pub(super) fn check_id(id: &str) -> Result<(), String> {
     if id.is_empty() || id.len() > 256 || !id.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(INVALID.into());
     }
@@ -148,7 +153,7 @@ fn check_id(id: &str) -> Result<(), String> {
 }
 fn shell(model: &Model, args: Args, correlation: Correlation) -> Completion {
     let mut reply = Completion::shell(args.command.clone(), args.timeout_s);
-    reply.native_call = Some(NativeCall(Arc::new(Replay {
+    reply.native_call = Some(NativeCall::Api(Arc::new(Replay {
         model: model.clone(),
         args,
         correlation,
@@ -167,7 +172,7 @@ fn history(protocol: Protocol, model: &Model, input: &Input) -> Vec<Value> {
     let mut messages = Vec::new();
     let mut entries = input.history.iter().peekable();
     while let Some(item) = entries.next() {
-        if let Some(NativeCall(call)) = &item.native_call
+        if let Some(NativeCall::Api(call)) = &item.native_call
             && call.model == *model
             && item.role == Role::Command
             && let Some(output) = entries.next_if(|e| e.role == Role::Output)
@@ -193,7 +198,7 @@ fn history(protocol: Protocol, model: &Model, input: &Input) -> Vec<Value> {
             messages.push(message(protocol, false, &json!(item).to_string()));
         }
     }
-    let runtime = json!({"mode":input.mode,"shell":input.shell,"cwd":input.cwd,"memory":input.memory,"meter":input.meter,"calls_left":input.calls_left});
+    let runtime = json!({"mode":input.mode,"native_reads":input.native_reads,"shell":input.shell,"cwd":input.cwd,"memory":input.memory,"meter":input.meter,"calls_left":input.calls_left});
     messages.push(message(
         protocol,
         false,
@@ -204,15 +209,23 @@ fn history(protocol: Protocol, model: &Model, input: &Input) -> Vec<Value> {
 fn encode(
     protocol: Protocol,
     model: &Model,
-    input: &Input,
+    request: &Request<'_>,
     streaming: bool,
 ) -> Result<Vec<u8>, String> {
-    let messages = history(protocol, model, input);
-    let tools = input.mode != Policy::Plan.label();
+    let (prompt, messages, tools) = if request.review.is_some() {
+        let text = std::str::from_utf8(&request.encoded).map_err(|_| INVALID)?;
+        (REVIEW, vec![message(protocol, false, text)], false)
+    } else {
+        (
+            RUNTIME,
+            history(protocol, model, request.input),
+            request.input.mode != Policy::ChatOnly.label(),
+        )
+    };
     let mut data = match protocol {
-        Protocol::Anthropic => messages::body(&model.id, messages, tools),
-        Protocol::OpenAI => responses::body(&model.id, messages, tools),
-        Protocol::Gemini => gemini::body(messages, tools),
+        Protocol::Anthropic => messages::body(&model.id, messages, tools, prompt),
+        Protocol::OpenAI => responses::body(&model.id, messages, tools, prompt),
+        Protocol::Gemini => gemini::body(messages, tools, prompt),
     };
     if streaming && protocol != Protocol::Gemini {
         data["stream"] = true.into();
@@ -245,29 +258,27 @@ pub(super) fn ask(
         return Err("API destination not confirmed.".into());
     }
     let protocol = model.provider.protocol().ok_or("No native API selected")?;
-    let body = encode(protocol, model, request.input, sink.is_some())?;
+    let body = encode(protocol, model, &request, sink.is_some())?;
     let text = match model.provider {
         Provider::Direct(p) => hosted::send(p, &model.id, body, stop, sink)?,
         Provider::Api(g) => transport::gateway(g, &model.id, body, stop, sink)?,
         _ => return Err("No native API selected".into()),
     };
     let reply = decode(protocol, model, &text)?;
-    if let Some(call) = &reply.native_call
+    if let Some(NativeCall::Api(call)) = &reply.native_call
         && let Some(id) = call.id()
         && request.input.history.iter().any(|entry| {
-            entry
-                .native_call
-                .as_ref()
-                .is_some_and(|old| old.0.model == *model && old.id() == Some(id))
+            matches!(&entry.native_call, Some(NativeCall::Api(old))
+                if old.model == *model && old.id() == Some(id))
         })
     {
         return Err("API repeated a tool call ID. No new command was approved.".into());
     }
     Ok(reply)
 }
-impl NativeCall {
+impl Replay {
     fn id(&self) -> Option<&str> {
-        match &self.0.correlation {
+        match &self.correlation {
             Correlation::Messages { id, .. } | Correlation::Responses { call_id: id, .. } => {
                 Some(id)
             }
@@ -387,7 +398,7 @@ mod tests {
         let saved = serde_json::to_string(&s).unwrap();
         assert!(!saved.contains("private-signature") && !saved.contains("internal reasoning"));
         job.run_with(&AtomicBool::new(false), |req, _| {
-            let data: Value = serde_json::from_slice(&encode(p, &m, req.input, false)?).unwrap();
+            let data: Value = serde_json::from_slice(&encode(p, &m, &req, false)?).unwrap();
             assert_eq!(
                 data["messages"][1]["content"][0]["signature"],
                 "private-signature"

@@ -7,7 +7,8 @@ use crate::{
 use std::sync::mpsc;
 
 struct TurnCheck {
-    chat: usize,
+    delivery: Delivery,
+    chat: ChatId,
     model: Model,
     reply: mpsc::Receiver<Result<Tier, String>>,
     result: Option<Result<Tier, String>>,
@@ -15,23 +16,20 @@ struct TurnCheck {
 #[derive(Default)]
 pub(crate) struct Overlay {
     pub(crate) anchor: Option<Rect>,
-    pub(crate) session: Option<usize>,
+    pub(crate) session: Option<ChatId>,
+    pub(super) targets: Vec<ChatId>,
     viewport: Option<Rect>,
+    pub(super) input_initialized: bool,
     turn: Option<TurnCheck>,
     pub(crate) cursor: usize,
-    pub(super) direct: Option<super::direct::DirectForm>,
-    pub(super) api: Option<super::settings::ApiForm>,
+    pub(super) models: setup::ModelPage,
     pub(super) data: Option<super::settings::DataAction>,
     pub(super) plans: super::plans::Panel,
-    pub(super) codex: super::settings::CodexPanel,
-    pub(crate) connections: bool,
-    pub(crate) connection: Option<usize>,
-    pub(crate) network: bool,
 }
 impl Overlay {
     pub(crate) fn shutdown(&mut self) {
         self.plans.shutdown();
-        self.codex.shutdown();
+        self.models = Default::default();
     }
 }
 fn action(ui: &mut Ui, kind: Icon, label: &str) -> Response {
@@ -39,9 +37,7 @@ fn action(ui: &mut Ui, kind: Icon, label: &str) -> Response {
     let (r, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 31.), Sense::click());
     named_button(ui, &hit, label);
     let p = ui.painter();
-    if hit.hovered() {
-        p.rect_filled(r, 7., c.hover);
-    }
+    row_fill(ui, &hit, false);
     let danger = matches!(kind, Icon::Trash);
     icon(
         p,
@@ -61,6 +57,7 @@ fn action(ui: &mut Ui, kind: Icon, label: &str) -> Response {
 impl Molt {
     pub(crate) fn pick_folder(&mut self) {
         if let Some(dir) = rfd::FileDialog::new()
+            .set_title("Choose a project for Molt")
             .set_directory(self.session().cwd())
             .pick_folder()
         {
@@ -72,19 +69,30 @@ impl Molt {
     }
     pub(crate) fn dialog_ui(&mut self, ctx: &Context, dialog: Dialog) {
         let c = self.palette();
+        // Escape belongs to the innermost popup first. Otherwise close before
+        // any text-field shortcut or confirmation can process this input.
+        if !Popup::is_any_open(ctx)
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.dismiss_dialog();
+            ctx.request_repaint();
+            return;
+        }
         let screen = ctx.content_rect();
         let settings = dialog == Dialog::Settings;
         let (w, h): (f32, f32) = match dialog {
             Dialog::Settings => (1120., 800.),
             Dialog::Search => (650., 620.),
-            Dialog::ConfirmTurn => (450., 410.),
-            Dialog::Model => (340., 460.),
+            Dialog::ConfirmTurn => (470., 490.),
+            Dialog::Boundaries => (420., 330.),
+            Dialog::Model => ((screen.width() * 0.32).clamp(340., 420.), 520.),
             Dialog::Project => (320., 260.),
             Dialog::Plan => (346., 458.),
-            Dialog::Policy => (360., 310.),
-            Dialog::Rename => (325., 130.),
+            Dialog::Policy => (390., 500.),
+            Dialog::Rename => (325., 160.),
+            Dialog::Snooze => (260., 220.),
             Dialog::Actions => (272., 278.),
-            Dialog::Session => (215., 253.),
+            Dialog::Session => (242., 360.),
         };
         let width = w.min(screen.width() - 36.);
         let height = h.min(screen.height() - 36.);
@@ -98,9 +106,7 @@ impl Molt {
                 .replace(screen)
                 .is_some_and(|was| was != screen)
             {
-                self.overlay = Default::default();
-                self.dialog = None;
-                self.focus = true;
+                self.dismiss_dialog();
                 ctx.request_repaint();
                 return;
             }
@@ -169,22 +175,31 @@ impl Molt {
             if dialog == Dialog::Model {
                 let locked = !self.session().history.is_empty();
                 let reduced = self.reduced();
-                if let Some(picked) = self.picker.controls(
+                let choice = self.picker.controls(
                     ui,
                     &old_model,
                     locked,
                     &mut self.prefs,
-                    limit - 14.,
+                    limit - 2. * pad - 2. - picker::MANAGE_HEIGHT,
                     reduced,
-                ) && picked.valid()
+                );
+                if picker::manage(ui, locked, c) {
+                    self.open_models();
+                } else if let Some(picked) = choice
+                    && self.prefs.enabled(&picked)
                     && (!locked || picked.provider == old_model.provider)
                 {
-                    let session = &mut self.chats[self.active].session;
-                    if picked.provider != old_model.provider && session.policy == Policy::Inspect {
-                        session.policy = Policy::Ask;
+                    let session = &mut self.chats[&self.active].session;
+                    if picked.provider != old_model.provider
+                        && matches!(session.policy, Policy::Auto)
+                    {
+                        session.policy = Policy::Manual;
                     }
                     let toggled =
                         picked.ultracode != old_model.ultracode && picked.id == old_model.id;
+                    if self.setup.blocked(picked.provider).is_none() {
+                        self.setup.first_run = false;
+                    }
                     self.prefs.remember(&picked);
                     session.model = picked;
                     if !toggled {
@@ -197,16 +212,21 @@ impl Molt {
             ScrollArea::vertical()
                 .max_height(limit - 24.)
                 .auto_shrink([false, true])
-                .show(ui, |ui| {
+                .show_named(ui, "dialog", |ui| {
                     ui.set_max_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 3.;
                     self.menu_content(ui, dialog);
                 });
         });
-        if response.should_close() && self.dialog == Some(dialog) {
-            self.overlay = Default::default();
-            self.dialog = None;
-            self.focus = true;
+        if self.dialog == Some(dialog)
+            && (response.response.should_close()
+                || (!response.any_popup_open && response.backdrop_response.clicked()))
+        {
+            self.dismiss_dialog();
+        }
+        if self.dialog != Some(dialog) {
+            Popup::close_all(ctx);
+            ctx.request_repaint();
         }
         if self.prefs.light != old_prefs.light {
             style(ctx, self.prefs.light);
@@ -215,10 +235,12 @@ impl Molt {
             self.dirty();
         }
     }
-    pub(super) fn start_turn_check(&mut self, ctx: &Context) {
+    pub(super) fn start_turn_check(&mut self, ctx: &Context, delivery: Delivery) {
         let (tx, rx) = mpsc::channel();
         let cwd = self.session().cwd().to_owned();
+        let isolated = self.session().policy == Policy::ChatOnly;
         self.overlay.turn = Some(TurnCheck {
+            delivery,
             chat: self.active,
             model: self.session().model.clone(),
             reply: rx,
@@ -229,7 +251,14 @@ impl Molt {
             return;
         }
         std::thread::spawn(move || {
-            let _ = tx.send(provider::check_tier(&cwd));
+            let result = if isolated {
+                tempfile::tempdir()
+                    .map_err(|e| e.to_string())
+                    .and_then(|dir| provider::check_tier(dir.path()))
+            } else {
+                provider::check_tier(&cwd)
+            };
+            let _ = tx.send(result);
             ctx.request_repaint();
         });
     }
@@ -243,7 +272,7 @@ impl Molt {
             return;
         };
         if check.chat != self.active
-            || check.model != self.chats[self.active].session.model
+            || check.model != self.chats[&self.active].session.model
             || check.model.authorized(None)
         {
             ui.close();
@@ -259,7 +288,27 @@ impl Molt {
             };
         }
         ui.label(RichText::new(check.model.label()).size(17.).strong());
+        match check.delivery {
+            Delivery::Queued => {
+                let Some(text) = self.chats[&self.active].queued.as_deref() else {
+                    ui.close();
+                    return;
+                };
+                ui.label(format!("Queued: {}", shorten(text, 64)))
+                    .on_hover_text(text);
+            }
+            Delivery::Background => {
+                ui.label("Send in the background and open a new chat.");
+            }
+            Delivery::Here => (),
+        }
         ui.add_space(6.);
+        if self.chats[&self.active].session.policy == Policy::Auto {
+            let route = check.model.provider;
+            if let Some(reviewer) = route.reviewer(self.prefs.reviewer_id(route)) {
+                ui.label(format!("Includes up to 32 extra auto-review calls to {} on this connection. Shares your messages, boundaries and proposed scripts. Approved scripts run without asking.", reviewer.id));
+            }
+        }
         let ultra = check.model.ultracode;
         if ultra {
             ui.strong(format!(
@@ -278,7 +327,7 @@ impl Molt {
                     "Reasoning: {} · Separate API billing",
                     effort_name(&check.model.effort)
                 ));
-                ui.label("Send the working context, attachments and subsequent tool results with your saved API key? This does not use your subscription. Up to 32 requests for this turn; no spending cap.");
+                ui.label("Send the working context, attachments and subsequent tool results with your saved API key? This does not use your subscription. Up to 32 agent requests for this turn; no spending cap.");
                 ui.weak("Each shell script still needs its own approval.");
                 Some((Consent::Direct(p), "Send via direct API"))
             }
@@ -289,7 +338,7 @@ impl Molt {
                 ));
                 ui.monospace(format!("http://127.0.0.1:{}", gateway.port));
                 ui.label("Send this chat’s working context, attachments and subsequent tool results to this gateway? The gateway controls upstream routing and charges. This is not a subscription request.");
-                ui.weak("Allow this message and its follow-ups only (up to 32 requests). Each shell script still needs its own approval.");
+                ui.weak("Allow this message and its follow-ups only (up to 32 agent requests). Each shell script still needs its own approval.");
                 Some((Consent::Api(gateway), "Send via API this turn"))
             }
             _ if !check.model.is_fable() => Some((Consent::Workflows(None), "Allow for this turn")),
@@ -333,30 +382,39 @@ impl Molt {
         ui.add_space(12.);
         let mut confirmed = None;
         ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some((consent, label)) = action
-                    && ui
-                        .add(
-                            Button::new(RichText::new(label).font(bold(13.)).color(COAL))
-                                .fill(CORAL)
-                                .corner_radius(8.)
-                                .min_size(vec2(126., 32.)),
-                        )
-                        .clicked()
-                {
-                    confirmed = Some(consent);
-                }
-                if ui
-                    .add_sized([75., 32.], Button::new("Cancel").corner_radius(8.))
-                    .clicked()
-                {
-                    ui.close();
-                }
+            // Keep Cancel first even as the asynchronously checked offer changes.
+            let offer = action.map_or(0., |(_, label)| {
+                let size = ui
+                    .painter()
+                    .layout_no_wrap(label.into(), bold(13.), COAL)
+                    .size();
+                (size.x + 2. * ui.spacing().button_padding.x).max(126.)
+                    + ui.spacing().item_spacing.x
             });
+            ui.add_space((ui.available_width() - 75. - offer).max(0.));
+            if ui
+                .add_sized([75., 32.], Button::new("Cancel").corner_radius(8.))
+                .clicked()
+            {
+                ui.close();
+            }
+            if let Some((consent, label)) = action
+                && ui
+                    .add(
+                        Button::new(RichText::new(label).font(bold(13.)).color(COAL))
+                            .fill(CORAL)
+                            .corner_radius(8.)
+                            .min_size(vec2(126., 32.)),
+                    )
+                    .clicked()
+            {
+                confirmed = Some(consent);
+            }
         });
         if let Some(consent) = confirmed {
+            let delivery = check.delivery;
             self.overlay.turn = None;
-            self.send_draft(ui.ctx(), Some(consent));
+            self.send_message(ui.ctx(), self.active, delivery, Some(consent));
             ui.close();
         }
     }
@@ -364,9 +422,7 @@ impl Molt {
         match dialog {
             Dialog::ConfirmTurn => self.turn_dialog(ui),
             Dialog::Project => {
-                ui.add_enabled_ui(false, |ui| {
-                    item(ui, "Conversation", "Its own folder  ·  Preview", false);
-                });
+                ui.label(RichText::new("Start a conversation in").font(bold(13.)));
                 for path in self.projects() {
                     if item(
                         ui,
@@ -387,13 +443,34 @@ impl Molt {
             }
             Dialog::Policy => {
                 ui.weak("Command approvals");
-                for mode in [Policy::Ask, Policy::Plan, Policy::Inspect] {
-                    if item(ui, mode.label(), "", self.session().policy == mode).clicked() {
-                        self.chats[self.active].session.policy = mode;
+                for mode in [Policy::Manual, Policy::Auto, Policy::Plan, Policy::ChatOnly] {
+                    if item(ui, mode.label(), "", self.session().policy == mode).clicked()
+                        && !self.running(self.active)
+                    {
+                        self.chats[&self.active].session.policy = mode;
+                        if mode == Policy::Auto {
+                            self.chats[&self.active].checkpoint = true;
+                        }
                         self.dirty();
                         ui.close();
                     }
-                    ui.add(Label::new(RichText::new(mode.description()).weak()).wrap());
+                    ui.add(
+                        Label::new(RichText::new(mode.description(self.prefs.share_reads)).weak())
+                            .wrap(),
+                    );
+                    if mode == Policy::Auto {
+                        let route = self.session().model.provider;
+                        if let Some(reviewer) = route.reviewer(self.prefs.reviewer_id(route)) {
+                            ui.weak(format!(
+                                "{} · {} · Edit boundaries in the conversation menu.",
+                                route.name(),
+                                reviewer.id
+                            ));
+                        }
+                        if route == provider::Provider::Ollama {
+                            ui.colored_label(CORAL, "Small local models are weak reviewers.");
+                        }
+                    }
                 }
                 ui.separator();
                 ui.weak("Approval covers the entire script, including child processes. Molt is not a sandbox.");
@@ -409,6 +486,16 @@ impl Molt {
                 }
             }
             Dialog::Actions => {
+                let cwd = self.session().cwd();
+                ui.add(Label::new(name_galley(
+                    ui.painter(),
+                    &folder(cwd),
+                    ui.available_width(),
+                    bold(13.),
+                    self.palette().ink,
+                )))
+                .on_hover_text(cwd.display().to_string());
+                ui.separator();
                 for (kind, label, view) in [
                     (Icon::Folder, "Files", View::Files(Default::default())),
                     (Icon::File, "Changes", View::Changes),
@@ -421,23 +508,105 @@ impl Molt {
                         ui.close();
                     }
                 }
-                ui.separator();
-                ui.add_enabled_ui(false, |ui| {
-                    item(ui, "Open in editor    ·    Preview", "", false);
-                    item(ui, "Project scripts…    ·    Preview", "", false);
+            }
+            Dialog::Snooze => {
+                let ids = &self.overlay.targets;
+                if ids.len() == 1 {
+                    ui.add(Label::new(self.chats[&ids[0]].title()).truncate());
+                } else {
+                    ui.strong(format!("Snooze {} chats", ids.len()));
+                }
+                ui.weak("Returns to Needs you after…");
+                for (label, hours) in [
+                    ("1 hour", 1),
+                    ("4 hours", 4),
+                    ("1 day", 24),
+                    ("1 week", 168),
+                ] {
+                    if ui
+                        .add_enabled(
+                            self.can_defer(ids),
+                            Button::new(label).min_size(vec2(ui.available_width(), 30.)),
+                        )
+                        .clicked()
+                    {
+                        self.defer_chats(ids.clone(), Some(crate::now() + hours * 3600));
+                        ui.close();
+                        break;
+                    }
+                }
+            }
+            Dialog::Boundaries => {
+                let idx = self.overlay.session.unwrap_or(self.active);
+                ui.strong("Auto review boundaries");
+                ui.weak("One restriction per line. Sent only to the reviewer for this conversation. These are instructions, not a sandbox.");
+                let editor = ui.add(
+                    TextEdit::multiline(&mut self.search)
+                        .desired_rows(7)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Do not change dependencies"),
+                );
+                let editor = named_input(editor, "Auto review boundaries");
+                if !std::mem::replace(&mut self.overlay.input_initialized, true) {
+                    editor.request_focus();
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(!self.running(idx), Button::new("Save boundaries"))
+                        .clicked()
+                    {
+                        self.chats[&idx].session.boundaries = self
+                            .search
+                            .lines()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect();
+                        self.dirty();
+                        ui.close();
+                    }
                 });
             }
             Dialog::Rename => {
-                ui.weak("Rename conversation");
+                let count = self.overlay.targets.len();
+                if count > 1 {
+                    ui.strong(format!("Rename {count} chats"));
+                    ui.weak("Names will be numbered in sidebar order.");
+                } else {
+                    ui.weak("Rename conversation");
+                }
                 let input = ui.add(
                     TextEdit::singleline(&mut self.search)
+                        .hint_text(if count == 1 {
+                            shorten(self.chats[&self.overlay.targets[0]].title(), 90)
+                        } else {
+                            String::new()
+                        })
                         .desired_width(f32::INFINITY)
                         .char_limit(90),
                 );
-                input.request_focus();
-                if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
-                    let idx = self.overlay.session.unwrap_or(self.active);
-                    self.chats[idx].title = self.search.trim().into();
+                let input = named_input(input, "Conversation name");
+                let submit = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if !std::mem::replace(&mut self.overlay.input_initialized, true) {
+                    input.request_focus();
+                }
+                let name = self.search.trim();
+                let valid = count <= 1 || !name.is_empty();
+                if ui.add_enabled(valid, Button::new("Save")).clicked() || (valid && submit) {
+                    for (i, id) in self.overlay.targets.iter().enumerate() {
+                        let chat = &mut self.chats[id];
+                        chat.title = if count > 1 {
+                            format!("{name} {}", i + 1)
+                        } else {
+                            name.into()
+                        };
+                        chat.named = !chat.title.is_empty();
+                        chat.updated = crate::now();
+                    }
+                    self.inbox.selected.clear();
                     self.dirty();
                     ui.close();
                 }
@@ -447,45 +616,91 @@ impl Molt {
         }
     }
     fn session_menu(&mut self, ui: &mut Ui) {
-        let idx = self.overlay.session.unwrap_or(self.active);
-        let busy = self.running(idx);
+        let id = self.overlay.session.unwrap_or(self.active);
+        let busy = self.running(id);
+        let chat = &self.chats[&id];
+        ui.add(Label::new(RichText::new(chat.title()).font(bold(13.))).truncate())
+            .on_hover_text(format!(
+                "{}\n{}",
+                chat.title(),
+                chat.session.cwd().display()
+            ));
+        ui.separator();
+        if ui
+            .add_enabled_ui(!busy, |ui| {
+                action(ui, Icon::Shield, "Auto boundaries…").clicked()
+            })
+            .inner
+        {
+            self.open(Dialog::Boundaries);
+            self.overlay.session = Some(id);
+            self.search = self.chats[&id].session.boundaries.join("\n");
+            return;
+        }
         if action(ui, Icon::Pencil, "Rename").clicked() {
             self.open(Dialog::Rename);
-            self.overlay.session = Some(idx);
-            self.search = shorten(self.chats[idx].title(), 90);
+            self.overlay.session = Some(id);
+            self.overlay.targets = vec![id];
+            if self.chats[&id].named {
+                self.search = shorten(&self.chats[&id].title, 90);
+            }
             return;
         }
         if ui
             .add_enabled_ui(
-                !busy && !self.chats[idx].retired && !self.chats[idx].session.history.is_empty(),
-                |ui| action(ui, Icon::Branch, "Fork conversation").clicked(),
+                !busy && !chat.retired && !chat.session.history.is_empty(),
+                |ui| {
+                    action(ui, Icon::Branch, "Fork conversation")
+                        .on_disabled_hover_text(
+                            "Requires a finished conversation in an available folder.",
+                        )
+                        .clicked()
+                },
             )
             .inner
         {
-            self.fork_chat(idx);
+            self.fork_chat(id);
             ui.close();
             return;
         }
-        let chat = &mut self.chats[idx];
-        if action(
-            ui,
-            Icon::Pin,
-            if chat.pinned {
-                "Unpin"
-            } else {
-                "Pin to the top"
-            },
-        )
-        .clicked()
-        {
+        let chat = &mut self.chats[&id];
+        if action(ui, Icon::Pin, if chat.pinned { "Unpin" } else { "Pin" }).clicked() {
             chat.pinned = !chat.pinned;
             self.dirty();
             ui.close();
             return;
         }
-        let archive = ui
-            .add_enabled_ui(!busy, |ui| action(ui, Icon::Archive, "Archive").clicked())
-            .inner;
+        let enabled = !busy && !chat.pinned;
+        let hint = if busy {
+            "Finish the active task or review first."
+        } else {
+            "Unpin this chat first."
+        };
+        if ui
+            .add_enabled_ui(enabled, |ui| {
+                action(ui, Icon::Check, "Settle")
+                    .on_disabled_hover_text(hint)
+                    .clicked()
+            })
+            .inner
+        {
+            self.defer_chats(vec![id], None);
+            ui.close();
+            return;
+        }
+        if ui
+            .add_enabled_ui(enabled, |ui| {
+                action(ui, Icon::Clock, "Snooze")
+                    .on_disabled_hover_text(hint)
+                    .clicked()
+            })
+            .inner
+        {
+            self.open(Dialog::Snooze);
+            self.overlay.session = Some(id);
+            self.overlay.targets = vec![id];
+            return;
+        }
         if action(ui, Icon::Copy, "Copy transcript").clicked() {
             let transcript = chat
                 .session
@@ -500,15 +715,18 @@ impl Molt {
         ui.separator();
         let trash = ui
             .add_enabled_ui(!busy, |ui| {
-                action(ui, Icon::Trash, "Move to Trash").clicked()
+                action(ui, Icon::Trash, "Move to Trash")
+                    .on_disabled_hover_text("Finish the active task or review first.")
+                    .clicked()
             })
             .inner;
-        if !busy && (archive || trash) {
-            chat.trashed = trash;
-            chat.archived = true;
+        if !busy && trash {
+            chat.trashed = true;
+            chat.snoozed_until = None;
+            chat.settled = true;
             chat.pinned = false;
             let cwd = chat.session.cwd().to_owned();
-            if idx == self.active {
+            if id == self.active {
                 self.new_chat(cwd);
             } else {
                 self.dirty();
