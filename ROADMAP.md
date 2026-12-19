@@ -118,6 +118,8 @@ Include a read-only preview of the next model input and attachments. Add recover
 - Check Pip’s raised claw, face and laptop prompt at tab, launcher and Dock sizes on light and dark backgrounds. Verify that opening the app preserves its installed identity and that subdirectory previews use the same favicon.
 - Native development packages: macOS app archive, Debian amd64 and Windows x64 per-user setup. Test the installed payload and file hashes independently of the build checkout. Same-version reinstall is **not** a cross-version upgrade test.
 - Extend command review with feedback and person-edited scripts. Verify on each target that **Deny and continue** sends only a denial result for the proposed call, **Save for review** invalidates old decisions, and only a fresh **Run once** launches the edited script.
+
+- Highlight common Bash and PowerShell hazards in model and local terminal reviews. Verify wrapped labels, hover explanations and screen-reader descriptions at 810 × 580 without changing the literal script or the one-shot decision.
 - Qualify keyboard setup, command review and cancellation, focus visibility, assistive technology, contrast, scaling and reduced motion. Keep publisher signing, notarization, trusted provenance and a real upgrade rehearsal open until verified.
 - [0.8 hosted Mac measurements](docs/performance.md#08-macos-qualification--separate-from-07-results) include matched idle trials and Molt-only synthetic inference. Manual physical-desktop, live provider and matched active inference checks remain open.
 

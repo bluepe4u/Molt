@@ -27,6 +27,8 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 - In command review, enter a reason and choose **Deny and continue** to ask the same provider for another approach without running the script. **Deny** and **Esc** still end the request without sending a reason.
 - Choose **Edit** to change a proposed script. **Save for review** shows the exact replacement and requires a fresh **Run once**. History marks your edit, and the provider receives the edited script with its output.
 
+
+- Command reviews now highlight patterns such as force pushes, recursive deletes and running a download. Hover over a label or use a screen reader for details. These hints can miss hazards; always read the full script before choosing **Run once**.
 - Settings Close now works even when the page is scrolled. Tab reaches named controls in order, and dismissing a menu or dialog returns focus to the message, terminal input or Deny during command review.
 
 ### 0.8.0 install and access

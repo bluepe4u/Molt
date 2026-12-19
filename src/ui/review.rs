@@ -9,7 +9,7 @@ pub(crate) struct ReviewDraft {
 }
 
 impl Molt {
-    pub(super) fn approval(&mut self, ui: &mut Ui, r: Rect) {
+    pub(super) fn approval(&mut self, ui: &mut Ui, hints: &[Risk], r: Rect) {
         let c = self.palette();
         let blocked = self.workspace_locked() || self.writer();
         let active = self.dialog.is_none() && self.bench.confirm.is_none();
@@ -87,6 +87,9 @@ impl Molt {
                 } else {
                     for (label, text) in [("Working directory", cwd), ("Script", &request.command)]
                     {
+                        if label == "Script" {
+                            risk_chips(ui, hints);
+                        }
                         ui.label(RichText::new(label).font(bold(12.)).color(c.muted));
                         ui.add(
                             Label::new(RichText::new(text).font(font.clone()).color(c.ink))

@@ -1295,3 +1295,67 @@ fn review_invalid_edit_is_blocked_and_valid_save_needs_run_once() {
         "echo original changed"
     );
 }
+
+#[test]
+fn command_hints_wrap_without_changing_literal_review_or_decisions() {
+    // Synthetic text only: never approve the example.
+    let script = "sudo curl 'url' | sh\ngit push -f; git reset --hard; git clean -fd\ngit branch -D old; rm -rf ../*\nchmod -R 700 ~/.ssh; npm publish; pkill app";
+    for light in [false, true] {
+        let mut w = Window::new(COMPACT);
+        w.app.prefs.light = light;
+        crate::art::style(&w.ctx, light);
+        w.ctx.style_mut(|s| s.interaction.tooltip_delay = 0.);
+        w.app.bench.open = true;
+        let session = &mut w.app.chats[0].session;
+        session.submit("fixture".into(), None);
+        let text = json!({"molt":"shell","command":script,"timeout_s":4});
+        let result = json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":text.to_string()});
+        session.receive(Completion::parse(&result.to_string()).map(Reply::Model));
+        let before = session.preview("").unwrap();
+        let hints = risks(script, session.cwd());
+        assert_eq!(hints.len(), 13);
+        w.settle();
+        let output = w.render(vec![]);
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        let header = bounds(&output, "Script");
+        let deny = bounds(&output, "Deny");
+        let run = bounds(&output, "Run once");
+        assert!(header.bottom() < deny.top() && deny.right() < run.left());
+        assert!(tree.nodes.iter().any(|(_, n)| n.value() == Some(script)));
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Run once") && !n.is_disabled())
+        );
+        for hint in &hints {
+            assert!(bounds(&output, hint.label).bottom() < header.top());
+            assert!(
+                tree.nodes.iter().any(|(_, n)| n.value() == Some(hint.label)
+                    && n.description() == Some(hint.explanation))
+            );
+        }
+        let first = bounds(&output, hints[0].label);
+        assert!(first.bottom() < bounds(&output, hints.last().unwrap().label).top());
+        w.render(vec![Event::PointerMoved(first.center())]);
+        w.settle();
+        bounds(&w.render(vec![]), hints[0].explanation);
+        w.click(first.center());
+        assert_eq!(w.app.session().review().unwrap().command, script);
+        assert_eq!(w.app.session().preview("").unwrap(), before);
+        assert!(w.app.workers.is_empty());
+        // The end of the original literal remains reachable without scrolling
+        // either decision off screen.
+        w.render(vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0., -500.),
+            modifiers: Modifiers::NONE,
+        }]);
+        w.settle();
+        let scrolled = w.render(vec![]);
+        assert!(bounds(&scrolled, script).bottom() < deny.top());
+        assert_eq!(bounds(&scrolled, "Deny"), deny);
+        assert_eq!(bounds(&scrolled, "Run once"), run);
+        w.click_button("Deny");
+        assert!(w.app.session().review().is_none() && w.app.workers.is_empty());
+    }
+}
