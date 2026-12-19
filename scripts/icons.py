@@ -27,17 +27,49 @@ MINI = (
 )
 
 
-def lowered_claw(x=110, y=105, angle=100, width=39):
-    # Turn the original pincer inward and tuck it against the keyboard. Keep
-    # the base of the legs, but remove the waving arm and its motion ticks.
+def pincer(angle, width=52):
+    # Rotate only the colored pincer, not the tip of a motion tick, the
+    # outline of Pip's back or the first row of the wrist. Ink the silhouette
+    # at its final resolution so the diagonal edges stay continuous.
+    claw = PIP.crop((132, 25, 184, 80))
+    ImageDraw.Draw(claw).polygon([(0, 34), (12, 50), (12, 55), (0, 55)], 0)
+    # The dark ink is the only opaque color with a low red channel.
+    claw.putalpha(claw.getchannel('R').point(lambda r: 255 if r > 49 else 0))
+    claw = claw.resize((width, round(width * 55 / 52)), Image.Resampling.NEAREST)
+    claw = claw.rotate(angle, expand=True)
+    ink = Image.new('RGBA', claw.size, '#311e2a')
+    ink.putalpha(claw.getchannel('A').filter(ImageFilter.MaxFilter(5)))
+    ink.alpha_composite(claw)
+    return ink
+
+
+def without_arm():
     pose = PIP.copy()
     draw = ImageDraw.Draw(pose)
     draw.polygon([(132, 0), (192, 0), (192, 96), (142, 96), (142, 79), (132, 62)], 0)
-    claw = PIP.crop((132, 25, 184, 81))
-    ImageDraw.Draw(claw).polygon([(0, 34), (12, 50), (12, 56), (0, 56)], 0)
-    claw = claw.resize((width, round(width * 56 / 52)), Image.Resampling.NEAREST)
-    claw = claw.rotate(angle, expand=True)
+    return pose
+
+
+def lowered_claw(x=110, y=105, angle=100, width=39):
+    pose = without_arm()
+    claw = pincer(angle, width)
     pose.alpha_composite(claw, (x - claw.width // 2, y - claw.height // 2))
+    return pose
+
+
+def raised_claw(angle):
+    # Assemble the inked claw and forearm first. Swing both from the shoulder
+    # behind the shell, so the wrist never slides or opens up during the wave.
+    arm = Image.new('RGBA', PIP.size)
+    arm.paste(PIP.crop((141, 80, 167, 97)), (141, 80))
+    ImageDraw.Draw(arm).ellipse((145, 75, 163, 82), '#311e2a')
+    arm.alpha_composite(pincer(0), (134, 25))
+    pose = arm.rotate(angle, center=(141, 90))
+    pose.alpha_composite(without_arm())
+    draw = ImageDraw.Draw(pose)
+    x = 160 - round(0.65 * angle)
+    draw.line((x + 13, 20, x + 19, 10), '#311e2a', 2)
+    draw.line((x + 19, 25, x + 26, 18), '#311e2a', 2)
     return pose
 
 
@@ -101,28 +133,29 @@ def shell_poses():
         yield cell(half)
 
 
-def landscape(size):
+def landscape(size, dark=False):
     # Work on Pip's pixel grid, including the stepped horizon and distant clouds.
     small = size <= 32
-    sky = Image.new('RGBA', (192, 192), '#fff8e9')
+    sky = Image.new('RGBA', (192, 192), '#202337' if dark else '#fff8e9')
     draw = ImageDraw.Draw(sky)
-    draw.rectangle((0, 115, 191, 191), '#ffefd2')
-    draw.ellipse((12, 16, 179, 183), '#ffda9b')
+    draw.rectangle((0, 115, 191, 191), '#34334f' if dark else '#ffefd2')
+    draw.ellipse((12, 16, 179, 183), '#65618c' if dark else '#ffda9b')
     if not small:
         for x, y, length in [(0, 86, 32), (2, 84, 16), (148, 39, 43), (160, 37, 22),
                              (0, 131, 42), (145, 133, 49), (157, 131, 37)]:
-            draw.rectangle((x, y, x + length, y + 1), '#fff8e9')
+            draw.rectangle((x, y, x + length, y + 1), '#414061' if dark else '#fff8e9')
         for x, y, c in [(43, 53, '#e45c35'), (115, 38, '#fff8e9'), (157, 149, '#e45c35')]:
-            draw.rectangle((x - 1, y - 4, x, y + 4), c)
-            draw.rectangle((x - 4, y - 1, x + 4, y), c)
-        draw.ellipse((19, 151, 154, 163), '#d89c64')
+            star = '#ffda9b' if dark else c
+            draw.rectangle((x - 1, y - 4, x, y + 4), star)
+            draw.rectangle((x - 4, y - 1, x + 4, y), star)
+        draw.ellipse((19, 151, 154, 163), '#242338' if dark else '#d89c64')
     # Center the smaller, seated silhouette over the horizon.
     seated = at_keyboard(lowered_claw()).crop((6, 40, 164, 138))
     sky.alpha_composite(seated.resize((180, 112), Image.Resampling.NEAREST), (6, 47))
     return sky
 
 
-def pip(size, *, touch=False):
+def pip(size, *, touch=False, dark=False):
     if size <= 16:
         image = Image.new('RGBA', (size, size), '#ffda9b')
         palette = {'d': '#311e2a', 'o': '#ff8043', 'r': '#ff5530', 'e': '#c72924',
@@ -134,7 +167,7 @@ def pip(size, *, touch=False):
     else:
         # Preserve stepped pixels in large icons; area-filter only below source size.
         mode = Image.Resampling.NEAREST if size >= 192 else Image.Resampling.LANCZOS
-        image = landscape(size).resize((size, size), mode)
+        image = landscape(size, dark).resize((size, size), mode)
         if size <= 32:
             # Restore the single-pixel prompt and catchlights lost to downsampling.
             draw = ImageDraw.Draw(image)
@@ -190,20 +223,9 @@ def opening_poses():
 
 
 def wave_poses():
-    # The shoulder stays attached as the tip swings. Include the two motion ticks.
-    mask = Image.new('L', PIP.size)
-    ImageDraw.Draw(mask).polygon([(132, 0), (192, 0), (192, 84), (143, 84), (143, 74), (132, 60)], 255)
-    hand = Image.new('RGBA', PIP.size)
-    hand.paste(PIP, mask=mask)
-    body = PIP.copy()
-    body.paste((0, 0, 0, 0), (0, 0, *body.size), mask)
-    ImageDraw.Draw(body).ellipse((145, 77, 162, 87), '#311e2a')
     yield at_keyboard(lowered_claw())
-    for angle in [7, -4, 0]:
-        pose = PIP.copy()
-        if angle:
-            pose = body.copy()
-            pose.alpha_composite(hand.rotate(angle, center=(153, 81)))
+    for angle in (7, -5, 0):
+        pose = raised_claw(angle)
         if not angle:
             draw = ImageDraw.Draw(pose)
             for x in (72, 108):
@@ -212,10 +234,48 @@ def wave_poses():
         yield at_keyboard(pose)
 
 
+def arm_lift():
+    return [lowered_claw(128, 100, 75, 41), lowered_claw(142, 94, 48, 44),
+            lowered_claw(156, 78, 25, 47), raised_claw(0)]
+
+
+def coast():
+    # Pip's original cutout starts at (452, 36). Restore the arc of the sun
+    # behind the raised claw and its motion ticks, leaving the birds intact.
+    scene = Image.open(ROOT / 'assets/coast.png').convert('RGB')
+    sky = Image.new('RGB', scene.size, '#fff8e9')
+    ImageDraw.Draw(sky).ellipse((463, 34, 635, 206), '#ffda9b')
+    # Include the cropped tick and the little patch of cloud inside the pincer.
+    mask = PIP.getchannel('A').crop((132, 0, 192, 97))
+    draw = ImageDraw.Draw(mask)
+    draw.rectangle((52, 18, 53, 20), 255)
+    draw.rectangle((5, 38, 37, 52), 255)
+    scene.paste(sky.crop((584, 36, 644, 133)), (584, 36), mask)
+
+    def frame(pose):
+        image = scene.copy()
+        claw = pose.crop((84, 0, 192, 132))
+        image.paste(claw, (536, 36), claw)
+        return image
+
+    rest, inward, outward, _ = wave_poses()
+    low, mid, high, raised = arm_lift()
+    poses, durations = zip(
+        (rest, 420), (low, 55), (mid, 55), (high, 55),
+        (raised, 65), (inward, 100), (raised, 60), (outward, 110),
+        (raised, 60), (inward, 95), (raised, 65),
+        (high, 60), (mid, 60), (low, 60), (rest, 100),
+    )
+    still, *wave = map(frame, poses)
+    still.save(WEB / 'coast.png', optimize=True)
+    # APNG stores only changed rectangles. One play, ending on the still.
+    still.save(WEB / 'coast-wave.png', save_all=True, append_images=wave, loop=1,
+               duration=durations)
+
+
 def animation():
     # Four cells per row. The last two rows hold the arm lift and scallop.
-    lift = [lowered_claw(128, 100, 75, 41), lowered_claw(145, 94, 48, 44),
-            lowered_claw(157, 78, 25, 47), PIP]
+    lift = arm_lift()
     poses = [*wave_poses(), *opening_poses(), *map(at_keyboard, lift), *shell_poses()]
     sheet = Image.new('RGBA', (PIP.width * 4, PIP.height * 5))
     for frame, pose in enumerate(poses):
@@ -247,10 +307,12 @@ def main():
     icons = {s: pip(s) for s in (16, 24, 32, 48, 64, 128, 256, 512)}
     for size, image in icons.items():
         image.save(ICONS / f'{size}.png', optimize=True)
+    pip(128, dark=True).save(ROOT / 'assets/pip-dusk.png', optimize=True)
     for path, largest in [(ICONS / 'Molt.ico', 256), (WEB / 'favicon.ico', 48)]:
         frames = [im for s, im in icons.items() if s <= largest]
         frames[-1].save(path, sizes=[im.size for im in frames], append_images=frames[:-1])
     animation()
+    coast()
     (WEB / 'molt.png').write_bytes((ICONS / '128.png').read_bytes())
     for size in (16, 32):
         (WEB / f'favicon-{size}.png').write_bytes((ICONS / f'{size}.png').read_bytes())
