@@ -8,7 +8,9 @@
 
 [Quick start](#quick-start) · [Features](#what-you-can-do) · [Terminal](#run-a-local-command) · [Recovery and worktrees](#recover-a-file-or-isolate-a-task) · [Harness](#the-independent-harness) · [Providers](#connect-a-model) · [Command approvals](#command-approvals) · [Privacy](#what-leaves-your-machine) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
 
-![Molt’s New conversation screen on macOS with Pip, the project sidebar, and Claude Opus 5.5 selected in Ask mode](docs/desktop.png)
+![Molt’s New conversation screen with sample Harbor and Compass projects, a pinned release checklist, and Claude Opus 5.5 in Ask mode](docs/desktop.png)
+
+*Molt 0.8 on macOS. The projects, conversations, and account states shown in this README are simulated.*
 
 Molt takes the one-shell idea from [Microsoft Freehand](https://github.com/microsoft/FreeHand) and builds it into a native desktop. Rust manages the transcript, model context and command execution. There’s no Electron runtime, Python service, Molt account or background agent to keep running.
 
@@ -118,7 +120,7 @@ The model lists are offline catalogs, not proof of access. A fresh install start
 <details>
 <summary>See the Pro confirmation with a simulated account</summary>
 
-![Claude Fable 5.2 asking a Pro user to confirm credit use for one turn](docs/fable-review.png)
+<img src="docs/fable-review.png" width="450" alt="Claude Fable 5.2 asking a Pro user to confirm credit use for one turn">
 
 </details>
 
@@ -135,7 +137,7 @@ Ollama needs `curl` 7.76+ and unauthenticated loopback access. Molt doesn't down
 <details>
 <summary>See the model and effort picker</summary>
 
-![Claude Code and Codex models in the picker, with Ultracode enabled at Max effort](docs/model-picker.png)
+<img src="docs/model-picker.png" width="410" alt="Claude Code and Codex models with Claude Opus 5.5 selected, Ultracode on, and effort set to Max">
 
 </details>
 
@@ -253,7 +255,7 @@ The terminal keeps the current screen and up to 1,000 scrollback rows per folder
 
 ![Molt’s inbox, a one-time cargo test approval with checkpointing enabled, and the staged Rust diff](docs/workbench.png)
 
-*Review Harbor’s staged retry fix before deciding whether to run the test. This example uses a sample project and conversation. Opening a diff never sends it to the model.*
+*Review Harbor’s staged retry fix before deciding whether to run the test. Opening a diff never sends it to the model.*
 
 **Example: fix the retry boundary in the screenshot.** Open **Git → Worktrees**, create `retry-tests` from the reviewed commit, and enable **Changes → Recovery** in the new chat. Ask for the change. Review each script and its folder before allowing it. Compare the working diff, stage only the intended hunk, and check **Staged** before committing. If you want to undo a working-file edit, use Recovery; if you only want to change what will be committed, **unstage** it instead.
 
