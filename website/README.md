@@ -10,7 +10,7 @@ Static Astro site for the [Molt harness](../README.md), separate from the Rust b
 
 ## Tab and home-screen icons
 
-Use the [desktop icon source and export instructions](../assets/icons/README.md) for the favicon and Apple touch icon. The generator also copies the vector master to `public/molt.svg` for the header and footer. After building with `BASE_PATH=/Molt/`, run `BASE_PATH=/Molt/ npx playwright test -g 'tab and home screen'` to check the subdirectory links.
+Use the [desktop icon source and export instructions](../assets/icons/README.md) for the favicon and Apple touch icon. The generator also copies the 128 px tile to `public/molt.png` for the header and footer. After building with `BASE_PATH=/Molt/`, run `BASE_PATH=/Molt/ npx playwright test -g 'tab and home screen'` to check the subdirectory links.
 
 ## Desktop captures
 
@@ -64,7 +64,9 @@ The tests build the site and serve it on `127.0.0.1:4387`. They cover mobile nav
 
 ## Production: Cloudflare Pages
 
-[moltharness.dev](https://moltharness.dev/) is published from `bluepe4u/Molt` through the Cloudflare Pages GitHub integration (project `moltharness-web`, [production build](https://moltharness-web.pages.dev/)). Production tracks `main`; use a branch for previews. The project root is `website`, the build command is `npm run build` and the output directory is `dist`. Use Node 24 and `SITE_URL=https://moltharness.dev`. Watch `website/*` from the repository root. [Pages uses a single wildcard](https://developers.cloudflare.com/pages/configuration/build-watch-paths/) to include nested directories. No API key, deployment token or manual ZIP upload is needed.
+[moltharness.dev](https://moltharness.dev/) is published from `bluepe4u/Molt` through the Cloudflare Pages GitHub integration (project `moltharness-web`). Production tracks `main`; use a branch for previews. The project root is `website`, the build command is `npm run build` and the output directory is `dist`. Use Node 24 and `SITE_URL=https://moltharness.dev`. Watch `website/*` from the repository root. [Pages uses a single wildcard](https://developers.cloudflare.com/pages/configuration/build-watch-paths/) to include nested directories. No API key, deployment token or manual ZIP upload is needed.
+
+Only the exact production hostname `moltharness-web.pages.dev` redirects to `https://moltharness.dev/` (Cloudflare Bulk Redirect, 301, preserve path and query, no subdomains). Branch and deployment previews stay accessible. The homepage declares the official URL as canonical even in preview builds. Cloudflare Web Analytics is configured on the official domain, not in the static site.
 
 Run `npm test` from `website/` before publishing. Check the Pages build for the expected Git commit and verify the inline architecture icons, captions and context demo at the custom domain. Keep the DNS record attached to the Git-connected project. If a website push fails to start a build, check that the GitHub **Cloudflare Workers and Pages** installation still includes `bluepe4u/Molt` under selected repositories. A successful initial clone alone does not verify push delivery.
 

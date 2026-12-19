@@ -1,11 +1,16 @@
 import { expect, test } from '@playwright/test';
 
+test('preview and campaign links identify the official homepage', async ({ page }) => {
+  await page.goto(`${process.env.BASE_PATH || '/'}?ref=preview#architecture`);
+  await expect(page.locator('head link[rel="canonical"]')).toHaveAttribute('href', 'https://moltharness.dev/');
+});
+
 test('tab and home screen icons decode under the site base path', async ({ page }) => {
   const base = process.env.BASE_PATH || '/';
   await page.goto(base);
   for (const region of ['header', 'footer']) {
     const logo = page.locator(region).getByRole('link', { name: 'Molt home' }).locator('img');
-    await expect(logo).toHaveAttribute('src', `${base}molt.svg`);
+    await expect(logo).toHaveAttribute('src', `${base}molt.png`);
     await logo.evaluate(img => img.decode());
     await expect(logo).toBeVisible();
   }
