@@ -1,5 +1,6 @@
 //! The only path from a model reply to a shell job is Session::approve.
 mod context;
+mod risks;
 pub use crate::provider::Completion;
 use crate::{
     files::Inspect,
@@ -8,6 +9,7 @@ use crate::{
 };
 pub use context::Transcript;
 use context::{MAX_INPUT, Workspace};
+pub use risks::{Risk, risks};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use serde_json::json;

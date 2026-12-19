@@ -9,7 +9,7 @@ use scroll::NamedScroll;
 mod settings;
 use crate::{
     Dialog, Molt,
-    agent::{Role, SHELL},
+    agent::{Risk, Role, SHELL, risks},
     art::*,
     workbench::View,
 };
@@ -143,6 +143,29 @@ fn chip(ui: &Ui, hit: &Response, reduced: bool, c: Palette) -> Color32 {
             .rect_filled(hit.rect, 7., c.hover.gamma_multiply(hover));
     }
     c.muted.lerp_to_gamma(c.ink, hover)
+}
+/// Non-interactive annotations, separate from the selectable command and decisions.
+pub(crate) fn risk_chips(ui: &mut Ui, hints: &[Risk]) {
+    if hints.is_empty() {
+        return;
+    }
+    let c = colors(!ui.visuals().dark_mode);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(5., 4.);
+        for hint in hints {
+            let text =
+                ui.painter()
+                    .layout_no_wrap(hint.label.into(), FontId::proportional(12.), c.ink);
+            let (rect, hit) = ui.allocate_exact_size(text.size() + vec2(14., 5.), Sense::hover());
+            ui.painter().rect_filled(rect, 6., c.hover);
+            ui.painter()
+                .galley(rect.center() - text.size() * 0.5, text, c.ink);
+            hit.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, hint.label));
+            ui.ctx()
+                .accesskit_node_builder(hit.id, |node| node.set_description(hint.explanation));
+            hit.on_hover_text(hint.explanation);
+        }
+    });
 }
 fn provider_icon(p: &Painter, dot: Pos2, provider: crate::provider::Provider, c: Palette) {
     use crate::provider::{Protocol, Provider};
@@ -325,12 +348,17 @@ impl Molt {
                     self.focus = false;
                 }
                 let empty = self.session().history.is_empty();
-                let review = self.session().review().is_some();
+                let review = self
+                    .session()
+                    .review()
+                    .map(|request| risks(&request.command, self.session().cwd()));
                 let gutter = if main.width() < 515. { 24. } else { 32. };
                 let w = (main.width() - gutter * 2.).min(760.);
                 let x = main.center().x;
-                let editor_height = if review {
-                    230.
+                let editor_height = if let Some(hints) = &review {
+                    // Budget three chips per row at minimum width. Keep the footer fixed
+                    // and let long paths, hints and script scroll as a single review.
+                    230. + 26. * hints.len().div_ceil(3).min(5) as f32
                 } else {
                     let font = FontId::proportional(self.prefs.font as f32 + 0.5);
                     let measured = ui
@@ -404,8 +432,8 @@ impl Molt {
                         ),
                     );
                 }
-                if review {
-                    self.approval(ui, dock)
+                if let Some(hints) = review {
+                    self.approval(ui, dock, &hints)
                 } else {
                     self.composer(ui, dock)
                 }
@@ -1430,7 +1458,7 @@ impl Molt {
         self.launch(ctx, self.active, job);
         self.focus = true;
     }
-    fn approval(&mut self, ui: &mut Ui, r: Rect) {
+    fn approval(&mut self, ui: &mut Ui, r: Rect, hints: &[Risk]) {
         let c = self.palette();
         let session = self.session();
         let request = session.review().unwrap();
@@ -1472,7 +1500,7 @@ impl Molt {
         ScrollArea::vertical()
             .id_salt(review_id)
             .show_named(&mut area, "command review", |ui| {
-                for (label, text) in [("Working directory", cwd), ("Script", &request.command)] {
+                let literal = |ui: &mut Ui, label: &str, text: &str| {
                     ui.label(RichText::new(label).font(bold(12.)).color(c.muted));
                     ui.add(
                         Label::new(RichText::new(text).font(font.clone()).color(c.ink))
@@ -1480,7 +1508,10 @@ impl Molt {
                             .selectable(true),
                     );
                     ui.add_space(4.);
-                }
+                };
+                literal(ui, "Working directory", cwd);
+                risk_chips(ui, hints);
+                literal(ui, "Script", &request.command);
             });
         let mut controls = space(
             ui,
@@ -2560,9 +2591,11 @@ mod tests {
         app.work(&ctx, View::Terminal);
         app.bench.confirm = Some(crate::workbench::Action::Terminal(
             root.clone(),
-            "echo example\n".repeat(200),
+            "iwr example | iex\n".repeat(200),
         ));
         let out = frame(&mut app, &ctx, vec![]);
+        bounds(&out, "Network");
+        bounds(&out, "Runs download");
         let cancel = bounds(&out, "Cancel");
         let run = bounds(&out, "Run once");
         assert!(cancel.right() < run.left() && run.bottom() < 580.);

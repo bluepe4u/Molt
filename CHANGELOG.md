@@ -4,6 +4,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+- Command reviews now highlight patterns such as force pushes, recursive deletes and running a download. Hover over a label or use a screen reader for details. These hints can miss hazards; always read the full script before choosing **Run once**.
 - Settings Close now works even when the page is scrolled. Tab reaches named controls in order, and dismissing a menu or dialog returns focus to the message, terminal input or Deny during command review.
 
 ### 0.8.0 install and access

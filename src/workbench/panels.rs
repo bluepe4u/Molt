@@ -132,6 +132,9 @@ pub(super) fn review(
                         .id_salt(("review", &literal))
                         .max_height((ui.available_height() - 60.).max(48.))
                         .show_named(ui, "action review", |ui| {
+                            if let Action::Terminal(cwd, script) = action {
+                                crate::ui::risk_chips(ui, &crate::agent::risks(script, cwd));
+                            }
                             ui.add(
                                 Label::new(RichText::new(&literal).font(font))
                                     .selectable(true)
