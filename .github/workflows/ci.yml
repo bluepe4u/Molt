@@ -39,3 +39,46 @@ jobs:
         timeout-minutes: 2
         run: |
           xvfb-run -a -s '-screen 0 1600x1000x24' bash -c 'openbox & sleep 1; python3 scripts/smoke-x11.py'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check Inno Setup availability
+        if: runner.os == 'Windows'
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --version=6.4.3 --yes --no-progress
+          }
+      - name: Package native desktop and compute checksums
+        run: python scripts/package.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: molt-development-${{ runner.os }}
+          path: dist/*/*
+          if-no-files-found: error
+          retention-days: 7
+  install:
+    needs: desktop
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: molt-development-${{ runner.os }}
+          path: artifacts
+      - name: Prepare isolated Linux display for the installed desktop
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth xdotool openbox libgl1-mesa-dri
+      - name: Verify, install twice and remove on a fresh runner
+        run: python scripts/test-package.py

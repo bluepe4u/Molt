@@ -230,7 +230,7 @@ fn propose(session: &mut Session, script: &str) {
 fn two_chats_stop_one_restart_inspect_both_diffs_and_fork() {
     let f = Fixture::new();
     let ctx = Context::default();
-    let mut app = Molt::new(&ctx, f.root.clone());
+    let mut app = Molt::new(&ctx, f.root.clone(), true);
     app.store = Some(Store::open(&f.vault, ctx.clone()).unwrap().0);
     let head = projects::commit(&f.root).unwrap();
     for task in ["alpha", "beta"] {

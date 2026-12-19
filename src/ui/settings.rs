@@ -355,11 +355,14 @@ fn setting(ui: &mut Ui, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) 
         p.hline(r.x_range(), r.top(), Stroke::new(1_f32, c.edge));
     }
 }
-fn switch(ui: &mut Ui, on: &mut bool) {
+fn switch(ui: &mut Ui, title: &str, on: &mut bool) {
     let (r, hit) = ui.allocate_exact_size(vec2(40., 23.), Sense::click());
-    if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+    if hit.clicked() {
         *on = !*on;
     }
+    hit.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, hit.enabled(), *on, title));
+    focus_ring(ui, &hit);
+    hit.on_hover_cursor(CursorIcon::PointingHand);
     ui.painter().rect_filled(
         r,
         12.,
@@ -384,7 +387,7 @@ fn switch(ui: &mut Ui, on: &mut bool) {
 }
 fn preview_toggle(ui: &mut Ui, title: &str, note: &str) {
     setting(ui, title, note, |ui| {
-        ui.add_enabled_ui(false, |ui| switch(ui, &mut false));
+        ui.add_enabled_ui(false, |ui| switch(ui, title, &mut false));
         ui.weak("Preview");
     });
 }
@@ -406,6 +409,10 @@ fn empty(ui: &mut Ui, label: &str) {
 fn card(ui: &mut Ui, idx: usize, title: &str, sub: &str, selected: bool) -> Response {
     let c = palette(ui);
     let (r, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 78.), Sense::click());
+    hit.widget_info(|| {
+        WidgetInfo::selected(WidgetType::SelectableLabel, hit.enabled(), selected, title)
+    });
+    focus_ring(ui, &hit);
     let col = [
         CORAL,
         Color32::from_rgb(80, 201, 165),
@@ -641,6 +648,15 @@ impl Molt {
                     }
                     let (r, hit) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 35.), Sense::click());
+                    hit.widget_info(|| {
+                        WidgetInfo::selected(
+                            WidgetType::SelectableLabel,
+                            hit.enabled(),
+                            self.page == page,
+                            title,
+                        )
+                    });
+                    focus_ring(ui, &hit);
                     if self.page == page || hit.hovered() {
                         ui.painter().rect_filled(
                             r,
@@ -704,7 +720,7 @@ impl Molt {
                         ui,
                         "Start in Plan mode",
                         "New conversations answer without running commands.",
-                        |ui| switch(ui, &mut self.prefs.plan),
+                        |ui| switch(ui, "Start in Plan mode", &mut self.prefs.plan),
                     );
                     preview_toggle(
                         ui,
@@ -824,7 +840,7 @@ impl Molt {
                 section(ui, "Pip");
                 group(ui, |ui| {
                     setting(ui, "Reduce motion", "Skip the welcome animation.", |ui| {
-                        switch(ui, &mut self.prefs.reduced)
+                        switch(ui, "Reduce motion", &mut self.prefs.reduced)
                     });
                     setting(ui, "Opening animation", "", |ui| {
                         if ui

@@ -4,6 +4,11 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+### 0.8.0 install and access
+
+- Press F6 to focus the message or, during a model command review, Deny. Navigate with visible focus rings and native accessibility labels on conversation, model and settings controls.
+- Verify checksums and build metadata for native development packages. Install a Mac app, a per-user Windows build or a Debian package without building Rust. GUI shortcuts ask for a project before opening a chat. Cancel to exit without choosing a default project.
+
 ### Project website
 
 - Browser tabs and new home-screen shortcuts now request the current Pip icon even when an older version is cached.

@@ -24,7 +24,7 @@ Molt independently implements that approach. Instead of following a prescribed p
 - **A smaller desktop footprint.** In a [matched macOS arm64 idle test](docs/performance.md#idle-retest--selected-theme-pinned), Molt 0.7 development averaged **108 MiB** of summed RSS versus **494 MiB** for Freehand 0.1.5, including helper processes. This measures idle memory, not inference speed or cost.
 - **Review before execution.** Check the exact shell script and working directory every time, even on a repeat. Approved scripts run with your permissions. [Review is not a sandbox.](#command-approvals)
 
-> **0.7.0 · In development.** Build from source. The macOS arm64 build has been tested locally. [CI](https://github.com/bluepe4u/Molt/actions) targets macOS, Windows and Linux. [Automated desktop interactions](docs/performance.md#desktop-qualification--07-development) passed on all three. Manual platform checks and live provider qualification remain open. There are no official installers yet.
+> **0.8.0 · In development.** Build from source or [verify a native test package](docs/install.md). The macOS arm64 build has been tested locally. [CI](https://github.com/bluepe4u/Molt/actions) targets macOS, Windows and Linux. [Automated desktop interactions](docs/performance.md#desktop-qualification--07-development) passed on all three. Manual platform checks and live provider qualification remain open. CI packages are for testing, not signed releases.
 
 ## What you can do
 
@@ -136,7 +136,7 @@ The model lists are offline catalogs, not proof of access. A fresh install start
 <details>
 <summary>See the Pro confirmation with a simulated account</summary>
 
-![Pro usage-credit confirmation for a single Fable turn](docs/fable-review.png)
+<img src="docs/fable-review.png" width="450" alt="Claude Fable 5.2 asking a Pro user to confirm credit use for one turn">
 
 </details>
 
@@ -153,7 +153,7 @@ Ollama needs `curl` 7.76+ and unauthenticated loopback access. Molt doesn't down
 <details>
 <summary>See the model and effort picker</summary>
 
-![Anthropic and OpenAI models in the picker, with Ultracode enabled at Max effort](docs/model-picker.png)
+<img src="docs/model-picker.png" width="410" alt="Claude Code and Codex models with Claude Opus 5.5 selected, Ultracode on, and effort set to Max">
 
 </details>
 
@@ -173,9 +173,9 @@ Ollama needs `curl` 7.76+ and unauthenticated loopback access. Molt doesn't down
 Subscription access and API billing are separate. Eligibility and promotional credits depend on the provider and account. Old LM Studio history and drafts remain on disk, but that transport is retired. Start a new conversation and explicitly choose a supported provider; Molt does not forward old history.
 
 <details>
-<summary>See the earlier 0.2 connections catalog (API profiles are now separate)</summary>
+<summary>See the connections in Settings → Models</summary>
 
-![Four provider cards with the Codex subscription route and OpenAI API preview](docs/connections.png)
+![Model settings showing Claude Code, Codex, and Ollama separately from direct API and gateway connections](docs/connections.png)
 
 </details>
 
@@ -237,8 +237,6 @@ Under **Settings → Workspaces**, when all jobs and reviews are idle:
 
 ## Around the desktop
 
-![Molt's dark welcome screen with Pip the crab, a project picker and compact composer](docs/desktop.png)
-
 Molt is named for the way a crab sheds its old shell. **Pip** splits the shell and carries the wordmark into the sidebar. Click Pip to wave. Skip the intro with a click or key, or use **Settings → Appearance** for dark/light themes, message size, replay and reduced motion. `MOLT_REDUCED_MOTION=1` skips the intro too.
 
 - **Projects and sessions:** use the sidebar **+** to open a folder. Click the conversation title to rename, pin, copy or archive it. Right-click a sidebar conversation to manage it without switching chats. Go anywhere searches sessions, projects and actions, including archived chats. Open an archive to restore it. Use **Settings → Trash** to restore a trashed chat. **Activity** shows running tasks and pending approvals across chats. Use separate folders or worktrees to avoid conflicting edits.
@@ -255,6 +253,7 @@ Molt is named for the way a crab sheds its old shell. **Pip** splits the shell a
 | Files / Git / Terminal / Activity | `⌘ 1` … `⌘ 4` | `Ctrl 1` … `Ctrl 4` |
 | Settings | `⌘ ,` | `Ctrl ,` |
 | Send / insert a line | `Enter` / `Shift Enter` | `Enter` / `Shift Enter` |
+| Focus message, or **Deny** during a command review | `F6` | `F6` |
 | Close dialog, stop or deny | `Esc` | `Esc` |
 
 ### Run a local command
@@ -269,6 +268,10 @@ Use **Terminal** when you want to run a test, answer a prompt or start a develop
 The terminal keeps the current screen and up to 1,000 scrollback rows per folder in memory. Chats in that folder share the panel. **Clear** discards the idle panel; restarting Molt does not restore it. There’s no raw keyboard forwarding, persistent interactive shell, timeout or automatic checkpoint. Commands run with your permissions and can affect files, use the network or start detached processes. Neither Stop nor quitting can undo those effects.
 
 ### Recover a file or isolate a task
+
+![Molt’s inbox, a one-time cargo test approval with checkpointing enabled, and the staged Rust diff](docs/workbench.png)
+
+*Review Harbor’s staged retry fix before deciding whether to run the test. Opening a diff never sends it to the model.*
 
 **Example: fix the retry boundary in the screenshot.** Open **Git → Worktrees**, create `retry-tests` from the reviewed commit, and enable **Changes → Recovery** in the new chat. Ask for the change. Review each script and its folder before allowing it. Compare the working diff, stage only the intended hunk, and check **Staged** before committing. If you want to undo a working-file edit, use Recovery; if you only want to change what will be committed, **unstage** it instead.
 
@@ -300,7 +303,7 @@ The stripped macOS arm64 **0.7.0 development client measured 8.53 MiB**, includi
 
 On macOS with Ollama installed, run `python3 scripts/active-macos.py` for the [offline inference benchmark](docs/performance.md#reproducible-active-inference--physical-apple-silicon). It generates a tiny deterministic model and measures a native streaming turn, including the model runner and `curl`, without using a paid account.
 
-The [roadmap](ROADMAP.md) tracks developer workbench qualification, packaging and compatibility. Remote Git operations and installers are not included. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
+The [roadmap](ROADMAP.md) tracks developer workbench qualification, packaging and compatibility. Public distribution and remote Git operations are not included. See the [implementation spec](docs/implementation.md), [version policy](docs/versioning.md) and [contributor guide](AGENTS.md).
 
 ```sh
 cargo fmt --check
