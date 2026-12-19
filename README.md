@@ -8,9 +8,9 @@
 
 [Quick start](#quick-start) · [Features](#what-you-can-do) · [Terminal](#run-a-local-command) · [Recovery and worktrees](#recover-a-file-or-isolate-a-task) · [Harness](#the-independent-harness) · [Providers](#connect-a-model) · [Command approvals](#command-approvals) · [Privacy](#what-leaves-your-machine) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
 
-![Molt showing project sessions, a one-time cargo test approval with checkpointing enabled, and a staged Rust diff](docs/workbench.png)
+![Molt’s inbox, a one-time cargo test approval with checkpointing enabled, and the staged Rust diff](docs/workbench.png)
 
-*Molt 0.6 on macOS, using a synthetic project and conversation. Review the staged retry fix on the right while deciding whether to run its test. Opening a diff never sends it to the model.*
+*Molt 0.8 development build on macOS, using a sample project and conversation. Review Harbor’s staged retry fix on the right before deciding whether to run the test. Opening a diff never sends it to the model.*
 
 Molt takes the one-shell idea from [Microsoft Freehand](https://github.com/microsoft/FreeHand) and builds it into a native desktop. Rust manages the transcript, model context and command execution. There’s no Electron runtime, Python service, Molt account or background agent to keep running.
 
@@ -120,7 +120,7 @@ The model lists are offline catalogs, not proof of access. A fresh install start
 <details>
 <summary>See the Pro confirmation with a simulated account</summary>
 
-![Pro usage-credit confirmation for a single Fable turn](docs/fable-review.png)
+![Claude Fable 5.2 asking a Pro user to confirm credit use for one turn](docs/fable-review.png)
 
 </details>
 
@@ -137,7 +137,7 @@ Ollama needs `curl` 7.76+ and unauthenticated loopback access. Molt doesn't down
 <details>
 <summary>See the model and effort picker</summary>
 
-![Anthropic and OpenAI models in the picker, with Ultracode enabled at Max effort](docs/model-picker.png)
+![Claude Code and Codex models in the picker, with Ultracode enabled at Max effort](docs/model-picker.png)
 
 </details>
 
@@ -157,9 +157,9 @@ Ollama needs `curl` 7.76+ and unauthenticated loopback access. Molt doesn't down
 Subscription access and API billing are separate. Eligibility and promotional credits depend on the provider and account. Old LM Studio history and drafts remain on disk, but that transport is retired. Start a new conversation and explicitly choose a supported provider; Molt does not forward old history.
 
 <details>
-<summary>See the earlier 0.2 connections catalog (API profiles are now separate)</summary>
+<summary>See the connections in Settings → Models</summary>
 
-![Four provider cards with the Codex subscription route and OpenAI API preview](docs/connections.png)
+![Model settings showing Claude Code, Codex, and Ollama separately from direct API and gateway connections](docs/connections.png)
 
 </details>
 
@@ -221,7 +221,7 @@ Under **Settings → Workspaces**, when all jobs and reviews are idle:
 
 ## Around the desktop
 
-![Molt's dark welcome screen with Pip the crab, a project picker and compact composer](docs/desktop.png)
+![Molt’s welcome screen with Pip, the Harbor project picker, and options to set up models or explore files offline](docs/desktop.png)
 
 Molt is named for the way a crab sheds its old shell. **Pip** splits the shell and carries the wordmark into the sidebar. Click Pip to wave. Skip the intro with a click or key, or use **Settings → Appearance** for dark/light themes, message size, replay and reduced motion. `MOLT_REDUCED_MOTION=1` skips the intro too.
 
