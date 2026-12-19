@@ -1400,7 +1400,7 @@ impl Molt {
         } else if self.session().model.provider.protocol().is_some() {
             "API billing · Confirm before sending"
         } else if self.session().history.is_empty() {
-            if cfg!(target_os = "macos") {
+            if ui.ctx().os() == os::OperatingSystem::Mac {
                 "Enter sends · ⌘Enter sends in background · Shift+Enter new line"
             } else {
                 "Enter sends · Ctrl+Enter sends in background · Shift+Enter new line"

@@ -27,6 +27,24 @@ fn reply(text: &str) -> Result<Reply, String> {
 }
 
 #[test]
+fn background_send_hint_follows_the_egui_platform() {
+    use os::OperatingSystem::{Mac, Nix, Windows};
+
+    let (ctx, mut app) = fixture();
+    for (platform, shortcut) in [
+        (Mac, "⌘Enter"),
+        (Windows, "Ctrl+Enter"),
+        (Nix, "Ctrl+Enter"),
+    ] {
+        ctx.set_os(platform);
+        center(
+            &frame(&mut app, &ctx, vec![]),
+            &format!("Enter sends · {shortcut} sends in background · Shift+Enter new line"),
+        );
+    }
+}
+
+#[test]
 fn three_background_sends_keep_independent_reviews_and_focus() {
     let (ctx, mut app) = fixture();
     let mut sends = Vec::new();

@@ -15,11 +15,10 @@ impl Probe {
         assert!(app.store.is_some() && app.chats.len() == 1);
         let session = &mut app.chats[0].session;
         let _ = session.submit("Offline accessibility check".into(), None);
-        let proposal =
-            serde_json::json!({"molt":"shell","command":"echo '**literal**'","timeout_s":17});
-        let reply = serde_json::json!({"type":"result","subtype":"success","is_error":false,
-            "stop_reason":"end_turn","result":proposal.to_string()});
-        session.receive(agent::Completion::parse(&reply.to_string()).map(Reply::Model));
+        session.receive(Ok(Reply::Model(agent::Completion::shell(
+            "echo '**literal**'".into(),
+            17,
+        ))));
         assert!(session.review().is_some());
         Self {
             app,

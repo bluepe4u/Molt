@@ -103,7 +103,7 @@ fn packaging_visual_baselines() {
     ] {
         for light in [false, true] {
             let ctx = Context::default();
-            // Pin the native window-button inset, including on non-Mac runners.
+            // Pin the window-button inset and composer shortcut on every runner.
             ctx.set_os(os::OperatingSystem::Mac);
             let mut app = Molt::new(&ctx, "Harbor".into(), true);
             app.splash = None;
