@@ -5,6 +5,7 @@ mod picker;
 mod plans;
 mod reply;
 mod settings;
+mod setup;
 use crate::{
     Dialog, Molt,
     agent::{Role, SHELL},
@@ -15,6 +16,7 @@ pub(crate) use dialogs::Overlay;
 use eframe::egui::*;
 pub(crate) use picker::ModelPicker;
 pub(crate) use settings::Page;
+pub(crate) use setup::Setup;
 use std::{path::Path, sync::atomic::Ordering, time::Instant};
 const BAR: f32 = 264.;
 const DRAWER_FRACTION: f32 = 0.42;
@@ -214,6 +216,9 @@ impl Molt {
     }
     pub(super) fn desktop(&mut self, ctx: &Context) {
         if self.dialog.is_none() && self.bench.confirm.is_none() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O)) {
+                self.pick_folder();
+            }
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
                 self.new_chat(self.session().cwd().to_owned())
             }
@@ -355,7 +360,18 @@ impl Molt {
                 if review {
                     self.approval(ui, dock)
                 } else {
-                    self.composer(ui, dock)
+                    self.composer(ui, dock);
+                    if self.setup.first_run
+                        && !drawer
+                        && self.active == 0
+                        && empty
+                        && self.chats.len() == 1
+                        && self.chats[0].draft.is_empty()
+                        && self.warning.is_none()
+                        && !self.running(0)
+                    {
+                        self.welcome_strip(ui, dock);
+                    }
                 }
                 let show_error =
                     !self.bench.open && self.bench.has_write_error(self.session().cwd());
@@ -2002,6 +2018,88 @@ mod tests {
         center(&view, "Check sign-in and plan tier");
         assert!(app.session().history.is_empty() && app.workers.is_empty());
         assert_eq!(app.chats[0].draft, "unsent");
+    }
+    #[test]
+    fn welcome_is_optional_and_does_not_steal_the_draft() {
+        let (ctx, mut app) = fixture();
+        app.setup.fixture();
+        let output = frame(&mut app, &ctx, vec![]);
+        let welcome = center(&output, "Welcome to Molt");
+        let action = center(&output, "Explore files");
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape,Shape::Rect(card)
+            if card.rect.width() > 400. && card.rect.height() < 120.
+            && card.rect.contains(welcome) && card.rect.contains(action)
+            && s.clip_rect.contains_rect(card.rect)))
+        );
+        for label in ["Set up models", "Explore files", "Not now"] {
+            center(&output, label);
+        }
+        frame(&mut app, &ctx, vec![Event::Text("my private draft".into())]);
+        click(&mut app, &ctx, "Settings");
+        click(&mut app, &ctx, "Models");
+        click(&mut app, &ctx, "Setup guide");
+        click(&mut app, &ctx, "Use GPT-6.2 Sol");
+        assert_eq!(app.prefs.model.provider, crate::provider::Provider::OpenAI);
+        assert_eq!(
+            app.session().model.provider,
+            crate::provider::Provider::Claude
+        );
+        assert_eq!(app.chats[0].draft, "my private draft");
+        assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn welcome_scan_is_advisory_and_only_an_explicit_choice_updates_a_blank_chat() {
+        let (ctx, mut app) = fixture();
+        app.setup.fixture();
+        app.chats[0].session.policy = crate::Policy::Inspect;
+        let old = app.prefs.clone();
+        click(&mut app, &ctx, "Set up models");
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let out = frame(&mut app, &ctx, vec![]);
+        for name in [
+            "CLI not found",
+            "CLI found",
+            "List models",
+            "Direct API",
+            "Close",
+            "Rescan",
+        ] {
+            center(&out, name);
+        }
+        assert!(app.prefs == old && app.workers.is_empty());
+        assert!(matches!(app.picker.poll_local(), (false, None)));
+        click(&mut app, &ctx, "Use GPT-6.2 Sol");
+        assert_eq!(
+            app.session().model.provider,
+            crate::provider::Provider::OpenAI
+        );
+        assert_eq!(app.prefs.model, app.session().model);
+        assert_eq!(app.session().policy, crate::Policy::Ask);
+        assert!(!app.setup.first_run && app.dialog.is_none() && app.workers.is_empty());
+    }
+    #[test]
+    fn welcome_direct_api_never_submits_or_confirms_a_turn() {
+        let (ctx, mut app) = fixture();
+        app.setup.fixture();
+        let old = app.prefs.clone();
+        click(&mut app, &ctx, "Set up models");
+        click(&mut app, &ctx, "Direct API");
+        assert!(app.dialog == Some(Dialog::Settings) && app.page == Page::Models);
+        assert!(app.overlay.direct.is_some());
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+        assert!(app.dialog.is_none());
+        assert!(app.prefs == old && app.workers.is_empty());
+        click(&mut app, &ctx, "Not now");
+        assert!(!app.setup.first_run);
     }
     #[test]
     fn chatgpt_connection_and_default_are_separate_from_current_chat() {

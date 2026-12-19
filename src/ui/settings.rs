@@ -867,6 +867,7 @@ impl Molt {
                 group(ui, |ui| {
                     for (label, key) in [
                         ("New conversation", "N"),
+                        ("Open project folder", "O"),
                         ("Go anywhere", "K"),
                         ("Settings", ","),
                         ("Show or hide the sidebar", "B"),
@@ -877,6 +878,7 @@ impl Molt {
                         ("Send", "Enter"),
                         ("New line", "Shift + Enter"),
                         ("Jump to latest", "Ctrl / ⌘ + End"),
+                        ("Focus message or Deny", "F6"),
                         ("Close, stop or deny", "Esc"),
                     ] {
                         let k = if key.len() == 1 {
@@ -1154,6 +1156,17 @@ impl Molt {
         if self.overlay.api.is_some() {
             self.api_settings(ui);
             return;
+        }
+        if !self.overlay.connections {
+            ui.horizontal(|ui| {
+                if ui.button("Setup guide").clicked() {
+                    self.open(Dialog::Setup);
+                }
+                ui.weak("Find local tools and choose a provider");
+            });
+            if self.dialog != Some(Dialog::Settings) {
+                return;
+            }
         }
         self.overlay.codex.poll(ui.ctx());
         let provider = self.prefs.model.provider;

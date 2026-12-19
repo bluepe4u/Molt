@@ -40,7 +40,8 @@ def mac(stage, binary, version, package):
     (contents / 'MacOS').mkdir(parents=True)
     shutil.copy2(binary, contents / 'MacOS/molt')
     notices(contents / 'Resources')
-    info = dict(CFBundleExecutable='molt', CFBundleName='Molt', CFBundleDisplayName='Molt',
+    shutil.copyfile(ROOT / 'assets/icons/Molt.icns', contents / 'Resources/Molt.icns')
+    info = dict(CFBundleIconFile='Molt.icns', CFBundleExecutable='molt', CFBundleName='Molt', CFBundleDisplayName='Molt',
                 CFBundleIdentifier='com.github.bluepe4u.molt', CFBundlePackageType='APPL',
                 CFBundleShortVersionString=version, CFBundleVersion=version,
                 NSHighResolutionCapable=True, LSApplicationCategoryType='public.app-category.developer-tools')
@@ -57,11 +58,18 @@ def linux(stage, binary, version, package):
     exe.parent.mkdir(parents=True)
     shutil.copy2(binary, exe)
     notices(root / 'usr/share/doc/molt-desktop')
+    for icon in (ROOT / 'assets/icons').glob('*.png'):
+        dest = root / 'usr/share/icons/hicolor' / f'{icon.stem}x{icon.stem}' / 'apps'
+        dest.mkdir(parents=True)
+        shutil.copyfile(icon, dest / 'molt.png')
     entry = root / 'usr/share/applications/molt.desktop'
     entry.parent.mkdir(parents=True)
     entry.write_text('''[Desktop Entry]
 Type=Application
 Name=Molt
+Icon=molt
+StartupWMClass=molt
+Keywords=Git;Coding;Assistant;
 Comment=Open a project in the Molt desktop
 Exec=/usr/bin/molt --choose-project
 Terminal=false
@@ -86,6 +94,7 @@ def windows(stage, binary, version, package):
     payload = stage / 'payload'
     notices(payload / 'docs')
     shutil.copyfile(binary, payload / 'molt.exe')
+    shutil.copyfile(ROOT / 'assets/icons/Molt.ico', stage / 'Molt.ico')
     shutil.copyfile(ROOT / 'scripts/windows.iss', stage / 'windows.iss')
     compiler = shutil.which('iscc') or Path(os.environ['ProgramFiles(x86)']) / 'Inno Setup 6/ISCC.exe'
     sp.run([compiler, '/Q', f'/DVersion={version}', 'windows.iss'], cwd=stage, check=True)

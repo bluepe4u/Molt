@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import plistlib
 from pathlib import Path
 import platform
 import shutil
@@ -64,6 +65,20 @@ def exercise(folder, tmp):
         sp.run(install, check=True)
         if sys.platform == 'darwin':
             sp.run(['codesign', '--verify', '--deep', '--strict', app], check=True)
+            with (app / 'Contents/Info.plist').open('rb') as plist:
+                check(plistlib.load(plist)['CFBundleIconFile'] == 'Molt.icns', 'wrong app icon')
+            check(digest(docs / 'Molt.icns') == digest(Path('assets/icons/Molt.icns')), 'wrong Mac icon')
+        elif sys.platform == 'win32':
+            # Confirm Explorer can locate the icon group in the installed PE.
+            import ctypes
+            count = ctypes.windll.shell32.ExtractIconExW(str(binary), -1, None, None, 0)
+            check(count > 0, 'missing desktop icon resource')
+        else:
+            entry = Path('/usr/share/applications/molt.desktop').read_text().splitlines()
+            check('Icon=molt' in entry and 'StartupWMClass=molt' in entry, 'wrong launcher')
+            for icon in Path('assets/icons').glob('*.png'):
+                installed = Path(f'/usr/share/icons/hicolor/{icon.stem}x{icon.stem}/apps/molt.png')
+                check(digest(icon) == digest(installed), 'wrong theme icon')
         check(digest(binary) == info['executable_sha256'], 'wrong executable')
         for file in ['LICENSE', 'docs/install.md', 'assets/OFL.txt', 'assets/ebgaramond-OFL.txt', 'assets/playball-OFL.txt']:
             check(digest(docs / Path(file).name) == digest(Path(file)), 'missing or altered notice')

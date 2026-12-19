@@ -210,18 +210,37 @@ impl ModelPicker {
         );
         named_button(ui, &hit, label);
         if hit.on_hover_text(tip).clicked() {
-            let (tx, rx) = mpsc::channel();
-            self.loading = Some(rx);
-            let ctx = ui.ctx().clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(if cfg!(test) {
-                    Err("Offline".into())
-                } else {
-                    crate::provider::discover_ollama()
-                });
-                ctx.request_repaint();
-            });
+            self.list_local(ui.ctx());
         }
+    }
+    pub(super) fn list_local(&mut self, ctx: &Context) {
+        if self.loading.is_some() {
+            return;
+        }
+        self.found = None;
+        let (tx, rx) = mpsc::channel();
+        self.loading = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(if cfg!(test) {
+                Err("Offline".into())
+            } else {
+                crate::provider::discover_ollama()
+            });
+            ctx.request_repaint();
+        });
+    }
+    pub(super) fn poll_local(&mut self) -> (bool, Option<&ModelList>) {
+        if let Some(rx) = &self.loading {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => (),
+                result => {
+                    self.loading = None;
+                    self.found = Some(result.unwrap_or_else(|_| Err("Listing interrupted".into())));
+                }
+            }
+        }
+        (self.loading.is_some(), self.found.as_ref())
     }
     fn search_field(&mut self, ui: &mut Ui, c: Palette) -> Response {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
@@ -264,15 +283,7 @@ impl ModelPicker {
             ui.label(selected.provider.instructions());
             return None;
         }
-        if let Some(rx) = &self.loading {
-            match rx.try_recv() {
-                Err(mpsc::TryRecvError::Empty) => (),
-                result => {
-                    self.loading = None;
-                    self.found = Some(result.unwrap_or_else(|_| Err("Listing interrupted".into())));
-                }
-            }
-        }
+        self.poll_local();
         let c = composer_colors(prefs.light);
         ui.spacing_mut().item_spacing.y = 0.;
         let star = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::D));

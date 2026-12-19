@@ -61,6 +61,7 @@ fn action(ui: &mut Ui, kind: Icon, label: &str) -> Response {
 impl Molt {
     pub(crate) fn pick_folder(&mut self) {
         if let Some(dir) = rfd::FileDialog::new()
+            .set_title("Choose a project for Molt")
             .set_directory(self.session().cwd())
             .pick_folder()
         {
@@ -75,6 +76,7 @@ impl Molt {
         let screen = ctx.content_rect();
         let settings = dialog == Dialog::Settings;
         let (w, h): (f32, f32) = match dialog {
+            Dialog::Setup => (520., 524.),
             Dialog::Settings => (1120., 800.),
             Dialog::Search => (650., 620.),
             Dialog::ConfirmTurn => (450., 410.),
@@ -137,7 +139,7 @@ impl Molt {
             0.
         } else if dialog == Dialog::Model {
             6.
-        } else if matches!(dialog, Dialog::Search | Dialog::ConfirmTurn) {
+        } else if matches!(dialog, Dialog::Setup | Dialog::Search | Dialog::ConfirmTurn) {
             16.
         } else {
             9.
@@ -362,6 +364,7 @@ impl Molt {
     }
     fn menu_content(&mut self, ui: &mut Ui, dialog: Dialog) {
         match dialog {
+            Dialog::Setup => self.setup_guide(ui),
             Dialog::ConfirmTurn => self.turn_dialog(ui),
             Dialog::Project => {
                 ui.add_enabled_ui(false, |ui| {

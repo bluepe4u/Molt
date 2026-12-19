@@ -461,13 +461,45 @@ pub fn executable(tool: &str) -> Result<PathBuf, String> {
         PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/usr/local/bin"),
     ]);
-    paths.push(std::env::home_dir().unwrap_or_default().join(".local/bin"));
+    if let Some(home) = std::env::home_dir() {
+        paths.push(home.join(".local/bin"));
+        #[cfg(unix)]
+        if matches!(tool, "claude" | "codex") {
+            paths.push(home.join(".npm-global/bin"));
+        }
+        #[cfg(windows)]
+        if tool == "ollama" {
+            paths.push(home.join("AppData/Local/Programs/Ollama"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if tool == "ollama" {
+        paths.push(PathBuf::from("/Applications/Ollama.app/Contents/Resources"));
+    }
+    find_program(paths, &name)
+        .ok_or_else(|| format!("{tool} not found. Install it, add it to PATH and restart Molt."))
+}
+
+// Discovery and dispatch must agree. In particular, an empty PATH component
+// must never turn the project folder into a source of provider executables.
+fn find_program(paths: Vec<PathBuf>, name: &str) -> Option<PathBuf> {
     paths
         .into_iter()
         .filter(|p| p.is_absolute())
-        .map(|dir| dir.join(&name))
-        .find(|p| p.is_file())
-        .ok_or_else(|| format!("{tool} not found. Install it, add it to PATH and restart Molt."))
+        .map(|dir| dir.join(name))
+        .find(|path| {
+            let Ok(info) = path.metadata() else {
+                return false;
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if info.permissions().mode() & 0o111 == 0 {
+                    return false;
+                }
+            }
+            info.is_file()
+        })
 }
 
 fn local_client() -> Result<Command, String> {
@@ -717,6 +749,30 @@ pub(crate) fn ask_claude(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn discovery_skips_relative_paths_directories_and_non_executables() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let bin = dir.join("tool");
+        std::fs::create_dir(&bin).unwrap();
+        let dirs = vec![
+            PathBuf::new(),
+            PathBuf::from("."),
+            dir.to_owned(),
+            bin.clone(),
+        ];
+        assert!(find_program(dirs.clone(), "tool").is_none());
+        let file = bin.join("tool");
+        std::fs::write(&file, "fixture, not a command").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(find_program(dirs.clone(), "tool").is_none());
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert_eq!(find_program(dirs, "tool"), Some(file));
+    }
     #[test]
     fn display_filters_exclude_tool_input_and_private_thinking() {
         let (tx, rx) = std::sync::mpsc::channel();

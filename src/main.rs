@@ -142,6 +142,7 @@ struct Worker {
 
 #[derive(PartialEq, Clone, Copy)]
 enum Dialog {
+    Setup,
     Settings,
     ConfirmTurn,
     Search,
@@ -174,6 +175,7 @@ struct Molt {
     warning: Option<String>,
     dialog: Option<Dialog>,
     page: ui::Page,
+    setup: ui::Setup,
     overlay: ui::Overlay,
     activity: Option<usize>,
     picker: ui::ModelPicker,
@@ -205,6 +207,7 @@ impl Molt {
             warning: None,
             dialog: None,
             page: Default::default(),
+            setup: Default::default(),
             overlay: Default::default(),
             activity: None,
             picker: Default::default(),
@@ -220,6 +223,7 @@ impl Molt {
                 .and_then(|home| Store::open(&home.join(".molt"), ctx.clone()))
             {
                 Ok((store, state)) => {
+                    app.setup.first_run = state.chats.is_empty();
                     app.store = Some(store);
                     saved = state;
                 }
@@ -747,8 +751,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !cwd.is_dir() {
         return Err("Provide a project folder, not a file".into());
     }
+    // Keep the bundle's multi-resolution, inset Dock icon when launched as a Mac app.
+    let icon = if bundled {
+        IconData::default()
+    } else {
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/icons/128.png"))?
+    };
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
+            .with_app_id("molt")
+            .with_icon(icon)
             .with_title_shown(false)
             .with_titlebar_shown(false)
             .with_fullsize_content_view(true)
