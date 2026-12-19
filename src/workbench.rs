@@ -16,6 +16,7 @@ use crate::{
 use eframe::egui::*;
 pub(crate) use projects::Tree;
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     process::Command,
     sync::{atomic::AtomicBool, mpsc},
@@ -55,6 +56,7 @@ pub struct Workbench {
     rx: Option<mpsc::Receiver<Result<Data, String>>>,
     pub confirm: Option<Action>,
     pub submitted: Option<Action>,
+    write_errors: BTreeMap<PathBuf, String>,
     task: String,
     message: String,
     new_branch: String,
@@ -223,7 +225,17 @@ impl Workbench {
         self.confirm = None;
     }
     pub fn close(&mut self) {
-        *self = Self::default();
+        // A background write can finish while a different project is active.
+        *self = Self {
+            write_errors: std::mem::take(&mut self.write_errors),
+            ..Self::default()
+        };
+    }
+    pub fn write_failed(&mut self, root: PathBuf, message: String) {
+        self.write_errors.insert(root, message);
+    }
+    pub fn has_write_error(&self, root: &Path) -> bool {
+        self.write_errors.contains_key(root)
     }
     pub fn show_view(&mut self, ctx: &Context, root: &Path, view: View) {
         self.open = true;
@@ -319,6 +331,12 @@ impl Workbench {
             });
         });
         ui.separator();
+        if self.confirm.is_none()
+            && let Some(error) = self.write_errors.get(&self.root)
+            && panels::write_error(ui, error)
+        {
+            self.write_errors.remove(&self.root);
+        }
         match &self.view {
             View::Changes | View::Diff(_) | View::Checkpoints(_) => {
                 let views = [
@@ -430,8 +448,12 @@ impl Workbench {
             ui.weak("Writes paused · finish active jobs and reviews first.");
         }
         if let Some(action) = &self.confirm {
-            ui.label("Confirm workspace action");
-            ui.small("Uses your Git configuration and hooks. Check the folder and each argument.");
+            ui.strong(action.heading());
+            if action.uses_git_hooks() {
+                ui.small(
+                    "Uses your Git configuration and hooks. Check the folder and details below.",
+                );
+            }
             let mut cancel = false;
             let mut apply = false;
             ui.horizontal(|ui| {
@@ -453,6 +475,7 @@ impl Workbench {
             if cancel {
                 self.confirm = None;
             } else if apply && !blocked {
+                self.write_errors.remove(&self.root);
                 self.submitted = self.confirm.take();
             }
             return None;

@@ -5,6 +5,35 @@ use super::{
 use crate::Chat;
 use eframe::egui::*;
 
+/// Keep remediation steps visible even when the content below is scrolled.
+pub(super) fn write_error(ui: &mut Ui, message: &str) -> bool {
+    let color = ui.visuals().error_fg_color;
+    Frame::new()
+        .fill(color.gamma_multiply(0.08))
+        .corner_radius(7)
+        .inner_margin(9)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let dismissed = ui
+                .horizontal(|ui| {
+                    ui.colored_label(color, "Workspace action failed");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.small_button("Dismiss").clicked()
+                    })
+                    .inner
+                })
+                .inner;
+            ScrollArea::vertical()
+                .id_salt(("write_error", message))
+                .max_height(118.)
+                .show(ui, |ui| {
+                    ui.add(Label::new(message).wrap().selectable(true));
+                });
+            dismissed
+        })
+        .inner
+}
+
 pub(super) fn recovery(
     ui: &mut Ui,
     points: &[Point],

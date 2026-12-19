@@ -6,6 +6,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ### 0.6.0 recovery and parallel projects
 
+- Read full workspace errors in the drawer, even at minimum window size. Restore, checkpoint deletion and interrupted-copy reviews now describe the actual operation instead of a generic Git action.
 - Opt into tracked-text checkpoints in Changes → Recovery. Compare command changes, restore one unchanged post-image at a time, or manually copy text from an interrupted capture. Checkpoints use separate bounded, plaintext storage and are never included in chat backups.
 - Create a task branch and sibling checkout in Git → Worktrees. See assignments in Activity, prevent overlapping shell writers and remove only a clean, verified checkout while keeping the branch and chat history.
 - Fork a settled conversation in its existing folder without carrying over approvals, consent or duplicate usage. Review, stage or unstage one text hunk at a time; see unresolved merge conflicts in Status.

@@ -15,6 +15,31 @@ pub(crate) enum Effect {
     Removed(Tree),
 }
 impl Action {
+    pub(super) fn heading(&self) -> &'static str {
+        match self {
+            Self::Restore(_) => "Restore file?",
+            Self::Forget { interrupted: true } => "Discard interrupted copy?",
+            Self::Forget { interrupted: false } => "Delete saved checkpoints?",
+            Self::Create(..) => "Create worktree?",
+            Self::Remove(..) => "Remove clean worktree?",
+            Self::Hunk(h) if h.staged => "Unstage selected hunk?",
+            Self::Hunk(_) => "Stage selected hunk?",
+            Self::Git(_) => "Confirm Git action",
+        }
+    }
+    pub(crate) fn review_hint(&self) -> &'static str {
+        match self {
+            Self::Restore(_) => "Review the file restore first",
+            Self::Forget { interrupted: true } => "Review the interrupted copy first",
+            Self::Forget { interrupted: false } => "Review checkpoint deletion first",
+            Self::Create(..) | Self::Remove(..) => "Review the worktree action first",
+            Self::Git(_) | Self::Hunk(_) => "Review the Git action first",
+        }
+    }
+    pub(super) fn uses_git_hooks(&self) -> bool {
+        !matches!(self, Self::Restore(_) | Self::Forget { .. })
+    }
+
     pub(super) fn describe(&self) -> String {
         match self {
             Self::Git(args) => format!("git {}",serde_json::to_string_pretty(args).unwrap()),

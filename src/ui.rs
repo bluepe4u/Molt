@@ -331,7 +331,14 @@ impl Molt {
                 } else {
                     self.composer(ui, dock)
                 }
-                if let Some(warning) = &self.warning {
+                let show_error =
+                    !self.bench.open && self.bench.has_write_error(self.session().cwd());
+                let notice = if show_error {
+                    Some("Workspace action failed · View details")
+                } else {
+                    self.warning.as_deref()
+                };
+                if let Some(warning) = notice {
                     let r = Rect::from_center_size(pos2(x, main.bottom() - 14.), vec2(w, 22.));
                     ui.painter().rect_filled(r, 5., c.raised);
                     text(
@@ -342,7 +349,11 @@ impl Molt {
                         c.accent,
                     );
                     if row(ui, "warning", r, true).on_hover_text(warning).clicked() {
-                        self.warning = None;
+                        if show_error {
+                            self.work(ctx, View::Changes);
+                        } else {
+                            self.warning = None;
+                        }
                     }
                 }
             });
@@ -1181,8 +1192,8 @@ impl Molt {
             "Reconnect this API in Settings → Models"
         } else if !valid {
             "Select a supported provider in a new chat"
-        } else if self.bench.confirm.is_some() {
-            "Review the Git action first"
+        } else if let Some(action) = &self.bench.confirm {
+            action.review_hint()
         } else if running {
             "Esc stops"
         } else if self.session().model.provider.protocol().is_some() {
@@ -2161,6 +2172,78 @@ mod tests {
         assert!(app.bench.confirm.is_none());
         assert!(app.session().review().is_some());
         assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn workspace_errors_wrap_and_stay_with_the_failed_folder() {
+        let (ctx, mut app) = fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        app.new_chat(root.clone());
+        let project = app.active;
+        app.select(0);
+        let message = "Not clean. Commit or copy your work, move untracked and ignored files out, resolve conflicts and clear hidden index flags before cleanup. Nothing removed.";
+        app.complete_write(&ctx, root.clone(), Err(message.into()));
+        assert!(app.warning.is_none());
+        assert!(!app.bench.has_write_error(app.session().cwd()));
+        app.select(project);
+        click(&mut app, &ctx, "Workspace action failed · View details");
+        click(&mut app, &ctx, "Git");
+        click(&mut app, &ctx, "Worktrees");
+        for light in [false, true] {
+            app.prefs.light = light;
+            crate::art::style(&ctx, light);
+            for _ in 0..4 {
+                frame(&mut app, &ctx, vec![]);
+            }
+            let out = frame(&mut app, &ctx, vec![]);
+            let error = bounds(&out, message);
+            assert!(error.height() > 30. && error.bottom() < bounds(&out, "Worktrees").top());
+            assert!(
+                bounds(&out, "Workspace action failed").right() < bounds(&out, "Dismiss").left()
+            );
+        }
+        click(&mut app, &ctx, "Dismiss");
+        assert!(!app.bench.has_write_error(&root));
+    }
+    #[test]
+    fn recovery_confirmations_describe_the_operation_not_git() {
+        use crate::workbench::Action;
+        let (ctx, mut app) = fixture();
+        app.bench.open = true;
+        let restore = Action::Restore(
+            serde_json::from_value(json!({
+                "path":"notes.txt", "before":{"text":"before", "mode":420}, "after":null
+            }))
+            .unwrap(),
+        );
+        for (action, title, hint) in [
+            (restore, "Restore file?", "Review the file restore first"),
+            (
+                Action::Forget { interrupted: true },
+                "Discard interrupted copy?",
+                "Review the interrupted copy first",
+            ),
+            (
+                Action::Forget { interrupted: false },
+                "Delete saved checkpoints?",
+                "Review checkpoint deletion first",
+            ),
+        ] {
+            app.bench.confirm = Some(action);
+            let out = frame(&mut app, &ctx, vec![]);
+            for label in [title, hint, "Apply once", "Cancel"] {
+                bounds(&out, label);
+            }
+            assert!(!out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text().contains("Git configuration"))));
+            click(&mut app, &ctx, "Cancel");
+            assert!(app.bench.confirm.is_none() && app.write.is_none());
+        }
+        app.bench.confirm = Some(Action::Git(vec!["commit".into()]));
+        let out = frame(&mut app, &ctx, vec![]);
+        bounds(&out, "Review the Git action first");
+        assert!(out.shapes.iter().any(
+            |s| matches!(&s.shape, Shape::Text(t) if t.galley.text().contains("Git configuration"))
+        ));
     }
     #[test]
     fn recovery_and_worktrees_fit_the_minimum_drawer() {

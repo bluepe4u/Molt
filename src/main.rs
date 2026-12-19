@@ -561,8 +561,10 @@ impl Molt {
                 _ => false,
             };
             if blocked || unsafe_target {
-                self.warning =
-                    Some("Finish related tasks and reviews before changing this workspace.".into());
+                self.bench.write_failed(
+                    root,
+                    "Finish related tasks and reviews before changing this workspace.".into(),
+                );
                 return;
             }
             self.write = Some(workbench::Write::start(ui.ctx(), root, vault, action));
@@ -577,7 +579,7 @@ impl Molt {
         use workbench::Effect;
         let here = self.session().cwd() == root;
         match result {
-            Err(e) => self.warning = Some(e),
+            Err(e) => self.bench.write_failed(root, e),
             Ok(Effect::Refresh(view)) => {
                 if here && self.bench.open {
                     self.bench.show_view(ctx, &root, view);
