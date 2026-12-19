@@ -1,4 +1,4 @@
-//! Molt's vector mascot, palette and small line icons.
+//! Molt's pixel mascot, palette and small line icons.
 use eframe::egui::*;
 use std::sync::{Arc, LazyLock};
 
@@ -10,12 +10,25 @@ pub static APP_ICON: LazyLock<Arc<IconData>> = LazyLock::new(|| {
 });
 
 pub fn icon_texture(ctx: &Context) -> TextureHandle {
-    let icon = &*APP_ICON;
+    load_texture(ctx, "Molt", &APP_ICON)
+}
+
+pub fn pip_texture(ctx: &Context) -> TextureHandle {
+    let sheet = eframe::icon_data::from_png_bytes(include_bytes!("../assets/pip-poses.png"))
+        .expect("embedded Pip animation must be a valid PNG");
+    load_texture(ctx, "Pip", &sheet)
+}
+
+fn load_texture(ctx: &Context, name: &str, icon: &IconData) -> TextureHandle {
     let size = [icon.width as usize, icon.height as usize];
     ctx.load_texture(
-        "Molt",
+        name,
         ColorImage::from_rgba_unmultiplied(size, &icon.rgba),
-        TextureOptions::LINEAR.with_mipmap_mode(Some(TextureFilter::Linear)),
+        TextureOptions {
+            magnification: TextureFilter::Nearest,
+            mipmap_mode: Some(TextureFilter::Linear),
+            ..TextureOptions::LINEAR
+        },
     )
 }
 
@@ -164,97 +177,58 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
 
-// The split claws, segmented legs and eye highlights stay legible even at 30px.
-pub fn pip(p: &Painter, at: Pos2, k: f32, wave: f32, blink: f32, gaze: Vec2) {
-    let pt = |x, y| at + vec2(x, y) * k;
-    let dark = rgb(0xcb443d);
-    let red = rgb(0xf65d48);
-    let hot = rgb(0xff8061);
-    let gold = rgb(0xffbb89);
-    let stroke = |points: Vec<Pos2>, w, color| {
-        p.add(Shape::line(points, Stroke::new(k * w, color)));
-    };
-    let ellipse = |x, y, rx, ry, col| {
-        p.add(Shape::ellipse_filled(pt(x, y), vec2(rx, ry) * k, col));
-    };
-    for s in [-1., 1.] {
-        let q = |x: f32, y: f32| pt(s * x, y);
-        for i in 0..3 {
-            let n = i as f32;
-            let toe = q(33. - 6. * n, 12. + n * 3.5);
-            stroke(
-                vec![q(14., 4.), q(28. - n * 5., 5. + n * 4.), toe],
-                3.6,
-                if i == 0 { red } else { dark },
-            );
-            p.circle_filled(toe, 1.8 * k, red);
-        }
-        let lift = if s > 0. { wave * 9. } else { -wave * 1.5 };
-        let c = |x: f32, y: f32| q(33. + x, -9. + y - lift);
-        stroke(
-            vec![q(18., 1.), q(29., 0. - lift * 0.3), c(0., 2.)],
-            4.,
-            dark,
-        );
-        p.circle_filled(c(0., 0.), 8.8 * k, red);
-        p.add(Shape::convex_polygon(
-            vec![
-                c(0., -4.),
-                c(1., -12.),
-                c(5., -15.),
-                c(9., -11.),
-                c(10., -5.),
-                c(7., 3.),
-            ],
-            hot,
-            Stroke::NONE,
-        ));
-        p.add(Shape::convex_polygon(
-            vec![
-                c(-8., 0.),
-                c(-10., -7.),
-                c(-8., -12.),
-                c(-5., -11.),
-                c(-2., -4.),
-                c(-1., 0.),
-            ],
-            CORAL,
-            Stroke::NONE,
-        ));
-        stroke(vec![c(4., -11.), c(6., -9.), c(6.5, -7.)], 1.8, gold);
-    }
-    ellipse(0., 4., 24., 14., dark);
-    ellipse(0., 1.5, 24., 14.5, red);
-    ellipse(0., -1., 22.5, 13., hot);
-    ellipse(0., 7., 11., 4., rgb(0xff9671));
-    for s in [-1., 1.] {
-        let x = s * 10.;
-        ellipse(x, -10., 7.7, 8., hot);
-        let open = (1. - blink).max(0.04);
-        ellipse(x, -10., 5.85, 6.35 * open, WHITE);
-        ellipse(
-            x - s * 0.5 + gaze.x,
-            -10. + gaze.y * open,
-            3.35,
-            4.3 * open,
-            COAL,
-        );
-        ellipse(x - 1. + gaze.x, -11.7 + gaze.y, 1.15, 1.25 * open, WHITE);
-        ellipse(s * 15., 1., 3.2, 1.7, rgb(0xffb083));
-        ellipse(s * 19., -3., 0.9, 0.9, gold);
-    }
-    stroke(
-        vec![
-            pt(-4., 0.),
-            pt(-2., 2.2),
-            pt(0., 2.7),
-            pt(2., 2.2),
-            pt(4., 0.),
-        ],
-        1.7,
-        COAL,
-    );
+// Rows: rest/wave/blink, two for the lid, arm lift, and the scallop.
+// All animation uses the same cached texture, including the separating halves.
+fn frame_uv(frame: usize) -> Rect {
+    let cell = vec2(0.25, 0.2);
+    let origin = pos2((frame % 4) as f32 * cell.x, (frame / 4) as f32 * cell.y);
+    Rect::from_min_size(origin, cell)
 }
+
+fn pip_frame(p: &Painter, texture: TextureId, at: Pos2, width: f32, frame: usize) {
+    let rect = Rect::from_center_size(at, vec2(width, width * 0.75));
+    p.image(texture, rect, frame_uv(frame), Color32::WHITE);
+}
+
+// Keep the claw up between swings; only cross the keyboard on the way in/out.
+fn wave_frame(t: f32) -> usize {
+    match t {
+        ..0.04 | 0.96.. => 0,
+        ..0.08 | 0.92.. => 12,
+        ..0.12 | 0.88.. => 13,
+        ..0.16 | 0.84.. => 14,
+        ..0.32 | 0.59..0.72 => 1,
+        0.49..0.59 => 3,
+        _ => 2,
+    }
+}
+
+pub fn pip(p: &Painter, texture: TextureId, at: Pos2, width: f32, t: f32) {
+    pip_frame(p, texture, at, width, wave_frame(t));
+}
+
+pub fn review_pip(p: &Painter, texture: TextureId, at: Pos2) {
+    pip_frame(p, texture, at, 34., 15);
+}
+
+// The arm stays down during the jump and while the laptop is opening.
+fn startup_frame(t: f32) -> usize {
+    match t {
+        ..0.72 => 4,
+        ..1.16 => 4 + (((t - 0.72) / 0.055) as usize).min(7),
+        ..1.20 => 12,
+        ..1.24 => 13,
+        ..1.28 => 14,
+        ..1.35 => 3,
+        ..1.43 => 1,
+        ..1.50 => 2,
+        ..1.54 => 14,
+        ..1.58 => 13,
+        ..1.62 => 12,
+        _ => 0,
+    }
+}
+
 fn glint(p: &Painter, at: Pos2, k: f32, col: Color32) {
     for i in 0..4 {
         let a = Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_2);
@@ -291,33 +265,28 @@ pub fn tagline(p: &Painter, center: Pos2, size: f32) {
     let g = p.layout_job(job);
     p.galley(center - g.size() * 0.5, g, WHITE);
 }
-pub fn welcome(ui: &mut Ui, center: Pos2, t: f32, c: Palette) -> Response {
+pub fn welcome(ui: &mut Ui, texture: TextureId, center: Pos2, t: f32, c: Palette) -> Response {
     let at = center - vec2(74., 0.);
     let pi = std::f32::consts::PI;
     let response = ui
         .interact(
-            Rect::from_center_size(at, vec2(92., 64.)),
+            Rect::from_center_size(at, vec2(96., 72.)),
             ui.id().with("Pip"),
             Sense::click(),
         )
         .on_hover_cursor(CursorIcon::PointingHand);
     let p = ui.painter();
     let bounce = (pi * t).sin().max(0.);
-    let gaze = if t < 1. {
-        vec2((t * 6.).sin(), 0.)
-    } else {
-        Vec2::ZERO
-    };
     p.add(Shape::ellipse_filled(
-        at + vec2(0., 22.),
-        vec2(27. - bounce * 6., 2.5),
+        at + vec2(-2., 31.),
+        vec2(35. - bounce * 6., 2.5),
         c.accent.gamma_multiply(0.13),
     ));
     for (x, y, size, color) in [
         (-49., -14., 4., rgb(0xffae64)),
-        (28., -31., 4.5, rgb(0xff856a)),
-        (-36., -26., 2., rgb(0xd295e0)),
-        (44., 9., 2., rgb(0xffae64)),
+        (14., -31., 4.5, rgb(0xff856a)),
+        (-33., -23., 2., rgb(0xd295e0)),
+        (44., 15., 2., rgb(0xffae64)),
     ] {
         glint(
             p,
@@ -326,14 +295,7 @@ pub fn welcome(ui: &mut Ui, center: Pos2, t: f32, c: Palette) -> Response {
             color,
         );
     }
-    pip(
-        p,
-        at - vec2(0., 5. * bounce),
-        0.94,
-        0.28 + (t * 4. * pi).sin() * bounce,
-        (1. - (t - 0.54).abs() * 14.).max(0.),
-        gaze,
-    );
+    pip(p, texture, at - vec2(0., 5. * bounce), 96., t);
     p.text(
         center - vec2(22., 3.),
         Align2::LEFT_CENTER,
@@ -343,39 +305,57 @@ pub fn welcome(ui: &mut Ui, center: Pos2, t: f32, c: Palette) -> Response {
     );
     response
 }
+fn smoothstep(a: f32, b: f32, t: f32) -> f32 {
+    let x = ((t - a) / (b - a)).clamp(0., 1.);
+    x * x * (3. - 2. * x)
+}
+
+fn scallop(p: &Painter, texture: TextureId, center: Pos2, t: f32) {
+    if t >= 0.69 {
+        return;
+    }
+    let rect = Rect::from_center_size(center, vec2(192., 144.));
+    if t < 0.22 {
+        // Rock once, then catch the light along the first hairline fracture.
+        let tilt = (t / 0.22 * std::f32::consts::TAU).sin() * 0.105;
+        let frame = if t < 0.13 { 16 } else { 17 };
+        let mut mesh = Mesh::with_texture(texture);
+        mesh.add_rect_with_uv(rect, frame_uv(frame), Color32::WHITE);
+        mesh.rotate(emath::Rot2::from_angle(tilt), center + vec2(0., 28.));
+        p.add(mesh);
+        return;
+    }
+    // Hold the bright seam for a beat. Each half spins about its own center
+    // as it travels outward and falls, leaving room for Pip to spring through.
+    let u = ((t - 0.26) / 0.43).max(0.);
+    let spread = 1. - (1. - u).powi(2);
+    let tint = Color32::WHITE.gamma_multiply(1. - smoothstep(0.43, 0.69, t));
+    for (frame, side) in [(18, -1.), (19, 1.)] {
+        let delta = vec2(side * spread * 74., u * (99. * u - 36.));
+        let pivot = center + delta + vec2(side * 20., 0.);
+        let mut half = Mesh::with_texture(texture);
+        half.add_rect_with_uv(rect.translate(delta), frame_uv(frame), tint);
+        half.rotate(emath::Rot2::from_angle(side * u * 1.3), pivot);
+        p.add(half);
+    }
+}
+
 pub const LANDING: Pos2 = pos2(32., 51.);
-pub fn intro(ui: &mut Ui, t: f32, light: bool) {
+pub fn intro(ui: &mut Ui, texture: TextureId, t: f32, light: bool) {
     let p = ui.painter();
     let c = colors(light);
-    let ease = |a: f32, b: f32| {
-        let x = ((t - a) / (b - a)).clamp(0., 1.);
-        x * x * (3. - 2. * x)
-    };
-    let jump = ease(0.22, 0.87);
-    let word = ease(0.55, 1.15);
-    let fly = ease(1.32, 1.9);
+    let ease = |a, b| smoothstep(a, b, t);
+    let jump = ease(0.25, 0.72);
+    let word = ease(0.62, 1.15);
+    let fly = ease(1.4, 1.9);
     let pi = std::f32::consts::PI;
     let center = ui.max_rect().center();
     let h = (jump * pi).sin();
     let at =
         (center - vec2(77. * jump, h * 44.)).lerp(LANDING, fly) - vec2(0., (fly * pi).sin() * 38.);
     let k = 1.36 - fly * 1.01;
+    scallop(p, texture, center, t);
     for s in [-1., 1.] {
-        let split = ease(0.15, 0.78);
-        let q = |x: f32, y: f32| center + vec2(s * (x + split * 52.), y + split * 28.);
-        let tint = c.accent.gamma_multiply(1. - split);
-        p.add(Shape::convex_polygon(
-            vec![
-                q(1., -24.),
-                q(20., -21.),
-                q(34., -7.),
-                q(35., 12.),
-                q(22., 21.),
-                q(1., 20.),
-            ],
-            tint,
-            Stroke::NONE,
-        ));
         for n in 0..5 {
             let dir = Vec2::angled(pi * (n as f32 / 5. - 0.4));
             glint(
@@ -386,15 +366,10 @@ pub fn intro(ui: &mut Ui, t: f32, light: bool) {
             );
         }
     }
-    let appear = ease(0.08, 0.38);
-    pip(
-        p,
-        at,
-        k * appear,
-        ((t - 0.2) * 10.).sin() * 0.65,
-        (1. - (t - 1.1).abs() * 20.).max(0.),
-        Vec2::ZERO,
-    );
+    let appear = ease(0.26, 0.47);
+    if appear > 0. {
+        pip_frame(p, texture, at, 96. * k * appear, startup_frame(t));
+    }
     if word > 0. {
         let left = at.x + 54. * k;
         let clip = Rect::from_min_max(
@@ -658,5 +633,24 @@ pub fn icon(p: &Painter, c: Pos2, glyph: Icon, color: Color32) {
             };
             path(&[(x, -6.), (x, 6.)]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::startup_frame;
+
+    #[test]
+    fn pip_lands_opens_the_laptop_then_waves_and_settles() {
+        let mut frames: Vec<_> = (0..=190)
+            .map(|tick| startup_frame(tick as f32 / 100.))
+            .collect();
+        frames.dedup();
+        assert_eq!(
+            frames,
+            [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 3, 1, 2, 14, 13, 12, 0]
+        );
+        assert_eq!(startup_frame(0.72), 4);
+        assert_eq!(startup_frame(1.65), 0);
     }
 }

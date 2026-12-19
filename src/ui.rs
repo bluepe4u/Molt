@@ -311,7 +311,7 @@ impl Molt {
                         self.wave = None;
                     }
                     let offset = (top - 112.).clamp(160., 215.);
-                    let mark = welcome(ui, pos2(x, top - offset), progress, c);
+                    let mark = welcome(ui, self.mascot.id(), pos2(x, top - offset), progress, c);
                     named_button(ui, &mark, "Wave at Pip");
                     if mark.clicked() && !self.reduced() {
                         self.wave = Some(Instant::now());
@@ -416,7 +416,7 @@ impl Molt {
             .count();
         if self.session().review().is_some() {
             // Keep Pip's raised-claw cue while a command awaits a decision.
-            pip(&p, LANDING, 0.35, 0.9, 0., Vec2::ZERO);
+            review_pip(&p, self.mascot.id(), LANDING);
         } else {
             let size = Vec2::splat(28.);
             Image::new((self.brand.id(), size)).paint_at(ui, Rect::from_center_size(LANDING, size));
@@ -998,11 +998,10 @@ impl Molt {
                 let bounce = (t * std::f32::consts::PI).sin();
                 pip(
                     ui.painter(),
-                    r.right_bottom() - vec2(13., 12. + bounce * 8.),
-                    0.34,
-                    bounce,
-                    0.,
-                    Vec2::ZERO,
+                    self.mascot.id(),
+                    r.right_bottom() - vec2(16., 12. + bounce * 8.),
+                    32.,
+                    t,
                 );
                 ui.ctx().request_repaint();
             }
@@ -1541,6 +1540,81 @@ mod tests {
         (ctx, app)
     }
     #[test]
+    fn shell_cracks_and_splits_before_pip_emerges() {
+        let (ctx, app) = fixture();
+        let texture = app.mascot.id();
+        for (t, expected) in [
+            (0., &[16][..]),
+            (0.17, &[17]),
+            (0.24, &[18, 19]),
+            (0.42, &[18, 19, 4]),
+            (0.70, &[4]),
+            (1.80, &[0]),
+        ] {
+            let output = ctx.run(RawInput::default(), |ctx| {
+                CentralPanel::default().show(ctx, |ui| intro(ui, texture, t, false));
+            });
+            let frames: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|paint| {
+                    let Shape::Mesh(mesh) = &paint.shape else {
+                        return None;
+                    };
+                    (mesh.texture_id == texture).then(|| {
+                        let uv = mesh.vertices[0].uv;
+                        (uv.y * 5.).round() as usize * 4 + (uv.x * 4.).round() as usize
+                    })
+                })
+                .collect();
+            assert_eq!(frames, expected, "at {t} seconds");
+        }
+    }
+    #[test]
+    fn pip_wave_and_blink_use_the_loaded_sheet_and_settle_at_rest() {
+        let (ctx, app) = fixture();
+        let sprite = app.mascot.id();
+        assert_eq!(app.mascot.size(), [4 * 192, 5 * 144]);
+        for (progress, column, row) in [
+            (0., 0., 0.),
+            (0.05, 0., 3.),
+            (0.10, 1., 3.),
+            (0.14, 2., 3.),
+            (0.25, 1., 0.),
+            (0.375, 2., 0.),
+            (0.54, 3., 0.),
+            (0.94, 0., 3.),
+            (1., 0., 0.),
+        ] {
+            let output = ctx.run(RawInput::default(), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    welcome(ui, sprite, pos2(250., 160.), progress, colors(false));
+                });
+            });
+            let frame = output
+                .shapes
+                .iter()
+                .find_map(|paint| match &paint.shape {
+                    Shape::Mesh(mesh) if mesh.texture_id == sprite => Some(mesh),
+                    _ => None,
+                })
+                .expect("missing welcome mascot");
+            assert_eq!(frame.calc_bounds().size(), vec2(96., 72.));
+            let uv = Rect::from_points(&frame.vertices.iter().map(|v| v.uv).collect::<Vec<_>>());
+            assert_eq!(
+                uv,
+                Rect::from_min_size(pos2(column * 0.25, row * 0.2), vec2(0.25, 0.2))
+            );
+            assert!(
+                !output
+                    .textures_delta
+                    .set
+                    .iter()
+                    .any(|(id, _)| *id == sprite)
+            );
+        }
+    }
+    #[test]
     fn sidebar_setup_and_about_reuse_the_window_artwork() {
         let (ctx, mut app) = fixture();
         let brand = app.brand.id();
@@ -1649,6 +1723,7 @@ mod tests {
         frame(&mut app, &ctx, vec![]);
         frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
         assert!(app.splash.is_none());
+        assert!(app.wave.is_none());
         frame(
             &mut app,
             &ctx,

@@ -164,6 +164,7 @@ struct Molt {
     summaries: BTreeMap<usize, (usize, String)>,
     acknowledged: Option<(usize, Instant)>,
     brand: TextureHandle,
+    mascot: TextureHandle,
     splash: Option<Instant>,
     wave: Option<Instant>,
     sidebar: bool,
@@ -197,6 +198,7 @@ impl Molt {
             summaries: BTreeMap::new(),
             acknowledged: None,
             brand: art::icon_texture(ctx),
+            mascot: art::pip_texture(ctx),
             splash: Some(Instant::now()),
             wave: None,
             sidebar: true,
@@ -668,14 +670,13 @@ impl Molt {
             {
                 CentralPanel::default()
                     .frame(Frame::NONE.fill(art::colors(self.prefs.light).bg))
-                    .show(ctx, |ui| art::intro(ui, t, self.prefs.light));
+                    .show(ctx, |ui| {
+                        art::intro(ui, self.mascot.id(), t, self.prefs.light)
+                    });
                 return;
             }
             self.splash = None;
             self.focus = true;
-            if !self.reduced() {
-                self.wave = Some(Instant::now())
-            }
         }
         if ctx.input(|i| i.key_pressed(Key::Escape))
             && self.dialog.is_none()
