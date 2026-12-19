@@ -2,6 +2,7 @@
 use molt::{agent, files, now, process, provider};
 mod art;
 mod live;
+mod notifications;
 mod store;
 mod terminal;
 mod ui;
@@ -26,6 +27,10 @@ use store::{Snapshot, Store};
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Chat {
+    #[serde(skip)]
+    attention: notifications::Attention,
+    #[serde(default)]
+    named: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tree: Option<workbench::Tree>,
     #[serde(default)]
@@ -46,6 +51,8 @@ struct Chat {
 impl Chat {
     fn new(cwd: PathBuf) -> Self {
         Self {
+            attention: Default::default(),
+            named: false,
             tree: None,
             retired: false,
             checkpoint: false,
@@ -73,6 +80,8 @@ impl Chat {
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct Preferences {
+    #[serde(default)]
+    notifications: notifications::Settings,
     light: bool,
     reduced: bool,
     font: u8,
@@ -91,6 +100,7 @@ struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            notifications: Default::default(),
             light: false,
             reduced: false,
             font: 14,
@@ -154,6 +164,7 @@ enum Dialog {
     Policy,
 }
 struct Molt {
+    notifications: notifications::Notifications,
     chats: Vec<Chat>,
     active: usize,
     workers: BTreeMap<usize, Worker>,
@@ -186,6 +197,7 @@ impl Molt {
     fn new(ctx: &Context, cwd: PathBuf, explicit_project: bool) -> Self {
         art::fonts(ctx);
         let mut app = Self {
+            notifications: Default::default(),
             chats: vec![],
             active: 0,
             workers: BTreeMap::new(),
@@ -227,6 +239,9 @@ impl Molt {
             }
         }
         app.prefs = saved.prefs;
+        if app.prefs.notifications.enabled {
+            app.notifications.connect(ctx, false);
+        }
         app.chats = saved.chats;
         app.active = saved.active;
         app.start_project(cwd, explicit_project);
@@ -489,6 +504,13 @@ impl Molt {
                 self.launch(ctx, idx, job)
             } else {
                 self.chats[idx].unread = idx != self.active;
+                if !worker.stop.load(Ordering::Relaxed) {
+                    self.notifications.completed(
+                        ctx,
+                        &self.prefs.notifications,
+                        &mut self.chats[idx],
+                    );
+                }
                 if !worker.preview.summary.is_empty()
                     && self.chats[idx]
                         .session
@@ -685,7 +707,9 @@ impl Molt {
             }
         }
         self.poll(ctx);
+        self.viewed_chat(ctx);
         self.desktop(ctx);
+        self.notification_events(ctx);
         self.persist(ctx);
     }
 }

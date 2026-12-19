@@ -97,6 +97,7 @@ fn manage(root: &Path, task: Task) -> Result<(String, Vec<Chat>), String> {
                 chat.trashed = true;
                 chat.pinned = false;
                 chat.title = format!("Recovered · {}", chat.title());
+                chat.named = false;
             }
             return Ok((
                 format!(

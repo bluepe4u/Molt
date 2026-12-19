@@ -4,6 +4,8 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+- Turn on desktop notifications in Settings → General to hear about command reviews and failed turns while Molt is unfocused. Finished answers are optional. Click to return to the conversation without acting on it. Titles are hidden by default; automatic titles always stay private.
+
 - Settings Close now works even when the page is scrolled. Tab reaches named controls in order, and dismissing a menu or dialog returns focus to the message, terminal input or Deny during command review.
 
 ### 0.8.0 install and access

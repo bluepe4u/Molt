@@ -450,8 +450,12 @@ impl Molt {
             }
             Dialog::Rename => {
                 ui.weak("Rename conversation");
+                let idx = self.overlay.session.unwrap_or(self.active);
+                // Don't prefill a prompt-derived title as a person-assigned name.
+                let current = shorten(self.chats[idx].title(), 90);
                 let input = ui.add(
                     TextEdit::singleline(&mut self.search)
+                        .hint_text(current)
                         .desired_width(f32::INFINITY)
                         .char_limit(90),
                 );
@@ -461,8 +465,9 @@ impl Molt {
                     input.request_focus();
                 }
                 if ui.button("Save").clicked() || submit {
-                    let idx = self.overlay.session.unwrap_or(self.active);
-                    self.chats[idx].title = self.search.trim().into();
+                    let chat = &mut self.chats[idx];
+                    chat.title = self.search.trim().into();
+                    chat.named = !chat.title.is_empty();
                     self.dirty();
                     ui.close();
                 }
@@ -477,7 +482,9 @@ impl Molt {
         if action(ui, Icon::Pencil, "Rename").clicked() {
             self.open(Dialog::Rename);
             self.overlay.session = Some(idx);
-            self.search = shorten(self.chats[idx].title(), 90);
+            if self.chats[idx].named {
+                self.search = shorten(&self.chats[idx].title, 90);
+            }
             return;
         }
         if ui

@@ -207,7 +207,16 @@ fn tab_stays_inside_settings_and_visits_named_controls_in_order() {
         stops.push(current);
     }
     assert_eq!(&stops[..3], ["Close settings", "General", "Appearance"]);
-    assert!(stops.iter().any(|s| s == "Start in Plan mode"));
+    for control in [
+        "Start in Plan mode",
+        "Desktop notifications",
+        "Command awaiting review",
+        "Answer finished",
+        "Turn failed",
+        "Hide conversation titles in notifications",
+    ] {
+        assert!(stops.iter().any(|s| s == control), "missing {control}");
+    }
     assert!(!stops.iter().any(|s| s == "Message"));
     assert_eq!(w.focused(), "Close settings");
     w.press(Key::Tab, Modifiers::SHIFT);

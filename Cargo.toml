@@ -8,7 +8,10 @@ repository = "https://github.com/bluepe4u/Molt"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:eframe", "dep:rfd", "dep:sha2", "dep:portable-pty", "dep:vt100", "dep:windows-sys", "dep:base64"]
+desktop = [
+    "dep:eframe", "dep:rfd", "dep:sha2", "dep:portable-pty", "dep:vt100", "dep:windows-sys", "dep:base64",
+    "dep:mac-usernotifications", "dep:windows", "dep:zbus", "dep:futures-lite", "tokio/sync",
+]
 
 [[bin]]
 name = "molt"
@@ -30,14 +33,18 @@ reqwest = { version = "0.12.28", default-features = false, features = ["rustls-t
 tokio = { version = "1", features = ["rt", "time", "macros"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+mac-usernotifications = { version = "0.3.1", optional = true, default-features = false }
 keyring = { version = "3.6.3", features = ["apple-native"] }
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", optional = true, features = ["Data_Xml_Dom", "UI_Notifications", "Win32_System_WinRT"] }
 base64 = { version = "0.22", optional = true }
 windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 keyring = { version = "3.6.3", features = ["windows-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5.19", optional = true }
+futures-lite = { version = "2", optional = true }
 keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust", "vendored"] }
 
 [profile.release]

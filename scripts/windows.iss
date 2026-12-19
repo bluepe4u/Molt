@@ -17,4 +17,4 @@ CloseApplications=no
 [Files]
 Source: "payload\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 [Icons]
-Name: "{userprograms}\Molt"; Filename: "{app}\molt.exe"; Parameters: "--choose-project"
+Name: "{userprograms}\Molt"; Filename: "{app}\molt.exe"; Parameters: "--choose-project"; AppUserModelID: "bluepe4u.Molt"
