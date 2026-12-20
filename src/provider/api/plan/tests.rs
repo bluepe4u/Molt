@@ -129,7 +129,7 @@ fn plan_stream_to_manual_denial_replays_only_the_correlated_call() {
     let job = s.submit("fixture".into(), None);
     let reply = job.run_with(&stop, |req, _| {
         let data: Value =
-            serde_json::from_slice(&encode(Protocol::OpenAI, &model, &req, false)?).unwrap();
+            serde_json::from_slice(&encode(Protocol::OpenAI, &model, &req, false)?.0).unwrap();
         assert_eq!(data["store"], false);
         assert_eq!(data["stream"], true);
         assert_eq!(data["parallel_tool_calls"], false);
@@ -166,7 +166,7 @@ fn plan_stream_to_manual_denial_replays_only_the_correlated_call() {
     assert!(s.approve(1).is_none());
     job.run_with(&stop, |req, _| {
         let data: Value =
-            serde_json::from_slice(&encode(Protocol::OpenAI, &model, &req, false)?).unwrap();
+            serde_json::from_slice(&encode(Protocol::OpenAI, &model, &req, false)?.0).unwrap();
         assert_eq!(data["input"][1]["namespace"], "molt");
         assert_eq!(data["input"][1]["call_id"], "call_fixture");
         assert_eq!(data["input"][2]["type"], "function_call_output");
@@ -198,7 +198,7 @@ fn missing_unknown_or_duplicate_native_calls_do_not_run() {
     let job = s.submit("fixture".into(), None);
     let reply = job.run_with(&AtomicBool::new(false), |req, _| {
         let data: Value =
-            serde_json::from_slice(&encode(Protocol::OpenAI, &model, &req, false)?).unwrap();
+            serde_json::from_slice(&encode(Protocol::OpenAI, &model, &req, false)?.0).unwrap();
         assert!(data.get("tools").is_none());
         Completion::answer(r#"{"molt":"shell","command":"pwd","timeout_s":5}"#.into())
     });

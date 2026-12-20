@@ -25,7 +25,7 @@ pub(super) fn body(
     data
 }
 /// Cache the fixed prefix (tools and system) and the history so far. The last
-/// message is the runtime status, which changes on every call and stays outside.
+/// message is the new runtime status. Nothing follows it yet, so it stays outside.
 pub(super) fn cache(data: &mut Value) {
     let mark = json!({"type":"ephemeral"});
     data["system"] = json!([{"type":"text","text":data["system"],"cache_control":mark}]);
@@ -42,14 +42,21 @@ pub(super) fn cache(data: &mut Value) {
         block["cache_control"] = mark;
     }
 }
+/// Signed thinking is returned only after the unchanged messages it followed.
+/// Otherwise the API can refuse the request, so the call goes back without it.
 pub(super) fn replay(
     messages: &mut Vec<Value>,
     id: &str,
     prefix: &[Value],
+    unchanged: bool,
     args: &Args,
     result: &str,
 ) {
-    let mut content = prefix.to_vec();
+    let mut content: Vec<_> = prefix
+        .iter()
+        .filter(|block| unchanged || block["type"] == "text")
+        .cloned()
+        .collect();
     content.push(json!({"type":"tool_use","id":id,"name":"shell","input":args}));
     messages.push(json!({"role":"assistant","content":content}));
     messages.push(

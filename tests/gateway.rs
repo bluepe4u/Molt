@@ -183,12 +183,20 @@ fn answer(protocol: Protocol, text: &str) -> Value {
         }
     }
 }
+fn runtime(message: &Value) -> bool {
+    let text = message["content"].as_str();
+    text.is_some_and(|t| t.starts_with("[Molt runtime]"))
+}
 fn replay_output(protocol: Protocol, request: &Value, edited: bool) -> &str {
-    // An approved edit adds one literal notice before the call/result pair.
+    // An approved edit adds one literal notice: before the call/result pair, or
+    // after it for Claude, whose earlier messages never change.
     let offset = usize::from(edited);
     let output = match protocol {
         Protocol::Anthropic => {
-            let m = &request["messages"].as_array().unwrap()[offset..];
+            let all = request["messages"].as_array().unwrap();
+            assert!(runtime(&all[1]) && runtime(all.last().unwrap()));
+            assert_eq!(all.len(), 5 + offset);
+            let m = &all[1..];
             assert_eq!(m[1]["content"][0]["input"]["command"], COMMAND);
             assert_eq!(m[1]["content"][0]["id"], "call-1");
             assert_eq!(m[2]["content"][0]["tool_use_id"], "call-1");
@@ -770,7 +778,7 @@ fn text_before_a_call_is_never_a_command_or_saved() {
         assert!(s.receive(reply).is_none());
         if p == Protocol::Anthropic {
             // Claude gets its own turn back unchanged and in order.
-            let turn = &request["messages"][1]["content"];
+            let turn = &request["messages"][2]["content"];
             assert_eq!(turn[0], json!({"type":"text","text":ASIDE}));
             assert_eq!(turn[1]["id"], "call-1");
         } else {
@@ -899,19 +907,14 @@ fn claude_cache_markers_cover_only_the_stable_prefix() {
             };
             let block = last["content"].as_array().unwrap().last().unwrap();
             assert_eq!(block["cache_control"]["type"], "ephemeral");
-            assert!(
-                status["content"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("[Molt runtime]")
-            );
+            assert!(runtime(status));
         }
         for pair in requests.windows(2) {
             assert_eq!(pair[0]["system"], pair[1]["system"]);
             assert_eq!(pair[0]["tools"], pair[1]["tools"]);
             let old = pair[0]["messages"].as_array().unwrap();
             let new = pair[1]["messages"].as_array().unwrap();
-            for (a, b) in old[..old.len() - 1].iter().zip(new) {
+            for (a, b) in old.iter().zip(new) {
                 assert_eq!(
                     unmarked(a),
                     unmarked(b),
@@ -920,6 +923,125 @@ fn claude_cache_markers_cover_only_the_stable_prefix() {
             }
         }
     }
+}
+
+#[cfg(unix)]
+const REWRITE: &str =
+    r#"printf '%s' '{"items":[{"role":"user","text":"short"}]}' > "$MOLT_TRANSCRIPT"; echo kept"#;
+#[cfg(windows)]
+const REWRITE: &str = r#"[System.IO.File]::WriteAllText($env:MOLT_TRANSCRIPT, '{"items":[{"role":"user","text":"short"}]}'); Write-Output kept"#;
+
+/// Claude refuses signed thinking when anything before it changed. Compare every
+/// returned signature with the request that produced it.
+#[test]
+fn claude_thinking_returns_only_after_the_messages_it_followed() {
+    let p = Protocol::Anthropic;
+    let tmp = tempfile::tempdir().unwrap();
+    let (listener, g) = fixture(p);
+    let mut s = Session::new(tmp.path().into());
+    s.model = g.model(MODEL).unwrap();
+    let mut produced = std::collections::BTreeMap::new();
+    let mut ask = |job: Job, id: &str, command: Option<&str>| {
+        let think = json!({"type":"thinking","thinking":"","signature":id});
+        let redacted = json!({"type":"redacted_thinking","data":format!("{id}-data")});
+        let note = json!({"type":"text","text":format!("{id} note")});
+        let mut frame = match command {
+            Some(_) => call(p, id),
+            None => answer(p, "done"),
+        };
+        if let Some(command) = command {
+            frame["content"][0]["input"]["command"] = command.into();
+        }
+        let blocks = frame["content"].as_array_mut().unwrap();
+        blocks.splice(0..0, [think, redacted, note]);
+        let (reply, request) = send(&listener, g, job, 200, &frame.to_string());
+        let messages = request["messages"].as_array().unwrap();
+        let messages: Vec<_> = messages.iter().map(unmarked).collect();
+        assert!(runtime(
+            request["messages"].as_array().unwrap().last().unwrap()
+        ));
+        let mut kept = vec![];
+        for (i, message) in messages.iter().enumerate() {
+            let blocks = message["content"].as_array().unwrap();
+            for block in blocks.iter().filter(|b| b["type"] == "thinking") {
+                let signature = block["signature"].as_str().unwrap().to_owned();
+                let (tools, before) = &produced[&signature];
+                assert_eq!(*tools, request["tools"], "{signature}");
+                assert_eq!(before, &messages[..i], "{signature}");
+                assert_eq!(blocks[1]["data"], format!("{signature}-data"));
+                kept.push(signature);
+            }
+        }
+        // Text and the call itself always return, with or without thinking.
+        let redacted = request.to_string().matches("redacted_thinking").count();
+        assert_eq!(redacted, kept.len());
+        produced.insert(id.to_owned(), (request["tools"].clone(), messages));
+        (reply, kept, request)
+    };
+    let never = AtomicBool::new(false);
+
+    let job = s.submit("task".into(), Some(Consent::Api(g)));
+    let (reply, kept, _) = ask(job, "a", Some(COMMAND));
+    assert!(s.receive(reply).is_none() && kept.is_empty());
+    let n = s.review().unwrap().call;
+    let run = s.approve(n).unwrap();
+    let job = s.receive(run.run(&never)).unwrap();
+
+    // A personal edit adds a notice, a denial and steering add their own text.
+    let (reply, kept, _) = ask(job, "b", Some(COMMAND));
+    assert!(s.receive(reply).is_none() && kept == ["a"]);
+    let n = s.review().unwrap().call;
+    let fresh = s.edit(n, "echo replacement".into()).unwrap();
+    let run = s.approve(fresh).unwrap();
+    let now = s.meter.calls;
+    assert!(s.steer(now, "also this").unwrap().is_none());
+    let job = s.receive(run.run(&never)).unwrap();
+    let (reply, kept, request) = ask(job, "c", Some(COMMAND));
+    assert_eq!(kept, ["a", "b"]);
+    let text = request.to_string();
+    let at = |part: &str| text.find(part).unwrap();
+    assert!(at("echo replacement") < at("Script edited by the user."));
+    assert!(at("Script edited by the user.") < at("also this"));
+    assert!(s.receive(reply).is_none());
+    let n = s.review().unwrap().call;
+    let job = s.deny_with(n, "read only").unwrap();
+    let (reply, kept, _) = ask(job, "d", None);
+    assert!(s.receive(reply).is_none() && kept == ["a", "b", "c"]);
+
+    // A later message keeps them too.
+    let job = s.submit("next".into(), Some(Consent::Api(g)));
+    let (reply, kept, _) = ask(job, "e", Some(REWRITE));
+    assert!(s.receive(reply).is_none() && kept == ["a", "b", "c"]);
+
+    // A rewrite keeps its own call and result, but not the thinking before it.
+    let n = s.review().unwrap().call;
+    let run = s.approve(n).unwrap();
+    let job = s.receive(run.run(&never)).unwrap();
+    let (reply, kept, request) = ask(job, "f", Some(COMMAND));
+    assert!(s.receive(reply).is_none() && kept.is_empty());
+    let messages = request["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 4);
+    assert_eq!(messages[0]["content"], "short");
+    assert_eq!(messages[1]["content"][0]["text"], "e note");
+    assert_eq!(messages[1]["content"][1]["id"], "e");
+    assert_eq!(messages[2]["content"][0]["tool_use_id"], "e");
+    let n = s.review().unwrap().call;
+    let job = s.deny_with(n, "no").unwrap();
+    let (reply, kept, _) = ask(job, "g", None);
+    assert!(s.receive(reply).is_none() && kept == ["f"]);
+
+    // The tool schema is part of what the thinking followed.
+    for (limit, id, expected) in [(60, "h", &[][..]), (86_400, "i", &["f"][..])] {
+        let limits = Limits {
+            command_timeout_max_s: limit,
+            ..Default::default()
+        };
+        let job = s.submit_with_limits("more".into(), "", Some(Consent::Api(g)), false, limits);
+        let (reply, kept, _) = ask(job, id, None);
+        assert!(s.receive(reply).is_none() && kept == expected);
+    }
+    let saved = serde_json::to_string(&s).unwrap();
+    assert!(!saved.contains("[Molt runtime]") && !saved.contains("f-data"));
 }
 
 #[test]

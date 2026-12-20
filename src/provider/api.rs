@@ -8,6 +8,7 @@ pub use catalog::Profile;
 use catalog::configure;
 pub use hosted::{KeyAction, verify};
 pub use plan::{PlanAction, PlanStatus, plan_connection};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 mod gemini;
 mod messages;
@@ -92,6 +93,36 @@ pub(crate) struct Replay {
     model: Model,
     args: Args,
     correlation: Correlation,
+    /// Claude only.
+    sent: Option<Sent>,
+}
+/// The request that produced a call. Claude's signed thinking is valid only after
+/// the same tools and messages, including the runtime status that ended them.
+#[derive(Debug)]
+struct Sent {
+    count: usize,
+    digest: u64,
+    status: String,
+}
+/// Digest of a growing message list. Each message is read once.
+struct Digest {
+    hasher: DefaultHasher,
+    count: usize,
+}
+impl Digest {
+    fn new(tools: Option<u64>) -> Self {
+        let mut hasher = DefaultHasher::new();
+        tools.hash(&mut hasher);
+        Self { hasher, count: 0 }
+    }
+    /// Cover the first `count` messages, or nothing if that is not possible.
+    fn at(&mut self, messages: &[Value], count: usize) -> Option<u64> {
+        for message in messages.get(self.count..count)? {
+            message.to_string().hash(&mut self.hasher);
+        }
+        self.count = count;
+        Some(self.hasher.finish())
+    }
 }
 #[derive(Debug)]
 enum Correlation {
@@ -160,6 +191,7 @@ fn shell(model: &Model, args: Args, correlation: Correlation) -> Completion {
         model: model.clone(),
         args,
         correlation,
+        sent: None,
     })));
     reply
 }
@@ -171,8 +203,14 @@ fn message(protocol: Protocol, assistant: bool, text: &str) -> Value {
         json!({"role":role,"content":text})
     }
 }
-fn history(protocol: Protocol, model: &Model, input: &Input) -> Vec<Value> {
+fn history(
+    protocol: Protocol,
+    model: &Model,
+    input: &Input,
+    tools: Option<u64>,
+) -> (Vec<Value>, Option<Sent>) {
     let mut messages = Vec::new();
+    let mut digest = Digest::new(tools);
     let mut entries = input.history.iter().peekable();
     while let Some(item) = entries.next() {
         if let Some(NativeCall::Api(call)) = &item.native_call
@@ -182,7 +220,25 @@ fn history(protocol: Protocol, model: &Model, input: &Input) -> Vec<Value> {
         {
             match &call.correlation {
                 Correlation::Messages { id, prefix } => {
-                    messages::replay(&mut messages, id, prefix, &call.args, &output.text)
+                    let sent = call
+                        .sent
+                        .as_ref()
+                        .filter(|s| digest.at(&messages, s.count) == Some(s.digest));
+                    // A notice added since that request goes after the result.
+                    let late = sent.map_or(vec![], |s| messages.split_off(s.count));
+                    if let Some(sent) = sent {
+                        messages.push(message(protocol, false, &sent.status));
+                    }
+                    let unchanged = sent.is_some();
+                    messages::replay(
+                        &mut messages,
+                        id,
+                        prefix,
+                        unchanged,
+                        &call.args,
+                        &output.text,
+                    );
+                    messages.extend(late);
                 }
                 Correlation::Responses { call_id, reasoning } => responses::replay(
                     &mut messages,
@@ -206,26 +262,34 @@ fn history(protocol: Protocol, model: &Model, input: &Input) -> Vec<Value> {
             messages.push(message(protocol, false, &json!(item).to_string()));
         }
     }
-    messages.push(message(protocol, false, &input.runtime()));
-    messages
+    let status = input.runtime();
+    let last = message(protocol, false, &status);
+    let count = messages.len();
+    let sent = (protocol == Protocol::Anthropic)
+        .then(|| digest.at(&messages, count))
+        .flatten()
+        .map(|digest| Sent {
+            count,
+            digest,
+            status,
+        });
+    messages.push(last);
+    (messages, sent)
 }
 fn encode(
     protocol: Protocol,
     model: &Model,
     request: &Request<'_>,
     streaming: bool,
-) -> Result<Vec<u8>, String> {
-    let (prompt, messages, tools) = if request.review.is_some() {
+) -> Result<(Vec<u8>, Option<Sent>), String> {
+    let tools = (request.review.is_none() && request.input.mode != Policy::ChatOnly.label())
+        .then_some(request.limits.command_timeout_max_s);
+    let (prompt, (messages, sent)) = if request.review.is_some() {
         let text = std::str::from_utf8(&request.encoded).map_err(|_| INVALID)?;
-        (REVIEW, vec![message(protocol, false, text)], false)
+        (REVIEW, (vec![message(protocol, false, text)], None))
     } else {
-        (
-            RUNTIME,
-            history(protocol, model, request.input),
-            request.input.mode != Policy::ChatOnly.label(),
-        )
+        (RUNTIME, history(protocol, model, request.input, tools))
     };
-    let tools = tools.then_some(request.limits.command_timeout_max_s);
     let mut data = match protocol {
         Protocol::Anthropic => messages::body(model, messages, tools, prompt, streaming),
         Protocol::OpenAI => responses::body(&model.id, messages, tools, prompt),
@@ -249,7 +313,7 @@ fn encode(
     if bytes.len() > request.limits.max_input_bytes {
         return Err("API request exceeds the context limit.".into());
     }
-    Ok(bytes)
+    Ok((bytes, sent))
 }
 fn decode(protocol: Protocol, model: &Model, text: &str) -> Result<Completion, String> {
     if !text.trim_start().starts_with('{') || text.len() > 1_048_576 || text.contains('\u{fffd}') {
@@ -259,6 +323,14 @@ fn decode(protocol: Protocol, model: &Model, text: &str) -> Result<Completion, S
         Protocol::Anthropic => messages::parse(model, text),
         Protocol::OpenAI => responses::parse(model, text),
         Protocol::Gemini => gemini::parse(model, text),
+    }
+}
+/// Remember the request that produced a fresh call.
+fn bind(reply: &mut Completion, sent: Option<Sent>) {
+    if let Some(NativeCall::Api(call)) = &mut reply.native_call
+        && let Some(call) = Arc::get_mut(call)
+    {
+        call.sent = sent;
     }
 }
 
@@ -275,14 +347,15 @@ pub(super) fn ask(
         Provider::OpenAI => Protocol::OpenAI,
         provider => provider.protocol().ok_or("No native API selected")?,
     };
-    let body = encode(protocol, model, &request, sink.is_some())?;
+    let (body, sent) = encode(protocol, model, &request, sink.is_some())?;
     let text = match model.provider {
         Provider::OpenAI => plan::send(body, stop, sink, request.limits)?,
         Provider::Direct(p) => hosted::send(p, &model.id, body, stop, sink, request.limits)?,
         Provider::Api(g) => transport::gateway(g, &model.id, body, stop, sink, request.limits)?,
         _ => return Err("No native API selected".into()),
     };
-    let reply = decode(protocol, model, &text)?;
+    let mut reply = decode(protocol, model, &text)?;
+    bind(&mut reply, sent);
     if matches!(reply.intent, Intent::Shell { .. })
         && (request.review.is_some() || request.input.mode == Policy::ChatOnly.label())
     {
@@ -412,8 +485,13 @@ mod tests {
         assert!((m.estimate(&reply.usage).unwrap() - 0.0000505).abs() < 1e-10);
         let mut s = crate::agent::Session::new(std::env::temp_dir());
         s.model = m.clone();
-        s.submit("hello".into(), Some(Consent::Direct(p)));
-        s.receive(Ok(crate::agent::Reply::Model(reply)));
+        let job = s.submit("hello".into(), Some(Consent::Direct(p)));
+        let reply = job.run_with(&AtomicBool::new(false), |req, _| {
+            let mut reply = reply;
+            bind(&mut reply, encode(p, &m, &req, false)?.1);
+            Ok(reply)
+        });
+        s.receive(reply);
         s.approve(1).unwrap();
         let job = s
             .receive(Ok(crate::agent::Reply::Output("fixture".into())))
@@ -421,12 +499,12 @@ mod tests {
         let saved = serde_json::to_string(&s).unwrap();
         assert!(!saved.contains("private-signature") && !saved.contains("internal reasoning"));
         job.run_with(&AtomicBool::new(false), |req, _| {
-            let data: Value = serde_json::from_slice(&encode(p, &m, &req, false)?).unwrap();
+            let data: Value = serde_json::from_slice(&encode(p, &m, &req, false)?.0).unwrap();
             assert_eq!(
-                data["messages"][1]["content"][0]["signature"],
+                data["messages"][2]["content"][0]["signature"],
                 "private-signature"
             );
-            assert_eq!(data["messages"][2]["content"][0]["tool_use_id"], "call-id");
+            assert_eq!(data["messages"][3]["content"][0]["tool_use_id"], "call-id");
             Completion::answer("ok".into())
         })
         .unwrap();
