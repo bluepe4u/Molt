@@ -55,15 +55,25 @@ fn action(ui: &mut Ui, kind: Icon, label: &str) -> Response {
 }
 impl Molt {
     pub(crate) fn pick_folder(&mut self) {
-        if let Some(dir) = rfd::FileDialog::new()
-            .set_title("Choose a project for Molt")
-            .set_directory(self.session().cwd())
-            .pick_folder()
-        {
-            match dir.canonicalize() {
-                Ok(path) if path.is_dir() && path.to_str().is_some() => self.new_chat(path),
-                _ => self.warning = Some("Could not open this project folder.".into()),
+        let mut picker = rfd::FileDialog::new().set_title("Choose a project for Molt");
+        if self.session().has_project() {
+            picker = picker.set_directory(self.session().cwd());
+        }
+        // Synthetic UI tests exercise cancellation without opening a system dialog.
+        let selection = if cfg!(test) {
+            None
+        } else {
+            picker.pick_folder()
+        };
+        let Some(dir) = selection else {
+            if self.dialog.is_none() {
+                self.focus = true;
             }
+            return;
+        };
+        match dir.canonicalize() {
+            Ok(path) if path.is_dir() && path.to_str().is_some() => self.new_chat(path),
+            _ => self.warning = Some("Could not open this project folder.".into()),
         }
     }
     pub(crate) fn dialog_ui(&mut self, ctx: &Context, dialog: Dialog) {
@@ -326,7 +336,11 @@ impl Molt {
             let offer = action.map_or(0., |(_, label)| {
                 let size = ui
                     .painter()
-                    .layout_no_wrap(label.into(), bold(13.), COAL)
+                    .layout_no_wrap(
+                        label.into(),
+                        TextStyle::Button.resolve(ui.style()),
+                        controls::palette(ui).accent,
+                    )
                     .size();
                 (size.x + 2. * ui.spacing().button_padding.x).max(126.)
                     + ui.spacing().item_spacing.x
@@ -340,12 +354,7 @@ impl Molt {
             }
             if let Some((consent, label)) = action
                 && ui
-                    .add(
-                        Button::new(RichText::new(label).font(bold(13.)).color(COAL))
-                            .fill(CORAL)
-                            .corner_radius(8.)
-                            .min_size(vec2(126., 32.)),
-                    )
+                    .add(panels::primary(label, self.prefs.light).min_size(vec2(126., 32.)))
                     .clicked()
             {
                 confirmed = Some(consent);
@@ -363,7 +372,11 @@ impl Molt {
         match dialog {
             Dialog::ConfirmTurn => self.turn_dialog(ui),
             Dialog::Project => {
-                ui.label(RichText::new("Start a conversation in").font(bold(13.)));
+                ui.label("Start a conversation in");
+                if item(ui, "No folder", "Chat only", !self.session().has_project()).clicked() {
+                    self.new_chat(Default::default());
+                    return;
+                }
                 for path in self.projects() {
                     if item(
                         ui,
@@ -385,7 +398,8 @@ impl Molt {
             Dialog::Policy => {
                 ui.weak("Command approvals");
                 for mode in [Policy::Manual, Policy::Auto, Policy::Plan, Policy::ChatOnly] {
-                    if item(ui, mode.label(), "", self.session().policy == mode).clicked()
+                    if self.session().has_project()
+                        && item(ui, mode.label(), "", self.session().policy == mode).clicked()
                         && !self.running(self.active)
                     {
                         self.chats[&self.active].session.policy = mode;
@@ -409,7 +423,10 @@ impl Molt {
                             ));
                         }
                         if route == provider::Provider::Ollama {
-                            ui.colored_label(CORAL, "Small local models are weak reviewers.");
+                            ui.colored_label(
+                                self.palette().accent,
+                                "Small local models are weak reviewers.",
+                            );
                         }
                     }
                 }
@@ -430,7 +447,7 @@ impl Molt {
                     ui.painter(),
                     &folder(cwd),
                     ui.available_width(),
-                    bold(13.),
+                    FontId::proportional(13.),
                     self.palette().ink,
                 )))
                 .on_hover_text(cwd.display().to_string());
@@ -558,7 +575,7 @@ impl Molt {
         let id = self.overlay.session.unwrap_or(self.active);
         let busy = self.running(id);
         let chat = &self.chats[&id];
-        ui.add(Label::new(RichText::new(chat.title()).font(bold(13.))).truncate())
+        ui.add(Label::new(chat.title()).truncate())
             .on_hover_text(format!(
                 "{}\n{}",
                 chat.title(),
@@ -566,7 +583,7 @@ impl Molt {
             ));
         ui.separator();
         if ui
-            .add_enabled_ui(!busy, |ui| {
+            .add_enabled_ui(!busy && chat.session.has_project(), |ui| {
                 action(ui, Icon::Shield, "Auto boundaries…").clicked()
             })
             .inner

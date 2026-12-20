@@ -71,8 +71,8 @@ Name=Molt
 Icon=molt
 StartupWMClass=molt
 Keywords=Git;Coding;Assistant;
-Comment=Open a project in the Molt desktop
-Exec=/usr/bin/molt --choose-project
+Comment=Chat or work on a project in Molt
+Exec=/usr/bin/molt
 Terminal=false
 Categories=Development;
 ''')

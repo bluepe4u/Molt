@@ -4,6 +4,8 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+- Molt opens straight to your last chat, or to **Chat only** on first launch. **Open folder** is optional, and canceling it leaves your chat and draft in place.
+- Lighter desktop styling in both themes: regular-weight text, finer icons, quieter buttons and softer contrasts between navigation, messages and hints.
 - Drafts, messages and literal text now use bundled fallback fonts for Japanese and additional monochrome emoji, including 東京 and 🦀.
 - In Settings → Models, Escape and Back leave the nested model chooser without applying a selection. Return to the original panel and focus the button that opened it.
 - Undo queue stays in place when a command review arrives, including during a click. The gesture cannot switch to Edit.

@@ -229,7 +229,7 @@ fn propose(session: &mut Session, script: &str) {
 fn two_chats_stop_one_restart_inspect_both_diffs_and_fork() {
     let f = Fixture::new();
     let ctx = Context::default();
-    let mut app = Molt::new(&ctx, f.root.clone(), true);
+    let mut app = Molt::new(&ctx, Some(f.root.clone()));
     app.store = Some(Store::open(&f.vault, ctx.clone()).unwrap().0);
     let head = projects::commit(&f.root).unwrap();
     for task in ["alpha", "beta"] {
@@ -350,7 +350,7 @@ fn interrupted_copy_is_durable_read_only_and_cannot_be_replaced() {
 fn inbox_settles_a_clean_task_only_after_merge_to_original_parent_or_cleanup() {
     let f = Fixture::new();
     let ctx = Context::default();
-    let mut app = Molt::new(&ctx, f.root.clone(), true);
+    let mut app = Molt::new(&ctx, Some(f.root.clone()));
     let parent = app.active;
     let base = projects::commit(&f.root).unwrap();
     let source = run(&f.root, &["symbolic-ref", "--short", "HEAD"]).unwrap();

@@ -105,7 +105,7 @@ fn packaging_visual_baselines() {
             let ctx = Context::default();
             // Pin the window-button inset and composer shortcut on every runner.
             ctx.set_os(os::OperatingSystem::Mac);
-            let mut app = Molt::new(&ctx, "Harbor".into(), true);
+            let mut app = Molt::new(&ctx, (scene != "welcome").then(|| "Harbor".into()));
             app.splash = None;
             app.setup.missing_tools();
             app.prefs.reduced = true;
@@ -179,7 +179,7 @@ fn queue_review_handoff_keeps_the_painted_undo_button_in_place() {
         let mut captures = Vec::new();
         for review in [false, true] {
             let ctx = Context::default();
-            let mut app = Molt::new(&ctx, "Harbor".into(), true);
+            let mut app = Molt::new(&ctx, Some("Harbor".into()));
             app.splash = None;
             app.setup.fixture();
             app.prefs.reduced = true;

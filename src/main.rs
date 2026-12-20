@@ -374,7 +374,7 @@ struct Molt {
     write: Option<workbench::Write>,
 }
 impl Molt {
-    fn new(ctx: &Context, cwd: PathBuf, explicit_project: bool) -> Self {
+    fn new(ctx: &Context, project: Option<PathBuf>) -> Self {
         art::fonts(ctx);
         let mut app = Self {
             notifications: Default::default(),
@@ -434,7 +434,7 @@ impl Molt {
             app.active = chat.id;
         }
         app.chats = saved.chats.into_iter().map(|c| (c.id, c)).collect();
-        app.start_project(cwd, explicit_project);
+        app.start_project(project);
         app.inbox.check_merges = true;
         if app.reduced() {
             app.splash = None;
@@ -442,8 +442,14 @@ impl Molt {
         art::style(ctx, app.prefs.light);
         app
     }
-    fn start_project(&mut self, cwd: PathBuf, explicit: bool) {
-        if !self.chats.is_empty() && (!explicit || self.session().cwd() == cwd) {
+    fn start_project(&mut self, project: Option<PathBuf>) {
+        let Some(cwd) = project else {
+            if self.chats.is_empty() {
+                self.new_chat(PathBuf::new());
+            }
+            return;
+        };
+        if !self.chats.is_empty() && self.session().cwd() == cwd {
             return;
         }
         if let Some(chat) = self
@@ -525,7 +531,9 @@ impl Molt {
             let mut chat = Chat::new(cwd);
             chat.tree = assigned;
             chat.session.model = self.prefs.model.clone();
-            chat.session.policy = self.prefs.policy();
+            if chat.session.has_project() {
+                chat.session.policy = self.prefs.policy();
+            }
             self.insert_chat(chat)
         };
         self.select(id);
@@ -550,7 +558,7 @@ impl Molt {
     fn projects(&self) -> Vec<PathBuf> {
         let mut projects = Vec::new();
         for c in self.chats.values() {
-            if c.retired {
+            if c.retired || !c.session.has_project() {
                 continue;
             }
             let p = c.session.cwd();
@@ -1065,6 +1073,21 @@ impl eframe::App for Molt {
     }
 }
 
+fn launch_project(arg: Option<std::ffi::OsString>) -> std::io::Result<Option<PathBuf>> {
+    // Older Windows and Linux shortcuts passed --choose-project. Treat those
+    // like a normal launch, never as a request to open the launcher's cwd.
+    let Some(arg) = arg.filter(|arg| arg != "--choose-project") else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(arg).canonicalize()?;
+    if !path.is_dir() {
+        return Err(std::io::Error::other(
+            "Provide a project folder, not a file",
+        ));
+    }
+    Ok(Some(path))
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arg = std::env::args_os().nth(1);
     if arg.as_deref() == Some(std::ffi::OsStr::new("--version")) {
@@ -1074,25 +1097,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A GUI shortcut's working directory is not a project selection.
     let bundled =
         cfg!(target_os = "macos") && std::env::current_exe()?.ends_with("Contents/MacOS/molt");
-    let explicit_project = arg.is_some() || bundled;
-    let cwd = if arg.as_deref() == Some(std::ffi::OsStr::new("--choose-project"))
-        || (arg.is_none() && bundled)
-    {
-        let Some(folder) = rfd::FileDialog::new()
-            .set_title("Choose a project for Molt")
-            .pick_folder()
-        else {
-            return Ok(());
-        };
-        folder
-    } else {
-        arg.map(PathBuf::from)
-            .map_or_else(std::env::current_dir, Ok)?
-    }
-    .canonicalize()?;
-    if !cwd.is_dir() {
-        return Err("Provide a project folder, not a file".into());
-    }
+    let project = launch_project(arg)?;
     // Keep the bundle's multi-resolution, inset Dock icon when launched as a Mac app.
     let icon = if bundled {
         Default::default()
@@ -1113,7 +1118,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eframe::run_native(
         "Molt",
         options,
-        Box::new(move |cc| Ok(Box::new(Molt::new(&cc.egui_ctx, cwd, explicit_project)))),
+        Box::new(move |cc| Ok(Box::new(Molt::new(&cc.egui_ctx, project)))),
     )?;
     Ok(())
 }
@@ -1122,19 +1127,52 @@ mod tests {
     use super::*;
     use agent::Completion;
     #[test]
+    fn folderless_launch_and_legacy_shortcuts_preserve_chat_only_drafts() {
+        let ctx = Context::default();
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("profile");
+        let mut app = Molt::new(&ctx, launch_project(None).unwrap());
+        assert!(!app.session().has_project());
+        assert_eq!(app.session().policy, Policy::ChatOnly);
+        assert!(app.projects().is_empty() && !app.bench.open && app.dialog.is_none());
+        let first = app.active;
+        *app.chats[&first].draft_mut() = "keep private".into();
+        let launch = launch_project(Some("--choose-project".into())).unwrap();
+        assert!(launch.is_none());
+        app.start_project(launch);
+        assert_eq!(app.active, first);
+        let project = launch_project(Some(root.path().into())).unwrap();
+        app.start_project(project);
+        assert_eq!(app.session().policy, Policy::Manual);
+        assert!(app.chats[&app.active].draft().is_empty());
+        assert_eq!(app.projects(), [root.path().canonicalize().unwrap()]);
+        assert!(!workbench::overlaps(
+            app.session().cwd(),
+            app.chats[&first].session.cwd()
+        ));
+        app.select(first);
+        let (store, _) = Store::open(&profile, ctx.clone()).unwrap();
+        store.finish(app.snapshot());
+        let (_store, saved) = Store::open(&profile, ctx).unwrap();
+        let chat = &saved.chats[saved.active];
+        assert_eq!(chat.id, first);
+        assert!(!chat.session.has_project());
+        assert_eq!(chat.draft(), "keep private");
+    }
+    #[test]
     fn explicit_project_restores_the_draft_and_schedules_a_save() {
         let ctx = Context::default();
         let root = tempfile::tempdir().unwrap();
         let first = root.path().join("first");
         let second = root.path().join("second");
-        let mut app = Molt::new(&ctx, first.clone(), true);
+        let mut app = Molt::new(&ctx, Some(first.clone()));
         app.chats[0].draft = "keep this draft".into();
         app.new_chat(second);
         app.store = Some(Store::open(&root.path().join("profile"), ctx).unwrap().0);
-        app.start_project(first.clone(), false);
+        app.start_project(None);
         assert_eq!(app.active, app.chats[1].id);
         assert!(app.save_due.is_none());
-        app.start_project(first, true);
+        app.start_project(Some(first));
         assert_eq!(app.chats.len(), 2);
         assert_eq!(app.chats[&app.active].draft, "keep this draft");
         assert!(app.save_due.is_some());
@@ -1143,7 +1181,7 @@ mod tests {
     fn interleaved_streams_stop_beats_queued_proposal_and_usage_is_terminal() {
         use agent::Delta;
         let ctx = Context::default();
-        let mut app = Molt::new(&ctx, std::env::temp_dir(), true);
+        let mut app = Molt::new(&ctx, Some(std::env::temp_dir()));
         let first = app.active;
         app.new_chat(std::env::temp_dir().join("another"));
         let second = app.active;
@@ -1232,7 +1270,7 @@ mod tests {
     #[test]
     fn empty_trash_preserves_unrelated_review_and_cleans_only_deleted_metadata() {
         let ctx = Context::default();
-        let mut app = Molt::new(&ctx, std::env::temp_dir(), true);
+        let mut app = Molt::new(&ctx, Some(std::env::temp_dir()));
         app.chats[0].trashed = true;
         app.chats[0].settled = true;
         app.new_chat(std::env::temp_dir());
@@ -1272,7 +1310,7 @@ mod tests {
     #[test]
     fn concurrent_replies_stay_with_their_project() {
         let ctx = Context::default();
-        let mut app = Molt::new(&ctx, std::env::temp_dir(), true);
+        let mut app = Molt::new(&ctx, Some(std::env::temp_dir()));
         let deleted = app.active;
         app.chats[&deleted].trashed = true;
         app.chats[&deleted].settled = true;

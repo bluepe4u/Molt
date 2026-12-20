@@ -251,7 +251,7 @@ impl Workbench {
     // On project entry, read just the small, regular HEAD file off-thread. A
     // worktree, detached HEAD or non-repository keeps the generic Git action.
     pub fn branch_hint(&mut self, ctx: &Context, root: &Path) {
-        if self.root.as_os_str().is_empty() {
+        if !root.as_os_str().is_empty() && self.root.as_os_str().is_empty() {
             self.root = root.to_owned();
             if !self.branch.is_empty() {
                 return;
@@ -300,6 +300,9 @@ impl Workbench {
         self.write_errors.contains_key(root)
     }
     pub fn show_view(&mut self, ctx: &Context, root: &Path, view: View) {
+        if root.as_os_str().is_empty() {
+            return;
+        }
         self.open = true;
         self.root = root.to_owned();
         self.view = view;
@@ -462,7 +465,7 @@ impl Workbench {
                             ui.painter(),
                             &self.branch,
                             ui.available_width(),
-                            art::bold(13.),
+                            FontId::proportional(13.),
                             c.ink,
                         ))
                         .on_hover_text(&self.branch);
@@ -521,7 +524,7 @@ impl Workbench {
                         ui.painter(),
                         &name,
                         ui.available_width(),
-                        art::bold(13.),
+                        FontId::proportional(13.),
                         c.ink,
                     ))
                     .on_hover_text(self.root.join(p).display().to_string());
@@ -589,7 +592,7 @@ impl Workbench {
                         ui.painter(),
                         branch,
                         ui.available_width() - count_width - 14.,
-                        art::bold(13.),
+                        FontId::proportional(13.),
                         c.ink,
                     ))
                     .on_hover_text(branch);

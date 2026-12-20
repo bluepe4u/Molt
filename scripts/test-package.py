@@ -54,7 +54,7 @@ def desktop_smoke(binary):
         project.mkdir()
         env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), CFFIXED_USER_HOME=str(home),
                    MOLT_REDUCED_MOTION='1')
-        client = sp.Popen([binary, project], cwd=project, env=env)
+        client = sp.Popen([binary], cwd=project, env=env)
         try:
             if sys.platform == 'darwin':
                 tool = ['xcrun', 'swift', 'scripts/fixtures/window-macos.swift']
@@ -71,6 +71,8 @@ def desktop_smoke(binary):
         chat, = saved['data']['chats']
         check(saved['schema'] == 1 and not chat['draft'] and not chat['session']['history'],
               'unexpected first-run state')
+        check(chat['session']['cwd'] == '' and chat['session']['policy'] == 'ChatOnly',
+              'launch selected a folder without permission')
         check(not any(project.iterdir()), 'fresh project modified')
         print('PASS: installed desktop window, fresh profile and normal close')
 

@@ -10,8 +10,8 @@ pub struct Driver {
 }
 
 impl Driver {
-    pub fn new(ctx: &Context, root: PathBuf, explicit_project: bool) -> Self {
-        let app = Molt::new(ctx, root, explicit_project);
+    pub fn new(ctx: &Context, project: Option<PathBuf>) -> Self {
+        let app = Molt::new(ctx, project);
         assert!(app.store.is_some() && app.chats.len() == 1);
         let (tx, signals) = mpsc::channel();
         let wake = ctx.clone();

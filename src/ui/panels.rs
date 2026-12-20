@@ -52,21 +52,14 @@ pub(crate) fn empty_state(ui: &mut Ui, glyph: Icon, title: &str, hint: &str) {
         ui.painter().rect_filled(tile, 12., c.hover);
         icon(ui.painter(), tile.center(), glyph, c.muted);
         ui.add_space(3.);
-        ui.label(RichText::new(title).font(bold(type_scale::LABEL)));
+        ui.label(RichText::new(title).size(type_scale::LABEL));
         ui.label(RichText::new(hint).size(type_scale::BODY).color(c.muted));
     });
 }
 
 pub(crate) fn primary(label: &str, light: bool) -> Button<'_> {
     let c = colors(light);
-    Button::new(
-        RichText::new(label)
-            .font(bold(type_scale::BODY))
-            .color(c.bg),
-    )
-    .fill(c.ink)
-    .stroke(Stroke::NONE)
-    .corner_radius(8.)
+    Button::new(RichText::new(label).color(c.accent)).fill(c.accent.gamma_multiply(0.08))
 }
 
 pub(crate) fn tool(ui: &mut Ui, kind: Icon, tip: &str) -> bool {
@@ -190,7 +183,7 @@ impl Molt {
         let ui = &mut panel;
         ui.spacing_mut().item_spacing = vec2(5., 7.);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Activity").font(bold(15.)));
+            ui.label(RichText::new("Activity").size(15.));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if tool(ui, Icon::Close, "Close Activity") {
                     self.close_drawer();
@@ -308,7 +301,7 @@ impl Molt {
                         r.min + vec2(28., 19.),
                         duration.left() - r.left() - 40.,
                         chat.title(),
-                        bold(13.),
+                        FontId::proportional(13.),
                         c.ink,
                     );
                     let project = chat
@@ -435,7 +428,7 @@ impl Molt {
     }
     pub(super) fn palette_dialog(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Go anywhere").font(bold(15.)));
+            ui.label(RichText::new("Go anywhere").size(15.));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if tool(ui, Icon::Close, "Close Search") {
                     ui.close();
@@ -549,7 +542,7 @@ impl Molt {
                         ui.add_space(gap::SM);
                         ui.label(
                             RichText::new(group)
-                                .font(bold(type_scale::CAPTION))
+                                .size(type_scale::CAPTION)
                                 .color(c.muted),
                         );
                     }

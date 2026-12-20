@@ -47,13 +47,14 @@ const fn rgb(n: u32) -> Color32 {
 }
 pub const CORAL: Color32 = rgb(0xff795e);
 pub const WHITE: Color32 = rgb(0xfffaf5);
-pub const COAL: Color32 = rgb(0x241517);
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub bg: Color32,
     pub side: Color32,
     pub raised: Color32,
     pub ink: Color32,
+    /// Resting controls and navigation sit between content and secondary copy.
+    pub label: Color32,
     pub muted: Color32,
     pub edge: Color32,
     pub hover: Color32,
@@ -66,24 +67,26 @@ pub fn colors(light: bool) -> Palette {
             bg: rgb(0xfdfcf9),
             side: rgb(0xf5f4f1),
             raised: Color32::WHITE,
-            ink: rgb(0x262524),
-            muted: rgb(0x62625e),
+            ink: rgb(0x343331),
+            label: rgb(0x4b4a47),
+            muted: rgb(0x5c5b58),
             edge: rgb(0xe4e2dc),
-            hover: rgb(0xeae8e3),
-            accent: rgb(0xb33f25),
-            faint: rgb(0x686864),
+            hover: rgb(0xedece7),
+            accent: rgb(0xa63e26),
+            faint: rgb(0x696965),
         }
     } else {
         Palette {
             bg: rgb(0x0f0f11),
             side: rgb(0x141417),
             raised: rgb(0x18181c),
-            ink: rgb(0xf0eff2),
-            muted: rgb(0xaaaab0),
+            ink: rgb(0xdedee3),
+            label: rgb(0xc0c0c8),
+            muted: rgb(0xa3a3ad),
             edge: rgb(0x29292d),
-            hover: rgb(0x27272c),
-            accent: rgb(0xff917a),
-            faint: rgb(0x8f8f99),
+            hover: rgb(0x232328),
+            accent: rgb(0xf29783),
+            faint: rgb(0x898992),
         }
     }
 }
@@ -93,7 +96,7 @@ pub mod type_scale {
     pub const BODY: f32 = 13.;
     pub const LABEL: f32 = 14.;
     pub const METRIC: f32 = 18.;
-    pub const TITLE: f32 = 26.;
+    pub const TITLE: f32 = 23.;
 }
 
 pub mod gap {
@@ -115,6 +118,10 @@ pub fn style(ctx: &Context, light: bool) {
     } else {
         Visuals::dark()
     };
+    // egui's default dark-mode coverage boost thickens even regular DM Sans.
+    if !light {
+        v.text_alpha_from_coverage = epaint::AlphaFromCoverage::Gamma(0.85);
+    }
     v.text_cursor.blink = false;
     v.text_cursor.stroke.color = c.ink;
     v.weak_text_color = Some(c.muted);
@@ -126,11 +133,12 @@ pub fn style(ctx: &Context, light: bool) {
         &mut v.widgets.active,
         &mut v.widgets.open,
     ] {
-        widget.fg_stroke.color = c.ink;
+        widget.fg_stroke = Stroke::new(1_f32, c.ink);
         widget.expansion = 0.;
-        widget.corner_radius = CornerRadius::same(8);
+        widget.corner_radius = CornerRadius::same(6);
         widget.bg_stroke = Stroke::NONE;
     }
+    v.widgets.inactive.fg_stroke.color = c.label;
     v.widgets.inactive.bg_stroke = Stroke::new(1_f32, c.edge);
     v.widgets.active.weak_bg_fill = c.hover.lerp_to_gamma(c.ink, 0.10);
     v.widgets.active.bg_stroke = Stroke::new(1.5_f32, c.accent);
@@ -158,9 +166,9 @@ pub fn style(ctx: &Context, light: bool) {
     v.selection.bg_fill = c.faint.gamma_multiply(0.29);
     v.selection.stroke = Stroke::new(1.5_f32, c.accent);
     v.widgets.noninteractive.bg_stroke = Stroke::new(1_f32, c.edge);
-    v.widgets.inactive.weak_bg_fill = c.hover;
-    v.widgets.hovered.weak_bg_fill = c.edge;
-    v.widgets.hovered.bg_stroke = Stroke::new(1_f32, c.faint);
+    v.widgets.inactive.weak_bg_fill = c.side.lerp_to_gamma(c.hover, 0.45);
+    v.widgets.hovered.weak_bg_fill = c.hover;
+    v.widgets.hovered.bg_stroke = Stroke::new(1_f32, c.edge.lerp_to_gamma(c.faint, 0.45));
     v.window_corner_radius = CornerRadius::same(14);
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
@@ -168,7 +176,7 @@ pub fn style(ctx: &Context, light: bool) {
             .insert(TextStyle::Body, FontId::proportional(type_scale::BODY));
         s.text_styles
             .insert(TextStyle::Button, FontId::proportional(type_scale::BODY));
-        s.spacing.button_padding = vec2(10., 6.);
+        s.spacing.button_padding = vec2(9., 4.);
         s.spacing.interact_size.y = 26.;
         s.interaction.tooltip_delay = 0.4;
         s.spacing.tooltip_width = 360.;
@@ -177,14 +185,15 @@ pub fn style(ctx: &Context, light: bool) {
         s.spacing.item_spacing = vec2(6., 5.);
     });
 }
+// DM Sans 4.004, optical size 14. Only Markdown emphasis uses the medium face.
 pub fn fonts(ctx: &Context) {
     let mut f = FontDefinitions::default();
     let family = FontFamily::Proportional;
     for (name, bytes) in [
         ("DM", include_bytes!("../assets/DM-Regular.ttf").as_slice()),
         (
-            "DM Bold",
-            include_bytes!("../assets/DM-Bold.ttf").as_slice(),
+            "DM Medium",
+            include_bytes!("../assets/DM-Medium.ttf").as_slice(),
         ),
     ] {
         f.font_data
@@ -208,9 +217,9 @@ pub fn fonts(ctx: &Context) {
             f.families.get_mut(&family).unwrap().push(name.into());
         }
     }
-    let mut bold = f.families[&family].clone();
-    bold.insert(0, "DM Bold".into());
-    f.families.insert(FontFamily::Name("bold".into()), bold);
+    let mut medium = f.families[&family].clone();
+    medium.insert(0, "DM Medium".into());
+    f.families.insert(FontFamily::Name("medium".into()), medium);
     f.families.get_mut(&family).unwrap().insert(0, "DM".into());
     for (name, bytes) in [
         (
@@ -229,8 +238,8 @@ pub fn fonts(ctx: &Context) {
     }
     ctx.set_fonts(f);
 }
-pub fn bold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("bold".into()))
+pub fn medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("medium".into()))
 }
 
 // Rows: rest/wave/blink, two for the lid, arm lift, and the scallop.
@@ -476,7 +485,7 @@ pub enum Icon {
     Star(bool),
 }
 pub fn icon(p: &Painter, c: Pos2, glyph: Icon, color: Color32) {
-    let stroke = Stroke::new(1.35_f32, color);
+    let stroke = Stroke::new(1_f32, color);
     let q = |x, y| c + vec2(x, y) * 0.89;
     let path = |points: &[(f32, f32)]| {
         p.add(Shape::line(
@@ -586,7 +595,7 @@ pub fn icon(p: &Painter, c: Pos2, glyph: Icon, color: Color32) {
                     ));
                 }
             }
-            p.add(Shape::line(points, Stroke::new(1.1_f32, color)));
+            p.add(Shape::line(points, stroke));
         }
         Icon::Plus => {
             path(&[(-6., 0.), (6., 0.)]);
@@ -635,7 +644,7 @@ pub fn icon(p: &Painter, c: Pos2, glyph: Icon, color: Color32) {
             path(&[(-6., 0.), (0., -6.), (6., 0.)]);
         }
         Icon::Stop => {
-            p.rect_filled(Rect::from_center_size(c, Vec2::splat(11.)), 2., color);
+            p.rect_filled(Rect::from_center_size(c, Vec2::splat(9.)), 1.5, color);
         }
         Icon::Branch => {
             ring(q(-3.5, 5.), 1.65);
@@ -665,7 +674,7 @@ pub fn icon(p: &Painter, c: Pos2, glyph: Icon, color: Color32) {
         }
         Icon::More => {
             for n in [-5., 0., 5.] {
-                p.circle_filled(q(0., n), 1.1, color);
+                p.circle_filled(q(0., n), 0.9, color);
             }
         }
         Icon::Down => path(&[(-4., -2.), (0., 2.), (4., -2.)]),

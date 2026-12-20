@@ -332,7 +332,7 @@ impl ModelPicker {
             return None;
         }
         self.poll_local();
-        let c = composer_colors(prefs.light);
+        let c = colors(prefs.light);
         ui.spacing_mut().item_spacing.y = 0.;
         let star = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::D));
         let search = self.search_field(ui, c);
@@ -504,12 +504,8 @@ impl ModelPicker {
                     let checked = same(selected, model);
                     let mut job = text::LayoutJob::simple_singleline(
                         option.name.clone(),
-                        if checked {
-                            bold(13.)
-                        } else {
-                            FontId::proportional(13.)
-                        },
-                        c.ink,
+                        FontId::proportional(type_scale::BODY),
+                        if checked || hot { c.ink } else { c.label },
                     );
                     let detail = if model.provider == Provider::Ollama {
                         match &self.found {
@@ -639,7 +635,7 @@ fn heading(ui: &mut Ui, provider: Provider, c: Palette) -> Rect {
         r.left_center() + vec2(30., 0.),
         Align2::LEFT_CENTER,
         title,
-        bold(12.5),
+        FontId::proportional(12.5),
         c.ink,
     );
     p.text(
@@ -699,16 +695,7 @@ fn effort_bar(ui: &mut Ui, model: &Model, c: Palette, reduced: bool) -> Option<M
     text(p, r.min + vec2(10., 16.), &label, 11.5, c.faint);
     let bar = Rect::from_min_max(r.min + vec2(4., 31.), r.max - vec2(4., 2.));
     let levels = model.efforts();
-    let dark = ui.visuals().dark_mode;
-    p.rect_filled(
-        bar,
-        9.,
-        if dark {
-            Color32::from_rgb(43, 43, 48)
-        } else {
-            c.hover
-        },
-    );
+    p.rect_filled(bar, 9., c.hover);
     let track = bar.shrink(2.5);
     let step = (track.width() + 2.) / levels.len() as f32;
     for (i, &level) in levels.iter().enumerate() {
@@ -728,20 +715,7 @@ fn effort_bar(ui: &mut Ui, model: &Model, c: Palette, reduced: bool) -> Option<M
         });
         focus_ring(ui, &hit);
         if active {
-            p.rect_filled(
-                rect.translate(vec2(0., 1.)),
-                6.,
-                Color32::from_black_alpha(26),
-            );
-            p.rect_filled(
-                rect,
-                6.,
-                if dark {
-                    Color32::from_rgb(59, 59, 66)
-                } else {
-                    Color32::WHITE
-                },
-            );
+            p.rect_filled(rect, 6., c.raised);
         }
         let label = match (level, rect.width() < 59.) {
             ("xhigh", true) => "X-high",

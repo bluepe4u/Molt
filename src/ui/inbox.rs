@@ -17,12 +17,13 @@ impl Molt {
         for chat in self.chats.values().filter(|c| c.in_inbox()) {
             let id = chat.id;
             // A project can have no quiet rows and still offer “New in …”.
-            let project = (!chat.retired).then(|| {
-                sections
-                    .projects
-                    .entry(chat.session.cwd().to_owned())
-                    .or_default()
-            });
+            let project = (!chat.retired && (chat.session.has_project() || chat.has_content()))
+                .then(|| {
+                    sections
+                        .projects
+                        .entry(chat.session.cwd().to_owned())
+                        .or_default()
+                });
             if chat.attention().is_some() {
                 sections.needs.push(id);
             } else if chat.pinned {
@@ -67,7 +68,7 @@ impl Molt {
             r.left_center() + vec2(10., 0.),
             "Needs you",
             13.,
-            c.ink,
+            if needs.is_empty() { c.muted } else { c.ink },
         );
         ui.painter().text(
             r.right_center() - vec2(9., 0.),
@@ -156,20 +157,24 @@ impl Molt {
             let (r, _) = ui.allocate_exact_size(vec2(bar - 20., 30.), Sense::hover());
             let mut hit = r;
             hit.max.x -= 30.;
-            let res = layout::disclose(row(ui, &path, hit, true), &path.display().to_string());
+            let no_folder = path.as_os_str().is_empty();
+            let label = if no_folder {
+                "No folder".into()
+            } else {
+                path.display().to_string()
+            };
+            let res = layout::disclose(row(ui, &path, hit, true), &label);
             row_fill(ui, &res, false);
             let folded = self.collapsed.contains(&path);
             named_button(
                 ui,
                 &res,
-                &format!(
-                    "{} {}",
-                    if folded { "Expand" } else { "Collapse" },
-                    path.display()
-                ),
+                &format!("{} {}", if folded { "Expand" } else { "Collapse" }, label),
             );
-            let color = if self.session().cwd() == path {
+            let color = if res.hovered() || res.has_focus() {
                 c.ink
+            } else if self.session().cwd() == path {
+                c.label
             } else {
                 c.muted
             };
@@ -178,6 +183,8 @@ impl Molt {
                 r.left_center() + vec2(16., 0.),
                 if res.hovered() || folded {
                     if folded { Icon::Right } else { Icon::Down }
+                } else if no_folder {
+                    Icon::Chat
                 } else {
                     Icon::Folder
                 },
@@ -201,7 +208,7 @@ impl Molt {
             if glyph(
                 ui,
                 r.right_center() - vec2(14., 0.),
-                &format!("New in {}", path.display()),
+                &format!("New in {label}"),
                 Icon::Plus,
                 c,
             ) {
@@ -256,7 +263,7 @@ impl Molt {
         row_fill(ui, &response, id == self.active || selected || show_more);
         if id == self.active {
             p.rect_filled(
-                Rect::from_center_size(r.left_center() + vec2(2., 0.), vec2(3., 14.)),
+                Rect::from_center_size(r.left_center() + vec2(2., 0.), vec2(2., 12.)),
                 2.,
                 c.accent,
             );
@@ -420,7 +427,7 @@ impl Molt {
             r.right_center() - vec2(12., 0.),
             Align2::RIGHT_CENTER,
             label,
-            bold(12.),
+            FontId::proportional(12.),
             c.accent,
         );
         if hit.clicked() {
