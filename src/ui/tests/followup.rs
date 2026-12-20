@@ -261,3 +261,68 @@ fn enter_during_failure_cannot_send_a_returned_message() {
     assert!(!app.busy());
     assert_eq!(app.chats[0].draft, "not authorized after failure");
 }
+
+#[test]
+fn plain_folder_requires_run_once_even_in_auto_and_rechecks_before_launch() {
+    use crate::Policy;
+    use std::{fs, time::Duration};
+
+    for (mode, decision) in [
+        (Policy::Auto, "deny"),
+        (Policy::Auto, "run"),
+        (Policy::Manual, "run"),
+        (Policy::Auto, "changed"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let marker = root.join("marker.txt");
+        let (ctx, mut app) = fixture();
+        app.new_chat(root.clone());
+        let chat = &mut app.chats[&app.active];
+        chat.session.policy = mode;
+        chat.checkpoint = true;
+        chat.session.submit("offline task".into(), None);
+        let tx = worker(&mut app, false);
+        let reply = Reply::Model(Completion::shell("echo test >> marker.txt".into(), 10));
+        tx.send(Ok(reply.check_checkpoint_root(&root))).unwrap();
+        app.poll(&ctx);
+        assert!(app.workers.is_empty() && !app.session().judging());
+        let review = app.session().review().unwrap();
+        assert!(review.without_checkpoint);
+        let call = review.call;
+        let out = frame(&mut app, &ctx, vec![]);
+        center(&out, "No checkpoint · output shared.");
+        assert!(!marker.exists());
+        if decision == "changed" {
+            fs::create_dir(root.join(".git")).unwrap();
+        }
+        click(
+            &mut app,
+            &ctx,
+            if decision == "deny" {
+                "Deny"
+            } else {
+                "Run once"
+            },
+        );
+        assert!(app.chats[&app.active].session.approve(call).is_none());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !app.workers.is_empty() {
+            app.poll(&ctx);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(marker.exists(), decision == "run");
+        assert_eq!(root.join(".git").exists(), decision == "changed");
+        if decision == "changed" {
+            assert!(
+                app.session()
+                    .history
+                    .last()
+                    .unwrap()
+                    .text
+                    .contains("Folder changed")
+            );
+        }
+    }
+}
