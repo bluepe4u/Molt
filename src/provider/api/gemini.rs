@@ -87,8 +87,15 @@ pub(super) fn parse(model: &Model, text: &str) -> Result<Completion, String> {
         return Err(INVALID.into());
     }
     let mut parts = candidate.content.parts;
-    let mut reply = if parts.len() == 1 && parts[0].function_call.is_some() {
+    let mut reply = if parts.last().is_some_and(|p| p.function_call.is_some()) {
         let part = parts.pop().ok_or(INVALID)?;
+        // Text or thoughts may come before the only call.
+        if parts
+            .iter()
+            .any(|p| p.function_call.is_some() || p.text.is_none())
+        {
+            return Err(INVALID.into());
+        }
         let call = part.function_call.ok_or(INVALID)?;
         if call.name != "shell" || part.text.is_some() || part.thought {
             return Err(INVALID.into());

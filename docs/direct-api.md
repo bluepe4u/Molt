@@ -45,7 +45,7 @@ For a real task, use `--direct <anthropic|openai|gemini> <model> <trusted-direct
 
 The [bundled registry](../src/provider/api/models.json) pins 48 text/tool profiles using [models.dev](https://models.dev/api.json) and Freehand's model metadata as reference, checked 2026-12-18. Context and output figures are model limits, not Molt request limits. Availability is not guaranteed. Unknown IDs use **Auto**, with no price assumed. API profiles do not expose Ultracode. On known models the selection is validated before dispatch:
 
-- **Anthropic**: adaptive thinking and `output_config.effort` where supported; Off disables thinking. Signed thinking blocks required by tool results stay in memory, outside the editable and saved transcript.
+- **Anthropic**: adaptive thinking and `output_config.effort` where supported; Off disables thinking. Signed thinking blocks required by tool results stay in memory, outside the editable and saved transcript. See the [output limit and prompt caching](api-gateways.md#protocol-contract).
 - **OpenAI**: `reasoning.effort` values vary by model. Off maps to `none`. Reasoning tokens count within output.
 - **Gemini**: thinking levels on supported 3.x/4.x profiles. On 2.5, Low/Medium/High map to budgets of 1,024/4,096/8,192 tokens. Off sets zero only on supported Flash profiles.
 

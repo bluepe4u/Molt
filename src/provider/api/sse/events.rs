@@ -30,6 +30,7 @@ pub(super) struct Messages {
     block: Option<Value>,
     fragments: String,
     signature: String,
+    cut: bool,
     stopped: bool,
 }
 impl Messages {
@@ -101,13 +102,20 @@ impl Messages {
                         b["thinking"] = data.into();
                         b["signature"] = std::mem::take(&mut self.signature).into();
                     }
-                    Some("tool_use") => b["input"] = unique::parse(&data)?,
+                    // Only an output limit may leave a partial call. Checked below.
+                    Some("tool_use") => match unique::parse(&data) {
+                        Ok(input) => b["input"] = input,
+                        Err(_) => self.cut = true,
+                    },
                     _ => (),
                 }
                 self.content.push(b);
             }
             "message_delta" if self.block.is_none() && !self.content.is_empty() => {
                 self.message["stop_reason"] = v["delta"]["stop_reason"].take();
+                if self.cut && self.message["stop_reason"] != "max_tokens" {
+                    return Err(INVALID.into());
+                }
                 let counts = v["usage"].as_object().ok_or(INVALID)?;
                 if !v["usage"]["output_tokens"].is_u64() {
                     return Err(INVALID.into());
@@ -200,10 +208,13 @@ impl Responses {
                     .as_array()
                     .and_then(|items| items.last())
                     .ok_or(INVALID)?;
-                if self.commentary
-                    || (self.text && last["type"] != "message")
-                    || (self.tool && last["type"] != "function_call")
-                {
+                // Text may come before a call, so a call decides the last item.
+                let end = if self.tool {
+                    "function_call"
+                } else {
+                    "message"
+                };
+                if self.commentary || ((self.text || self.tool) && last["type"] != end) {
                     return Err(INVALID.into());
                 }
                 // The completed response already contains the exact arguments
@@ -257,10 +268,7 @@ impl Gemini {
                     return Err(INVALID.into());
                 }
                 if part.get("functionCall").is_some() {
-                    if self.call.is_some()
-                        || !self.text.is_empty()
-                        || part.get("text").is_some()
-                        || part["thought"] == true
+                    if self.call.is_some() || part.get("text").is_some() || part["thought"] == true
                     {
                         return Err(INVALID.into());
                     }

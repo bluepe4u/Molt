@@ -9,6 +9,9 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 - **Removed CLI inference:** existing Codex chats require the new sign-in. Claude Code, Fable subscription and Ultracode chats stay readable; start a new chat with an Anthropic API profile to use Claude. No credentials or billing routes migrate. New profiles start on GPT-6.2 Sol.
 - Set per-mode call limits and an optional estimated dollar cap per message in **Settings → General**. Manual defaults to 32 calls and Auto to 200 including reviews. Billing confirmations show the limits. Changes never extend a running turn.
 - Long builds can request up to 24 hours, with a warning over 30 minutes. Active inferences can run for 30 minutes but stop after 120 seconds idle. The input limit now reflects the selected model’s context window.
+- API replies that include text before a command now reach command review instead of ending the turn. The text can show in the live preview and never counts as a command.
+- Claude API chats use prompt caching, which lowers the cost of long turns. A single short turn can cost slightly more.
+- Claude API replies can be longer: up to 64,000 output tokens for known models, up from 8,192. A reply cut off at the limit now says so, and nothing in it can run.
 
 - Send a new chat in the background with ⌘Enter / Ctrl+Enter and keep typing in a fresh composer. Pending commands appear in **Needs you**.
 - **Queue** holds the next turn until the final answer. **Steer** redirects the current turn after command output or marks a pending command **Not run**. Neither action approves a script. Queued turns still require any applicable billing confirmation.

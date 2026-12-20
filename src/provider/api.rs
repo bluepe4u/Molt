@@ -97,7 +97,8 @@ pub(crate) struct Replay {
 enum Correlation {
     Messages {
         id: String,
-        thinking: Vec<Value>,
+        /// Thinking and text blocks that came before the call, in order.
+        prefix: Vec<Value>,
     },
     Responses {
         call_id: String,
@@ -180,8 +181,8 @@ fn history(protocol: Protocol, model: &Model, input: &Input) -> Vec<Value> {
             && let Some(output) = entries.next_if(|e| e.role == Role::Output)
         {
             match &call.correlation {
-                Correlation::Messages { id, thinking } => {
-                    messages::replay(&mut messages, id, thinking, &call.args, &output.text)
+                Correlation::Messages { id, prefix } => {
+                    messages::replay(&mut messages, id, prefix, &call.args, &output.text)
                 }
                 Correlation::Responses { call_id, reasoning } => responses::replay(
                     &mut messages,
@@ -226,10 +227,13 @@ fn encode(
     };
     let tools = tools.then_some(request.limits.command_timeout_max_s);
     let mut data = match protocol {
-        Protocol::Anthropic => messages::body(&model.id, messages, tools, prompt),
+        Protocol::Anthropic => messages::body(model, messages, tools, prompt, streaming),
         Protocol::OpenAI => responses::body(&model.id, messages, tools, prompt),
         Protocol::Gemini => gemini::body(messages, tools, prompt),
     };
+    if protocol == Protocol::Anthropic && request.review.is_none() {
+        messages::cache(&mut data);
+    }
     if model.provider == Provider::OpenAI {
         // Use one explicit tool namespace. Plan requests require SSE even headlessly.
         data["stream"] = true.into();

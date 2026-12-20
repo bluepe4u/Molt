@@ -703,6 +703,10 @@ fn tool_free_auto_review_and_blocked_replay_stay_on_one_gateway() {
                 && text.contains("private boundary")
                 && text.contains(COMMAND)
         );
+        assert!(
+            !text.contains("cache_control"),
+            "a one-off review is not cached"
+        );
         let follow = s.receive(result).unwrap();
         assert!(!follow.running_shell());
         let (result, replay) = send(
@@ -719,6 +723,202 @@ fn tool_free_auto_review_and_blocked_replay_stay_on_one_gateway() {
         );
         assert!(s.receive(result).is_none());
         assert_eq!(s.meter.details.review_calls, 1);
+    }
+}
+
+const ASIDE: &str = r#"Checking. {"command":"rm aside","timeout_s":1}"#;
+/// The same call with text before it, or after it when `late`.
+fn with_text(p: Protocol, id: &str, late: bool) -> Value {
+    let mut frame = call(p, id);
+    let (parts, text) = match p {
+        Protocol::Anthropic => ("/content", json!({"type":"text","text":ASIDE})),
+        Protocol::OpenAI => (
+            "/output",
+            json!({"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":ASIDE}]}),
+        ),
+        Protocol::Gemini => ("/candidates/0/content/parts", json!({"text":ASIDE})),
+    };
+    let parts = frame.pointer_mut(parts).unwrap().as_array_mut().unwrap();
+    let at = parts.len() - usize::from(!late);
+    parts.insert(at, text);
+    frame
+}
+#[test]
+fn text_before_a_call_is_never_a_command_or_saved() {
+    for p in Protocol::ALL {
+        let tmp = tempfile::tempdir().unwrap();
+        let (listener, g) = fixture(p);
+        let mut s = Session::new(tmp.path().into());
+        s.model = g.model(MODEL).unwrap();
+        let job = s.submit("task".into(), Some(Consent::Api(g)));
+        let late = with_text(p, "call-1", true).to_string();
+        let (reply, _) = send(&listener, g, job, 200, &late);
+        assert!(reply.is_err(), "{p:?} accepted text after a call");
+        assert!(s.receive(reply).is_none() && s.review().is_none());
+
+        let mut s = Session::new(tmp.path().into());
+        s.model = g.model(MODEL).unwrap();
+        let job = s.submit("task".into(), Some(Consent::Api(g)));
+        let frame = with_text(p, "call-1", false).to_string();
+        let (reply, _) = send(&listener, g, job, 200, &frame);
+        assert!(s.receive(reply).is_none());
+        assert_eq!(s.review().unwrap().command, COMMAND);
+        let job = s.approve(1).unwrap();
+        let follow = s.receive(job.run(&AtomicBool::new(false))).unwrap();
+        let done = answer(p, "done").to_string();
+        let (reply, request) = send(&listener, g, follow, 200, &done);
+        assert!(s.receive(reply).is_none());
+        if p == Protocol::Anthropic {
+            // Claude gets its own turn back unchanged and in order.
+            let turn = &request["messages"][1]["content"];
+            assert_eq!(turn[0], json!({"type":"text","text":ASIDE}));
+            assert_eq!(turn[1]["id"], "call-1");
+        } else {
+            assert!(!request.to_string().contains("Checking."));
+        }
+        assert!(!serde_json::to_string(&s).unwrap().contains("Checking."));
+    }
+}
+fn claude_stream(text: &str, partial: &str, stop: &str) -> String {
+    [
+        json!({"type":"message_start","message":{"type":"message","role":"assistant","content":[],"stop_reason":null,"usage":{"input_tokens":10,"output_tokens":1}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call-1","name":"shell","input":{}}}),
+        json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":partial}}),
+        json!({"type":"content_block_stop","index":1}),
+        json!({"type":"message_delta","delta":{"stop_reason":stop},"usage":{"output_tokens":2}}),
+        json!({"type":"message_stop"}),
+    ]
+    .map(event)
+    .concat()
+}
+fn stream_once(p: Protocol, first: &str, body: &str) -> (Result<Reply, String>, Session) {
+    let tmp = tempfile::tempdir().unwrap();
+    let (listener, g) = fixture(p);
+    let mut s = Session::new(tmp.path().into());
+    s.model = g.model(MODEL).unwrap();
+    let job = s.submit("task".into(), Some(Consent::Api(g)));
+    let live = Some((first, Tail::Complete));
+    (exchange(&listener, g, job, 200, body, live).0, s)
+}
+#[test]
+fn streamed_text_before_a_call_reaches_review() {
+    let args = json!({"command":COMMAND,"timeout_s":10}).to_string();
+    let claude = claude_stream("hi 🦀", &args, "tool_use");
+    let openai = event(json!({"type":"response.output_text.delta","delta":"hi 🦀"}))
+        + &event(json!({"type":"response.function_call_arguments.delta","delta":"hidden"}))
+        + &event(
+            json!({"type":"response.completed","response":with_text(Protocol::OpenAI, "call-1", false)}),
+        );
+    let call = call(Protocol::Gemini, "call-1");
+    let gemini =
+        event(json!({"candidates":[{"content":{"role":"model","parts":[{"text":"hi 🦀"}]}}]}))
+            + &event(call);
+    for (p, body) in [
+        (Protocol::Anthropic, claude),
+        (Protocol::OpenAI, openai),
+        (Protocol::Gemini, gemini),
+    ] {
+        // Send through the first text event, then wait for its preview.
+        let split = body.find("🦀").unwrap();
+        let split = split + body[split..].find("\r\n\r\n").unwrap() + 4;
+        let (reply, mut s) = stream_once(p, &body[..split], &body[split..]);
+        assert!(s.receive(reply).is_none());
+        assert_eq!(s.review().unwrap().command, COMMAND, "{p:?}");
+    }
+}
+#[test]
+fn cut_replies_say_so_and_never_reach_review() {
+    let whole = json!({"command":COMMAND,"timeout_s":10}).to_string();
+    let partial = &whole[..whole.len() / 2];
+    for (args, stop, cut) in [
+        (whole.as_str(), "max_tokens", true),
+        (partial, "max_tokens", true),
+        (partial, "tool_use", false),
+    ] {
+        let body = claude_stream("hi 🦀", args, stop);
+        let split = body.find("🦀").unwrap();
+        let split = split + body[split..].find("\r\n\r\n").unwrap() + 4;
+        let (reply, mut s) = stream_once(Protocol::Anthropic, &body[..split], &body[split..]);
+        assert_eq!(reply.as_ref().err().unwrap().contains("output limit"), cut);
+        assert!(s.receive(reply).is_none() && s.review().is_none());
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (listener, g) = fixture(Protocol::Anthropic);
+    let mut s = Session::new(tmp.path().into());
+    s.model = g.model(MODEL).unwrap();
+    let mut frame = answer(Protocol::Anthropic, "half an ans");
+    frame["stop_reason"] = "max_tokens".into();
+    let job = s.submit("task".into(), Some(Consent::Api(g)));
+    let (reply, _) = send(&listener, g, job, 200, &frame.to_string());
+    assert!(reply.err().unwrap().contains("output limit"));
+}
+/// Remove cache markers. A marked string becomes a text block with equal content.
+fn unmarked(message: &Value) -> Value {
+    let mut m = message.clone();
+    if let Some(text) = m["content"].as_str().map(str::to_owned) {
+        m["content"] = json!([{"type":"text","text":text}]);
+    }
+    for block in m["content"].as_array_mut().unwrap() {
+        block.as_object_mut().unwrap().remove("cache_control");
+    }
+    m
+}
+#[test]
+fn claude_cache_markers_cover_only_the_stable_prefix() {
+    for p in Protocol::ALL {
+        let tmp = tempfile::tempdir().unwrap();
+        let (listener, g) = fixture(p);
+        let mut s = Session::new(tmp.path().into());
+        s.model = g.model(MODEL).unwrap();
+        let mut job = s.submit("task".into(), Some(Consent::Api(g)));
+        let mut requests = vec![];
+        for id in ["call-1", "call-2", "call-3"] {
+            let (reply, request) = send(&listener, g, job, 200, &call(p, id).to_string());
+            assert!(s.receive(reply).is_none());
+            let n = s.review().unwrap().call;
+            let run = s.approve(n).unwrap();
+            job = s.receive(run.run(&AtomicBool::new(false))).unwrap();
+            requests.push(request);
+        }
+        if p != Protocol::Anthropic {
+            assert!(
+                requests
+                    .iter()
+                    .all(|r| !r.to_string().contains("cache_control"))
+            );
+            continue;
+        }
+        for r in &requests {
+            assert_eq!(r.to_string().matches("cache_control").count(), 2);
+            assert_eq!(r["system"][0]["cache_control"]["type"], "ephemeral");
+            let [.., last, status] = r["messages"].as_array().unwrap().as_slice() else {
+                panic!("history and status")
+            };
+            let block = last["content"].as_array().unwrap().last().unwrap();
+            assert_eq!(block["cache_control"]["type"], "ephemeral");
+            assert!(
+                status["content"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("[Molt runtime]")
+            );
+        }
+        for pair in requests.windows(2) {
+            assert_eq!(pair[0]["system"], pair[1]["system"]);
+            assert_eq!(pair[0]["tools"], pair[1]["tools"]);
+            let old = pair[0]["messages"].as_array().unwrap();
+            let new = pair[1]["messages"].as_array().unwrap();
+            for (a, b) in old[..old.len() - 1].iter().zip(new) {
+                assert_eq!(
+                    unmarked(a),
+                    unmarked(b),
+                    "history must stay a cached prefix"
+                );
+            }
+        }
     }
 }
 

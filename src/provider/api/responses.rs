@@ -120,6 +120,10 @@ pub(super) fn parse(model: &Model, text: &str) -> Result<Completion, String> {
                     {
                         continue;
                     }
+                    // Some models send unlabelled text before a call.
+                    None if matches!(items.as_slice().last(), Some(Item::FunctionCall { .. })) => {
+                        continue;
+                    }
                     Some("final_answer") | None => (),
                     _ => return Err(INVALID.into()),
                 }
