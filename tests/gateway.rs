@@ -838,6 +838,24 @@ fn streamed_text_before_a_call_reaches_review() {
     }
 }
 #[test]
+fn openai_keepalives_are_skipped_but_never_finish_a_reply() {
+    let p = Protocol::OpenAI;
+    // Keepalives count on their own, so their numbers repeat and run ahead.
+    let alive = |n: u64| event(json!({"type":"keepalive","sequence_number":n}));
+    let item = json!({"type":"response.output_item.added","item":{"type":"reasoning","encrypted_content":"hidden"},"sequence_number":1});
+    let text = json!({"type":"response.output_text.delta","delta":"hi 🦀","sequence_number":2});
+    let first = alive(9) + &event(item) + &alive(9) + &event(text);
+    let tool = json!({"type":"response.function_call_arguments.delta","delta":"hidden","sequence_number":3});
+    let done = json!({"type":"response.completed","response":with_text(p, "call-1", false),"sequence_number":4});
+    let rest = event(tool) + &alive(0) + &event(done);
+    let (reply, mut s) = stream_once(p, &first, &rest);
+    assert!(s.receive(reply).is_none());
+    assert_eq!(s.review().unwrap().command, COMMAND);
+    let (reply, mut s) = stream_once(p, &first, &alive(10));
+    assert!(reply.is_err());
+    assert!(s.receive(reply).is_none() && s.review().is_none());
+}
+#[test]
 fn cut_replies_say_so_and_never_reach_review() {
     let whole = json!({"command":COMMAND,"timeout_s":10}).to_string();
     let partial = &whole[..whole.len() / 2];

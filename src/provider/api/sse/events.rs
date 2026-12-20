@@ -142,6 +142,10 @@ pub(super) struct Responses {
 }
 impl Responses {
     fn event(&mut self, mut v: Value, out: &mut Preview<'_>) -> Event {
+        // Sent during long reasoning. It carries no content and counts separately.
+        if v["type"] == "keepalive" {
+            return Ok(None);
+        }
         if let Some(n) = v.get("sequence_number") {
             let n = n.as_u64().ok_or(INVALID)?;
             if self.sequence.is_some_and(|last| last >= n) {

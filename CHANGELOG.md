@@ -12,6 +12,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 - API replies that include text before a command now reach command review instead of ending the turn. The text can show in the live preview and never counts as a command.
 - Claude API chats use prompt caching, which lowers the cost of long turns. A single short turn can cost slightly more.
 - Claude API chats keep earlier status messages in the request, so newer Claude models can keep using their earlier reasoning instead of refusing the next step. Reasoning from before a context rewrite is left out.
+- OpenAI replies no longer fail when the service sends keepalive events during long reasoning.
 - Claude API replies can be longer: up to 64,000 output tokens for known models, up from 8,192. A reply cut off at the limit now says so, and nothing in it can run.
 
 - Send a new chat in the background with ⌘Enter / Ctrl+Enter and keep typing in a fresh composer. Pending commands appear in **Needs you**.
