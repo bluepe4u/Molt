@@ -4,6 +4,9 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+- Molt opens straight to your last chat, or to **Chat only** on first launch. **Open folder** is optional, and canceling it leaves your chat and draft in place.
+- Lighter desktop styling in both themes: regular-weight text, finer icons, quieter buttons and softer contrasts between navigation, messages and hints.
+
 - Projects stay visible when all their chats are in **Needs you**, **Working** or **Pinned**. Those chats now show their project name, and the folder’s **+** still starts a conversation there.
 - **Native subscriptions:** connect ChatGPT from **Settings → Models → ChatGPT plan**. Authorize Molt separately, list plan models and sign out without Codex. Progress is preview-only. Native calls go through the same command review as API models. Text resembling a shell request cannot start a command.
 - **Removed CLI inference:** existing Codex chats require the new sign-in. Claude Code, Fable subscription and Ultracode chats stay readable; start a new chat with an Anthropic API profile to use Claude. No credentials or billing routes migrate. New profiles start on GPT-6.2 Sol.

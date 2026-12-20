@@ -52,7 +52,7 @@ Molt independently implements that approach. Instead of following a prescribed p
 
 ## Your first conversation
 
-Open a trusted folder with **⌘O / Ctrl+O**. On first run, **Explore files** works offline without an account. Choose **Set up models** to open **Settings → Models**, or **Not now** to keep typing. **Use here and for new chats** applies a model to the first empty chat and sets the default. If you’ve started a draft, changing the default leaves it alone.
+Molt opens directly to your last chat. On first launch you can start in **Chat only** without choosing a folder. Use **Open folder** or **⌘O / Ctrl+O** to start a separate project chat. On first run, **Explore files** works offline without an account. Choose **Set up models** to open **Settings → Models**, or **Not now** to keep typing. **Use here and for new chats** applies a model to the first empty chat and sets the default. If you’ve started a draft, changing the default leaves it alone.
 
 - **ChatGPT plan:** open **Settings → Models → ChatGPT plan → Check sign-in**, then **Continue with ChatGPT**. Finish in your browser and return to Molt. Choose **List plan models** to check available models, then **Choose model**. This is a new connection, not your Codex login.
 - **Ollama:** start the local server and choose **List models**. Molt uses `curl` to ask `127.0.0.1:11434` for model tags only on request. It never pulls weights.
@@ -70,7 +70,7 @@ cd Molt
 cargo run --release --locked
 ```
 
-To open a specific trusted folder, use `cargo run --release --locked -- "/path/to/project"`. Without a folder, Molt resumes the last chat or starts in the current directory on first launch. The built executable is `target/release/molt` (`molt.exe` on Windows).
+To open a specific trusted folder, use `cargo run --release --locked -- "/path/to/project"`. Use `cargo run --release --locked -- .` to explicitly open the current directory. The built executable is `target/release/molt` (`molt.exe` on Windows).
 
 <details>
 <summary><strong>Platform dependencies</strong> — macOS, Windows and Linux</summary>
@@ -91,7 +91,7 @@ sudo apt install build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-0 
 
 ### Try a first review
 
-1. Choose **Work in** and open a trusted Git repository at its root. Click the branch icon to inspect changes locally.
+1. Use **⌘O / Ctrl+O** to open a trusted Git repository at its root. Click the branch icon to inspect changes locally.
 2. Pick a [provider and model](#connect-a-model) in the composer. Keep **Manual** selected. To review even native read proposals, turn off **Share project reads automatically** in Settings → General.
 3. Try: *“Propose `git diff --stat` and summarize the changed files. Don't edit anything.”*
 4. With automatic sharing on, Molt can answer this exact request without a shell. If a review appears, check the **actual** script, folder, shell and timeout. Choose **Run once** to send the result to that provider, or **Deny** to end the request.

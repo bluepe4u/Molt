@@ -856,6 +856,49 @@ fn empty_search_does_not_move_or_lose_focus_on_enter() {
 }
 
 #[test]
+fn folderless_welcome_is_ready_for_typing_without_project_controls() {
+    for size in [COMPACT, DESKTOP] {
+        let mut w = Window::new(size);
+        w.app = Molt::new(&w.ctx, None);
+        w.app.splash = None;
+        w.app.setup.fixture();
+        w.settle();
+        assert_eq!(w.focused(), "Message");
+        let frame = w.render(vec![]);
+        widget(&frame, "Open folder");
+        widget(&frame, "Approval mode: Chat only");
+        assert!(
+            !frame
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| {
+                    matches!(
+                        node.label(),
+                        Some("Attach project text" | "Git status and branches: Git")
+                    )
+                })
+        );
+        w.render(vec![Event::Text("No project needed".into())]);
+        let active = w.app.active;
+        w.click_button("Open folder");
+        w.press(Key::O, Modifiers::COMMAND);
+        w.press(Key::Num1, Modifiers::COMMAND);
+        assert_eq!(w.focused(), "Message");
+        assert_eq!(w.app.active, active);
+        assert!(!w.app.bench.open && w.app.dialog.is_none());
+        assert_eq!(w.app.chats[0].draft(), "No project needed");
+        w.press(Key::N, Modifiers::COMMAND);
+        assert_eq!(w.app.chats.len(), 2);
+        assert!(!w.app.session().has_project());
+        assert_eq!(w.app.session().policy, crate::Policy::ChatOnly);
+        assert!(w.app.dialog.is_none() && !w.app.bench.open);
+    }
+}
+
+#[test]
 fn packaging_first_run_without_providers() {
     for size in [COMPACT, DESKTOP, vec2(1920., 1080.)] {
         for light in [false, true] {

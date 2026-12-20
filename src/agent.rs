@@ -257,6 +257,7 @@ pub struct Session {
     blocks: usize,
     pub usage: BTreeMap<String, Meter>,
     pub limits: Vec<Limit>,
+    // Empty only for a folderless Chat only session. Never resolve it as a path.
     cwd: PathBuf,
     #[serde(serialize_with = "save_history")]
     pub history: Vec<Entry>,
@@ -288,13 +289,23 @@ pub struct Session {
 
 impl Session {
     pub fn new(cwd: PathBuf) -> Self {
-        Self {
+        let mut session = Self {
             cwd,
             ..Self::default()
+        };
+        if !session.has_project() {
+            session.policy = Policy::ChatOnly;
         }
+        session
+    }
+    pub fn has_project(&self) -> bool {
+        !self.cwd.as_os_str().is_empty()
     }
     pub fn restored(&mut self) -> Result<(), String> {
-        if !self.cwd.is_absolute() || self.from > self.history.len() || !self.model.valid() {
+        if !(self.cwd.is_absolute() || (!self.has_project() && self.policy == Policy::ChatOnly))
+            || self.from > self.history.len()
+            || !self.model.valid()
+        {
             return Err("Invalid saved session".into());
         }
         self.bound = (!self.history.is_empty()).then_some(self.model.provider);
@@ -412,7 +423,8 @@ impl Session {
         self.candidate = None;
         self.consent = None;
         self.turn = None;
-        if self.bound.is_some_and(|route| route != self.model.provider)
+        if (!self.has_project() && self.policy != Policy::ChatOnly)
+            || self.bound.is_some_and(|route| route != self.model.provider)
             || !limits.valid()
             || !self.model.valid()
             || !self.model.authorized(consent)
@@ -1186,6 +1198,29 @@ mod tests {
             Reply::Shell { .. }
         ));
         assert!(rx.try_iter().collect::<String>().contains("molt-test"));
+    }
+    #[test]
+    fn folderless_sessions_cannot_enable_project_access() {
+        let mut s = Session::new(PathBuf::new());
+        let Action::Ask(input, _, _) = s.submit("hello".into(), None).action else {
+            panic!()
+        };
+        assert_eq!(input.mode, "Chat only");
+        assert!(input.cwd.is_empty() && !input.native_reads);
+        let shell = Completion::shell("ls".into(), 10);
+        assert!(s.receive(Ok(Reply::Model(shell))).is_none());
+        assert!(s.review().is_none());
+        for mode in [Policy::Manual, Policy::Plan, Policy::Auto] {
+            s.policy = mode;
+            assert!(s.restored().is_err());
+            assert!(matches!(
+                s.submit("hello".into(), None).action,
+                Action::Rejected
+            ));
+        }
+        let mut relative = Session::new("relative".into());
+        relative.policy = Policy::ChatOnly;
+        assert!(relative.restored().is_err());
     }
     #[test]
     fn preview_matches_submission_without_mutating_the_session() {

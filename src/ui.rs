@@ -30,6 +30,9 @@ pub(crate) use settings::Page;
 pub(crate) use setup::Setup;
 use std::{path::Path, sync::atomic::Ordering, time::Instant};
 fn folder(path: &Path) -> String {
+    if path.as_os_str().is_empty() {
+        return "No folder".into();
+    }
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
@@ -118,16 +121,6 @@ pub(crate) fn line(p: &Painter, at: Pos2, width: f32, label: &str, font: FontId,
     let g = p.layout_job(job);
     p.galley(at - vec2(0., g.size().y * 0.5), g, color);
 }
-fn composer_colors(light: bool) -> Palette {
-    let mut c = colors(light);
-    if !light {
-        c.ink = Color32::from_rgb(237, 237, 239);
-        c.muted = Color32::from_rgb(155, 155, 164);
-        c.edge = Color32::from_rgb(39, 39, 45);
-        c.hover = Color32::from_rgb(41, 41, 46);
-    }
-    c
-}
 /// Shared feedback for custom-painted rows. Presses are immediate; fades
 /// finish on their own and never schedule work while the pointer is still.
 pub(crate) fn row_fill(ui: &Ui, hit: &Response, selected: bool) {
@@ -187,7 +180,7 @@ fn chip(ui: &Ui, hit: &Response, reduced: bool, c: Palette) -> Color32 {
 fn openai_icon(p: &Painter, dot: Pos2, c: Palette) {
     for n in 0..6 {
         let v = Vec2::angled(n as f32 * std::f32::consts::TAU / 6.) * 3.5;
-        p.circle_stroke(dot + v, 3.1, Stroke::new(1_f32, c.ink));
+        p.circle_stroke(dot + v, 3.1, Stroke::new(0.9_f32, c.label));
     }
 }
 /// Non-interactive annotations, separate from the selectable command and decisions.
@@ -240,7 +233,7 @@ fn provider_icon(p: &Painter, dot: Pos2, provider: crate::provider::Provider, c:
         Provider::Claude => {
             for n in 0..7 {
                 let v = Vec2::angled(n as f32 * std::f32::consts::PI / 7.) * 6.;
-                p.line_segment([dot - v, dot + v], Stroke::new(1.3_f32, c.accent));
+                p.line_segment([dot - v, dot + v], Stroke::new(1_f32, c.accent));
             }
         }
         Provider::OpenAI => openai_icon(p, dot, c),
@@ -314,6 +307,12 @@ impl Molt {
         }
     }
     fn work(&mut self, ctx: &Context, view: View) {
+        if !self.session().has_project() {
+            self.pick_folder();
+            if !self.session().has_project() {
+                return;
+            }
+        }
         self.activity = None;
         let path = self.session().cwd().to_owned();
         self.bench.show_view(ctx, &path, view);
@@ -469,28 +468,9 @@ impl Molt {
                     tagline(
                         ui.painter(),
                         pos2(x, top - offset * 0.59),
-                        if offset < 185. || w < 460. { 29. } else { 36. },
+                        if offset < 185. || w < 460. { 25. } else { 30. },
                     );
-                    let cwd = self.session().cwd();
-                    let name = name_galley(ui.painter(), &folder(cwd), w - 122., bold(14.), c.ink);
-                    let r =
-                        Rect::from_center_size(pos2(x, top - 39.), vec2(119. + name.size().x, 30.));
-                    let picker =
-                        layout::disclose(row(ui, "project", r, true), &cwd.display().to_string());
-                    named_button(ui, &picker, &format!("Choose project: {}", cwd.display()));
-                    let p = ui.painter();
-                    row_fill(ui, &picker, self.dialog == Some(Dialog::Project));
-                    icon(p, r.left_center() + vec2(16., 0.), Icon::Folder, c.muted);
-                    text(p, r.left_center() + vec2(32., 0.), "Work in", 14., c.muted);
-                    p.galley(
-                        r.left_center() + vec2(87., -name.size().y * 0.5),
-                        name,
-                        c.ink,
-                    );
-                    icon(p, r.right_center() - vec2(14., 0.), Icon::Down, c.faint);
-                    if picker.clicked() {
-                        self.popup(Dialog::Project, r)
-                    }
+                    self.project_picker(ui, pos2(x, top - 39.), w);
                 } else {
                     self.transcript(
                         ui,
@@ -594,7 +574,8 @@ impl Molt {
             );
             let res = row(ui, label, r, true);
             named_button(ui, &res, label);
-            row_fill(ui, &res, n == 2 && self.activity.is_some());
+            let selected = n == 2 && self.activity.is_some();
+            row_fill(ui, &res, selected);
             icon(
                 &p,
                 r.left_center() + vec2(17., 0.),
@@ -605,7 +586,14 @@ impl Molt {
                     c.muted
                 },
             );
-            text(&p, r.left_center() + vec2(35., 0.), label, 13., c.ink);
+            let active = res.hovered() || res.has_focus() || selected;
+            text(
+                &p,
+                r.left_center() + vec2(35., 0.),
+                label,
+                13.,
+                if active { c.ink } else { c.label },
+            );
             if n != 2 {
                 let modifier = if cfg!(target_os = "macos") {
                     "⌘"
@@ -624,7 +612,7 @@ impl Molt {
                     r.right_center() - vec2(10., 0.),
                     Align2::RIGHT_CENTER,
                     active_count,
-                    bold(12.),
+                    FontId::proportional(12.),
                     c.accent,
                 );
             }
@@ -662,7 +650,13 @@ impl Molt {
         named_button(ui, &res, "Settings");
         row_fill(ui, &res, self.dialog == Some(Dialog::Settings));
         icon(&p, r.left_center() + vec2(17., 0.), Icon::Settings, c.muted);
-        text(&p, r.left_center() + vec2(35., 0.), "Settings", 13., c.ink);
+        text(
+            &p,
+            r.left_center() + vec2(35., 0.),
+            "Settings",
+            13.,
+            c.label,
+        );
         if res.clicked() {
             self.open(Dialog::Settings)
         }
@@ -672,7 +666,7 @@ impl Molt {
         p.circle_stroke(
             plan.left_center() + vec2(15., 0.),
             5.,
-            Stroke::new(2_f32, c.muted),
+            Stroke::new(1_f32, c.muted),
         );
         text(
             &p,
@@ -683,6 +677,59 @@ impl Molt {
         );
         if hit.clicked() {
             self.popup(Dialog::Plan, plan)
+        }
+    }
+    fn project_picker(&mut self, ui: &mut Ui, center: Pos2, w: f32) {
+        let c = self.palette();
+        if !self.session().has_project() {
+            let r = Rect::from_center_size(center, vec2(126., 30.));
+            let open = row(ui, "open-folder", r, true);
+            named_button(ui, &open, "Open folder");
+            row_fill(ui, &open, false);
+            icon(
+                ui.painter(),
+                r.left_center() + vec2(16., 0.),
+                Icon::Folder,
+                c.muted,
+            );
+            text(
+                ui.painter(),
+                r.left_center() + vec2(32., 0.),
+                "Open folder…",
+                14.,
+                c.label,
+            );
+            if open
+                .on_hover_text("Start a new chat in a project folder")
+                .clicked()
+            {
+                self.pick_folder();
+            }
+            return;
+        }
+        let cwd = self.session().cwd();
+        let name = name_galley(
+            ui.painter(),
+            &folder(cwd),
+            w - 122.,
+            FontId::proportional(14.),
+            c.ink,
+        );
+        let r = Rect::from_center_size(center, vec2(119. + name.size().x, 30.));
+        let picker = layout::disclose(row(ui, "project", r, true), &cwd.display().to_string());
+        named_button(ui, &picker, &format!("Choose project: {}", cwd.display()));
+        let p = ui.painter();
+        row_fill(ui, &picker, self.dialog == Some(Dialog::Project));
+        icon(p, r.left_center() + vec2(16., 0.), Icon::Folder, c.muted);
+        text(p, r.left_center() + vec2(32., 0.), "Work in", 14., c.muted);
+        p.galley(
+            r.left_center() + vec2(87., -name.size().y * 0.5),
+            name,
+            c.ink,
+        );
+        icon(p, r.right_center() - vec2(14., 0.), Icon::Down, c.faint);
+        if picker.clicked() {
+            self.popup(Dialog::Project, r)
         }
     }
     fn header(&mut self, ui: &mut Ui, main: Rect, nav: bool) {
@@ -720,8 +767,8 @@ impl Molt {
             pos2(x, if empty { 31. } else { 40. }),
             width,
             chat.title(),
-            bold(13.),
-            c.ink,
+            FontId::proportional(13.),
+            c.label,
         );
         // The adjacent Session menu button is the keyboard equivalent.
         let res = ui.interact(r, ui.id().with("session"), Sense::CLICK | Sense::DRAG);
@@ -739,6 +786,18 @@ impl Molt {
                 Dialog::Session,
                 Rect::from_center_size(menu, Vec2::splat(28.)),
             )
+        }
+        if !self.session().has_project() {
+            if glyph(
+                ui,
+                pos2(main.right() - 28., 31.),
+                "Open project folder",
+                Icon::Folder,
+                c,
+            ) {
+                self.pick_folder();
+            }
+            return;
         }
         let actions = menu + vec2(39., 0.);
         if glyph(ui, actions, "Project actions", Icon::Work, c) {
@@ -878,7 +937,7 @@ impl Molt {
                             Role::Assistant => {
                                 reply::show(ui, &entry.text, size, c);
                                 let references = reply::references(&entry.text);
-                                if !references.is_empty() {
+                                if self.session().has_project() && !references.is_empty() {
                                     ui.horizontal_wrapped(|ui| {
                                         ui.weak("Files");
                                         for path in references {
@@ -974,7 +1033,7 @@ impl Molt {
         }
     }
     fn composer(&mut self, ui: &mut Ui, r: Rect, allow_send_key: bool) {
-        let c = composer_colors(self.prefs.light);
+        let c = self.palette();
         let reduced = self.reduced();
         let running = self.workers.contains_key(&self.active);
         let chat_only = self.session().policy == crate::Policy::ChatOnly;
@@ -1046,7 +1105,7 @@ impl Molt {
             r,
             16.,
             c.raised,
-            Stroke::new(1. + 0.5 * focus, c.edge.lerp_to_gamma(c.faint, focus)),
+            Stroke::new(1_f32, c.edge.lerp_to_gamma(c.faint, 0.82 * focus)),
             StrokeKind::Inside,
         );
         let mut inner = r - layout::EDITOR_INSET;
@@ -1151,17 +1210,20 @@ impl Molt {
             && self.bench.confirm.is_none()
             && (!self.chats[&self.active].draft().trim().is_empty()
                 || self.chats[&self.active].has_attachments());
-        let attach = row(
-            ui,
-            "attach",
-            Rect::from_center_size(pos2(left + 23., y), Vec2::splat(28.)),
-            !chat_only,
-        );
-        let tint = chip(ui, &attach, reduced, c);
-        named_button(ui, &attach, "Attach project text");
-        icon(&p, attach.rect.center(), Icon::Plus, tint);
-        if !chat_only && attach.on_hover_text("Attach project text").clicked() {
-            self.work(ui.ctx(), View::Files(Default::default()));
+        let project = self.session().has_project();
+        if project {
+            let attach = row(
+                ui,
+                "attach",
+                Rect::from_center_size(pos2(left + 23., y), Vec2::splat(28.)),
+                !chat_only,
+            );
+            let tint = chip(ui, &attach, reduced, c);
+            named_button(ui, &attach, "Attach project text");
+            icon(&p, attach.rect.center(), Icon::Plus, tint);
+            if !chat_only && attach.on_hover_text("Attach project text").clicked() {
+                self.work(ui.ctx(), View::Files(Default::default()));
+            }
         }
         if !cfg!(test) && !chat_only {
             self.bench
@@ -1211,7 +1273,7 @@ impl Molt {
             + 34.;
         // Reserve Send, the full approval label and the model before spending
         // space on the branch. Drop its chevron before dropping the label.
-        let git_left = left + 43.;
+        let git_left = left + if project { 43. } else { 10. };
         let budget = right - git_left - 9. - policy_width - 53.;
         let mut name_width = p
             .layout_no_wrap(caption.clone(), font.clone(), c.ink)
@@ -1225,53 +1287,61 @@ impl Molt {
             caption = short;
             name_width = p.layout_no_wrap(short.into(), font.clone(), c.ink).size().x;
         }
-        let branch_budget = (budget - name_width).clamp(28., (r.width() * 0.36).clamp(174., 270.));
-        let chevron = branch_budget >= 118.;
-        let padding = if chevron { 50. } else { 34. };
-        let branch_w = if branch_budget < 58. {
-            28.
-        } else {
-            (p.layout_no_wrap(branch.clone(), font.clone(), c.muted)
-                .size()
-                .x
-                + padding)
-                .min(branch_budget)
-        };
-        let git = Rect::from_min_size(pos2(git_left, y - 13.), vec2(branch_w, 26.));
-        let branch_select = row(ui, "branch", git, true);
-        named_button(
-            ui,
-            &branch_select,
-            &format!("Git status and branches: {branch}"),
-        );
-        let tint = chip(ui, &branch_select, reduced, c);
-        icon(&p, git.left_center() + vec2(15., 0.), Icon::Branch, tint);
-        if branch_w > 28. {
-            name_line(
-                &p,
-                git.left_center() + vec2(27., 0.),
-                branch_w - padding,
-                &branch,
-                font.clone(),
-                tint,
+        let access_left = if project {
+            let branch_budget =
+                (budget - name_width).clamp(28., (r.width() * 0.36).clamp(174., 270.));
+            let chevron = branch_budget >= 118.;
+            let padding = if chevron { 50. } else { 34. };
+            let branch_w = if branch_budget < 58. {
+                28.
+            } else {
+                (p.layout_no_wrap(branch.clone(), font.clone(), c.muted)
+                    .size()
+                    .x
+                    + padding)
+                    .min(branch_budget)
+            };
+            let git = Rect::from_min_size(pos2(git_left, y - 13.), vec2(branch_w, 26.));
+            let branch_select = row(ui, "branch", git, true);
+            named_button(
+                ui,
+                &branch_select,
+                &format!("Git status and branches: {branch}"),
             );
-            if chevron {
-                icon(&p, git.right_center() - vec2(12., 0.), Icon::Down, c.faint);
+            let tint = chip(ui, &branch_select, reduced, c);
+            icon(&p, git.left_center() + vec2(15., 0.), Icon::Branch, tint);
+            if branch_w > 28. {
+                name_line(
+                    &p,
+                    git.left_center() + vec2(27., 0.),
+                    branch_w - padding,
+                    &branch,
+                    font.clone(),
+                    tint,
+                );
+                if chevron {
+                    icon(&p, git.right_center() - vec2(12., 0.), Icon::Down, c.faint);
+                }
             }
-        }
-        if layout::disclose(
-            branch_select,
-            &format!("{branch} · Git status and branches"),
-        )
-        .clicked()
-        {
-            self.work(ui.ctx(), View::Changes);
-        }
-        let rect = Rect::from_min_size(git.right_top() + vec2(3., 0.), vec2(policy_width, 26.));
-        let access = row(ui, "access", rect, !self.running(self.active));
+            if layout::disclose(
+                branch_select,
+                &format!("{branch} · Git status and branches"),
+            )
+            .clicked()
+            {
+                self.work(ui.ctx(), View::Changes);
+            }
+            git.right() + 3.
+        } else {
+            git_left
+        };
+        let rect = Rect::from_min_size(pos2(access_left, y - 13.), vec2(policy_width, 26.));
+        let access = row(ui, "access", rect, project && !self.running(self.active));
         named_button(ui, &access, &format!("Approval mode: {}", policy.label()));
         let control = chip(ui, &access, reduced, c);
-        let tint = if policy == crate::Policy::Manual {
+        let tint = if !project {
+            c.muted
+        } else if policy == crate::Policy::Manual {
             control
         } else {
             c.accent
@@ -1307,7 +1377,7 @@ impl Molt {
             caption,
             (available - 53. - effort_w).max(1.),
             font,
-            c.ink,
+            c.label,
         );
         let width = (name.size().x + 53. + effort_w).min(available);
         let picker = Rect::from_min_size(pos2(right - width, y - 13.), vec2(width, 26.));
@@ -1327,7 +1397,7 @@ impl Molt {
                 c.muted,
             );
         }
-        p.galley(at - vec2(0., name.size().y / 2.), name, c.ink);
+        p.galley(at - vec2(0., name.size().y / 2.), name, c.label);
         if !running {
             icon(
                 &p,
@@ -1354,22 +1424,21 @@ impl Molt {
         );
         named_button(ui, &send, if running { "Stop" } else { "Send" });
         p.rect_filled(
-            send.rect,
-            9.,
+            send.rect.shrink(2.),
+            7.,
             if send.is_pointer_button_down_on() {
                 c.muted
             } else if ready || running {
-                c.ink
-                    .lerp_to_gamma(c.accent, 0.36 * chip_hover(ui, &send, reduced))
+                c.label.lerp_to_gamma(c.ink, chip_hover(ui, &send, reduced))
             } else {
-                c.ink.gamma_multiply(0.28)
+                c.ink.gamma_multiply(0.09)
             },
         );
         icon(
             &p,
             center,
             if running { Icon::Stop } else { Icon::Arrow },
-            c.bg,
+            if ready || running { c.bg } else { c.faint },
         );
         let clicked = send
             .on_hover_text(if running {
@@ -1523,7 +1592,7 @@ mod tests {
     }
     fn fixture() -> (Context, Molt) {
         let ctx = Context::default();
-        let mut app = Molt::new(&ctx, std::env::temp_dir(), true);
+        let mut app = Molt::new(&ctx, Some(std::env::temp_dir()));
         app.splash = None;
         app.setup.fixture();
         app.setup.first_run = false;
@@ -1617,7 +1686,7 @@ mod tests {
             crate::art::style(&ctx, light);
             for (dialog, page, size) in [
                 (None, Page::General, 28.),
-                (Some(Dialog::Settings), Page::Models, 36.),
+                (Some(Dialog::Settings), Page::Models, 30.),
                 (Some(Dialog::Settings), Page::About, 56.),
             ] {
                 app.dialog = dialog;
@@ -1795,13 +1864,14 @@ mod tests {
             let [r, g, b, _] = Rgba::from(color).to_array();
             0.2126 * r + 0.7152 * g + 0.0722 * b
         }
-        for palette in [
-            colors(true),
-            colors(false),
-            composer_colors(true),
-            composer_colors(false),
-        ] {
-            for fg in [palette.ink, palette.muted, palette.faint, palette.accent] {
+        for palette in [colors(true), colors(false)] {
+            for fg in [
+                palette.ink,
+                palette.label,
+                palette.muted,
+                palette.faint,
+                palette.accent,
+            ] {
                 for bg in [palette.bg, palette.side, palette.raised, palette.hover] {
                     let (a, b) = (luminance(fg), luminance(bg));
                     let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);

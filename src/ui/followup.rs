@@ -41,12 +41,7 @@ impl Molt {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.;
                     let button = |ui: &mut Ui, enabled, label: &str| {
-                        ui.add_enabled(
-                            enabled,
-                            Button::new(RichText::new(label).font(bold(13.)))
-                                .corner_radius(8.)
-                                .min_size(vec2(68., 28.)),
-                        )
+                        ui.add_enabled(enabled, Button::new(label).min_size(vec2(68., 28.)))
                     };
                     if confirm {
                         send = button(ui, ready, "Confirm queued…").clicked();

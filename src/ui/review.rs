@@ -32,7 +32,7 @@ impl Molt {
             r,
             16.,
             c.raised,
-            Stroke::new(1_f32, CORAL),
+            Stroke::new(1_f32, c.accent.gamma_multiply(0.55)),
             StrokeKind::Inside,
         );
         icon(p, r.left_top() + vec2(24., 23.), Icon::Shield, c.accent);
@@ -48,16 +48,16 @@ impl Molt {
             Rect::from_min_max(r.min + vec2(42., 4.), r.right_top() + vec2(-16., 42.)),
         );
         header.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            ui.label(RichText::new(heading).font(bold(14.)).color(c.ink));
+            ui.label(RichText::new(heading).size(14.).color(c.ink));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add(
                     Label::new(
                         RichText::new(format!("{SHELL}   ·   {} s limit", request.timeout_s))
-                            .font(bold(13.))
+                            .size(13.)
                             .color(if request.timeout_s > 1800 {
                                 c.accent
                             } else {
-                                c.ink
+                                c.muted
                             }),
                     )
                     .selectable(true),
@@ -109,7 +109,7 @@ impl Molt {
                         if label == "Script" {
                             risk_chips(ui, hints);
                         }
-                        ui.label(RichText::new(label).font(bold(12.)).color(c.muted));
+                        ui.label(RichText::new(label).size(12.).color(c.muted));
                         ui.add(
                             Label::new(RichText::new(text).font(font.clone()).color(c.ink))
                                 .wrap()
@@ -185,12 +185,7 @@ impl Molt {
                     space(ui, note_rect)
                         .add(Label::new(RichText::new(note).size(12.).color(c.muted)).wrap());
                 }
-                let reject = ui.add_sized(
-                    [62., 34.],
-                    Button::new(RichText::new("Deny").font(bold(14.)).color(c.ink))
-                        .fill(c.side)
-                        .corner_radius(9.),
-                );
+                let reject = ui.add_sized([62., 34.], Button::new("Deny"));
                 if active
                     && (ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F6)) || self.focus)
                 {
@@ -215,10 +210,7 @@ impl Molt {
                     edit = change.clicked();
                     let allow = ui.add_enabled(
                         active && !blocked && readable,
-                        Button::new(RichText::new("Run once").font(bold(14.)).color(COAL))
-                            .fill(if self.prefs.light { CORAL } else { c.accent })
-                            .corner_radius(9.)
-                            .min_size(vec2(96., 34.)),
+                        panels::primary("Run once", self.prefs.light).min_size(vec2(96., 34.)),
                     );
                     focus_ring(ui, &allow);
                     run = allow.clicked();

@@ -79,7 +79,7 @@ impl Terminals {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(20.), Sense::hover());
                 art::icon(ui.painter(), r.center(), Icon::Terminal, c.muted);
-                ui.label(RichText::new(crate::agent::SHELL).font(art::bold(13.)));
+                ui.label(crate::agent::SHELL);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if !running && (tab.display.is_some() || !tab.command.is_empty()) {
                         clear = ui

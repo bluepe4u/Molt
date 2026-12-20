@@ -68,7 +68,7 @@ fn inline(line: &str, size: f32, c: Palette) -> LayoutJob {
                 ..TextFormat::simple(FontId::monospace(size - 1.), c.ink)
             }
         } else {
-            TextFormat::simple(bold(size), c.ink)
+            TextFormat::simple(medium(size), c.ink)
         };
         job.append(part, 0., format);
         rest = next;
@@ -230,7 +230,7 @@ pub(super) fn command_row(
     p.circle_stroke(
         rect.left_center() + vec2(8., 0.),
         4.,
-        Stroke::new(1.3_f32, c.faint),
+        Stroke::new(1_f32, c.faint),
     );
     icon(
         p,
@@ -376,9 +376,7 @@ pub(super) fn show(ui: &mut Ui, body: &str, size: f32, c: Palette) {
                             |ui| {
                                 ui.set_width(w);
                                 if heading {
-                                    ui.label(
-                                        RichText::new(cell).font(bold(size - 1.)).color(c.muted),
-                                    );
+                                    ui.label(RichText::new(cell).size(size - 1.).color(c.muted));
                                 } else {
                                     ui.add(
                                         Label::new(inline(cell, size - 1., c))
@@ -414,7 +412,7 @@ pub(super) fn show(ui: &mut Ui, body: &str, size: f32, c: Palette) {
                 ui.add_space(ui.spacing().item_spacing.y * 2.);
             }
             ui.add(
-                Label::new(RichText::new(label).font(bold(heading_size(size, marks.len()))))
+                Label::new(RichText::new(label).font(medium(heading_size(size, marks.len()))))
                     .wrap()
                     .selectable(true),
             );

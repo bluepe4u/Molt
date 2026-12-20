@@ -101,7 +101,11 @@ pub(super) fn review(
         .fill(c.raised)
         .stroke(Stroke::new(
             1_f32,
-            if terminal { art::CORAL } else { c.edge },
+            if terminal {
+                c.accent.gamma_multiply(0.55)
+            } else {
+                c.edge
+            },
         ))
         .inner_margin(12)
         .show(ui, |ui| {
@@ -109,7 +113,7 @@ pub(super) fn review(
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(18.), Sense::hover());
                 art::icon(ui.painter(), r.center(), Icon::Shield, c.accent);
-                ui.label(RichText::new(action.heading()).font(art::bold(14.)));
+                ui.label(RichText::new(action.heading()).size(14.));
             });
             if action.uses_git_hooks() {
                 ui.small(
@@ -153,17 +157,8 @@ pub(super) fn review(
                     cancel = ui
                         .add(Button::new("Cancel").min_size(vec2(72., 30.)))
                         .clicked();
-                    let button = if terminal {
-                        Button::new(
-                            RichText::new("Run once")
-                                .font(art::bold(13.))
-                                .color(art::COAL),
-                        )
-                        .fill(art::CORAL)
-                        .stroke(Stroke::NONE)
-                    } else {
-                        primary("Apply once", !ui.visuals().dark_mode)
-                    };
+                    let label = if terminal { "Run once" } else { "Apply once" };
+                    let button = primary(label, !ui.visuals().dark_mode);
                     apply = ui
                         .add_enabled(enabled, button.min_size(vec2(92., 30.)))
                         .clicked();

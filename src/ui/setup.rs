@@ -138,14 +138,14 @@ impl Molt {
             .show(&mut body, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Welcome to Molt").font(bold(14.)));
+                    ui.label(RichText::new("Welcome to Molt").size(14.));
                     ui.weak("Set up a model to chat, or browse files offline.");
                 });
                 ui.add_space(3.);
                 ui.horizontal(|ui| {
                     if ui
                         .add_sized(
-                            [126., 28.],
+                            [110., 28.],
                             panels::primary("Set up models", self.prefs.light),
                         )
                         .clicked()
@@ -153,11 +153,13 @@ impl Molt {
                         self.open_models();
                     }
                     if ui
-                        .add_sized([108., 28.], Button::new("Explore files"))
+                        .add_sized([96., 28.], Button::new("Explore files"))
                         .clicked()
                     {
-                        self.setup.first_run = false;
                         self.work(ui.ctx(), View::Files(Default::default()));
+                        if self.bench.open {
+                            self.setup.first_run = false;
+                        }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.add(Button::new("Not now").frame(false)).clicked() {
@@ -218,8 +220,8 @@ impl Molt {
     fn models_header(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.add_space(2.);
-            ui.image((self.brand_id(), Vec2::splat(36.)));
-            ui.label(RichText::new("Models").font(bold(type_scale::TITLE)));
+            ui.image((self.brand_id(), Vec2::splat(30.)));
+            ui.label(RichText::new("Models").size(type_scale::TITLE));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.setup.rescan(ui);
             });
@@ -284,7 +286,7 @@ impl Molt {
             (_, Some(Err(_))) => "Listing failed".into(),
             _ => server.to_owned(),
         };
-        ui.label(RichText::new("Plans and local models").font(bold(type_scale::LABEL)));
+        ui.label(RichText::new("Plans and local models").size(type_scale::LABEL));
         group(ui, |ui| {
             if connection(
                 ui,
@@ -307,7 +309,7 @@ impl Molt {
         });
         ui.label(
             RichText::new("API access · Billed separately from subscriptions")
-                .font(bold(type_scale::LABEL)),
+                .size(type_scale::LABEL),
         );
         let profiles = &self.prefs.gateways;
         group(ui, |ui| {
@@ -542,7 +544,7 @@ fn connection(ui: &mut Ui, title: &str, detail: &str, status: &str, glyph: Icon)
         r.left_center() + vec2(32., -9.),
         width,
         title,
-        bold(type_scale::BODY),
+        FontId::proportional(type_scale::BODY),
         c.ink,
     );
     line(

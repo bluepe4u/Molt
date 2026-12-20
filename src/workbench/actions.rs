@@ -110,7 +110,7 @@ pub(crate) struct Write {
     handle: thread::JoinHandle<()>,
 }
 pub(crate) fn overlaps(a: &Path, b: &Path) -> bool {
-    a.starts_with(b) || b.starts_with(a)
+    !a.as_os_str().is_empty() && !b.as_os_str().is_empty() && (a.starts_with(b) || b.starts_with(a))
 }
 impl Write {
     pub fn touches(&self, path: &Path) -> bool {

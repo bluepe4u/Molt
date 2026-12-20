@@ -329,9 +329,9 @@ impl Molt {
                             r,
                             8.,
                             if self.page == page {
-                                c.faint.gamma_multiply(0.33)
-                            } else {
                                 c.hover
+                            } else {
+                                c.hover.gamma_multiply(0.55)
                             },
                         );
                     }
@@ -340,7 +340,11 @@ impl Molt {
                         r.left_center() + vec2(12., 0.),
                         title,
                         type_scale::LABEL,
-                        if self.page == page { c.ink } else { c.muted },
+                        if self.page == page || hit.hovered() {
+                            c.ink
+                        } else {
+                            c.label
+                        },
                     );
                     if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         self.settings_to(page);
@@ -367,7 +371,7 @@ impl Molt {
                 ui.add_space(if height > 600. { 44. } else { gap::XL });
                 let (_, _, title, note) = PAGES[self.page as usize];
                 if self.page != Models || !matches!(self.overlay.models, ModelPage::Overview) {
-                    ui.label(RichText::new(title).font(bold(type_scale::TITLE)));
+                    ui.label(RichText::new(title).size(type_scale::TITLE));
                 }
                 if !note.is_empty() {
                     ui.add(
@@ -780,7 +784,7 @@ impl Molt {
                             .corner_radius(6.)
                             .inner_margin(Margin::symmetric(8, 3))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(keys).font(bold(type_scale::CAPTION)));
+                                ui.label(RichText::new(keys).size(type_scale::CAPTION));
                             });
                     });
                 }
@@ -1161,7 +1165,7 @@ impl Molt {
                 group(ui, |ui| {
                     ui.add_space(gap::SM);
                     ui.spacing_mut().item_spacing.y = gap::XS;
-                    ui.label(RichText::new(label).font(bold(type_scale::LABEL)));
+                    ui.label(RichText::new(label).size(type_scale::LABEL));
                     ui.weak(format!(
                         "{} · {} tokens",
                         count(m.calls, "call", "calls"),
@@ -1194,7 +1198,7 @@ impl Molt {
             ui.vertical(|ui| {
                 ui.label(
                     RichText::new(format!("Molt {}", env!("CARGO_PKG_VERSION")))
-                        .font(bold(type_scale::METRIC)),
+                        .size(type_scale::METRIC),
                 );
                 ui.weak("One loop, one shell. Inspired by Microsoft Freehand.");
             });
@@ -1217,7 +1221,9 @@ impl Molt {
                     },
                 );
             }
-            path_row(ui, "Current project", self.session().cwd());
+            if self.session().has_project() {
+                path_row(ui, "Current project", self.session().cwd());
+            }
         });
         section(ui, "System");
         group(ui, |ui| {
@@ -1267,7 +1273,7 @@ fn path_row(ui: &mut Ui, title: &str, path: &Path) {
 
 fn metric(ui: &mut Ui, name: &str, value: &str) {
     ui.weak(name);
-    ui.add(Label::new(RichText::new(value).font(bold(type_scale::METRIC))).truncate());
+    ui.add(Label::new(RichText::new(value).size(type_scale::METRIC)).truncate());
 }
 
 fn prices(ui: &mut Ui, cost: Option<f64>, details: &Details) {

@@ -10,8 +10,8 @@ pub struct Probe {
 }
 
 impl Probe {
-    pub fn new(ctx: &Context, cwd: PathBuf, explicit: bool) -> Self {
-        let mut app = Molt::new(ctx, cwd, explicit);
+    pub fn new(ctx: &Context, project: Option<PathBuf>) -> Self {
+        let mut app = Molt::new(ctx, project);
         assert!(app.store.is_some() && app.chats.len() == 1);
         let session = &mut app.chats[0].session;
         let _ = session.submit("Offline accessibility check".into(), None);
