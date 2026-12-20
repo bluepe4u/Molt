@@ -21,6 +21,8 @@ pub(crate) struct Overlay {
     viewport: Option<Rect>,
     pub(super) input_initialized: bool,
     turn: Option<TurnCheck>,
+    full_access: Option<(ChatId, Model, Policy)>,
+    checkpoint: bool,
     pub(crate) cursor: usize,
     pub(super) models: setup::ModelPage,
     pub(super) data: Option<super::settings::DataAction>,
@@ -82,6 +84,7 @@ impl Molt {
             Dialog::Settings => (1120., 800.),
             Dialog::Search => (650., 620.),
             Dialog::ConfirmTurn => (470., 490.),
+            Dialog::ConfirmFullAccess => (470., 470.),
             Dialog::Boundaries => (420., 330.),
             Dialog::Model => ((screen.width() * 0.32).clamp(340., 420.), 520.),
             Dialog::Project => (320., 260.),
@@ -141,7 +144,10 @@ impl Molt {
             0.
         } else if dialog == Dialog::Model {
             6.
-        } else if matches!(dialog, Dialog::Search | Dialog::ConfirmTurn) {
+        } else if matches!(
+            dialog,
+            Dialog::Search | Dialog::ConfirmTurn | Dialog::ConfirmFullAccess
+        ) {
             16.
         } else {
             9.
@@ -188,8 +194,8 @@ impl Molt {
                     && (!locked || picked.provider == old_model.provider)
                 {
                     let session = &mut self.chats[&self.active].session;
-                    if picked.provider != old_model.provider
-                        && matches!(session.policy, Policy::Auto)
+                    if (picked.provider != old_model.provider && session.policy == Policy::Auto)
+                        || (picked != old_model && session.policy == Policy::FullAccess)
                     {
                         session.policy = Policy::Manual;
                     }
@@ -295,7 +301,6 @@ impl Molt {
                     effort_name(&check.model.effort)
                 ));
                 ui.label("Send the working context, attachments and subsequent tool results with your saved API key? This does not use your subscription.");
-                ui.weak("Each shell script still needs its own approval.");
                 Some((Consent::Direct(p), "Send via direct API"))
             }
             provider::Provider::Api(gateway) => {
@@ -305,11 +310,19 @@ impl Molt {
                 ));
                 ui.monospace(format!("http://127.0.0.1:{}", gateway.port));
                 ui.label("Send this chat’s working context, attachments and subsequent tool results to this gateway? The gateway controls upstream routing and charges. This is not a subscription request.");
-                ui.weak("Each shell script still needs its own approval.");
                 Some((Consent::Api(gateway), "Send via API this turn"))
             }
             _ => None,
         };
+        match check.policy {
+            Policy::FullAccess => {
+                ui.colored_label(CORAL, "Full access: commands run without review.");
+            }
+            Policy::Manual => {
+                ui.weak("Each shell script still needs its own approval.");
+            }
+            _ => (),
+        }
         ui.add_space(12.);
         let mut confirmed = None;
         ui.horizontal(|ui| {
@@ -350,9 +363,75 @@ impl Molt {
             ui.close();
         }
     }
+    fn confirm_full_access(&mut self, ui: &mut Ui) {
+        let Some((id, model, previous)) = &self.overlay.full_access else {
+            ui.close();
+            return;
+        };
+        let chat = &self.chats[&self.active];
+        if *id != self.active
+            || chat.retired
+            || self.running(*id)
+            || *model != chat.session.model
+            || *previous != chat.session.policy
+        {
+            ui.close();
+            return;
+        }
+        ui.label(
+            RichText::new("Allow full access for this chat?")
+                .size(18.)
+                .strong(),
+        );
+        ui.label(format!("{} · {}", model.provider.name(), model.label()));
+        ui.add(
+            Label::new(RichText::new(chat.session.cwd().display().to_string()).monospace())
+                .wrap()
+                .selectable(true),
+        );
+        ui.separator();
+        ui.strong("Commands run as you, without prompts or a reviewer.");
+        ui.label("The agent can read, change or delete files outside this folder, run software and send data over the network. Auto boundaries do not apply. Only use this with trusted projects and inputs.");
+        ui.label("Includes queued and background work in this chat. Stop cancels work but cannot undo it. Change the shield setting to revoke access. Resets on model change, fork or restart.");
+        ui.add_space(6.);
+        ui.checkbox(
+            &mut self.overlay.checkpoint,
+            "Require Git checkpoints before commands",
+        );
+        if self.overlay.checkpoint {
+            ui.weak("Requires a Git root. Captures eligible tracked text only. A failed capture prevents launch.");
+        } else {
+            ui.weak("No automatic backup. Works with or without Git.");
+        }
+        ui.add_space(12.);
+        ui.horizontal(|ui| {
+            if ui.add_sized([80., 32.], Button::new("Cancel")).clicked() {
+                ui.close();
+            }
+            if ui
+                .add(
+                    Button::new(
+                        RichText::new("Enable full access")
+                            .font(bold(13.))
+                            .color(COAL),
+                    )
+                    .fill(CORAL)
+                    .min_size(vec2(150., 32.)),
+                )
+                .clicked()
+            {
+                let chat = &mut self.chats[&self.active];
+                chat.checkpoint = self.overlay.checkpoint;
+                chat.session.policy = Policy::FullAccess;
+                self.dirty();
+                ui.close();
+            }
+        });
+    }
     fn menu_content(&mut self, ui: &mut Ui, dialog: Dialog) {
         match dialog {
             Dialog::ConfirmTurn => self.turn_dialog(ui),
+            Dialog::ConfirmFullAccess => self.confirm_full_access(ui),
             Dialog::Project => {
                 ui.label(RichText::new("Start a conversation in").font(bold(13.)));
                 for path in self.projects() {
@@ -374,11 +453,26 @@ impl Molt {
                 }
             }
             Dialog::Policy => {
-                ui.weak("Command approvals");
-                for mode in [Policy::Manual, Policy::Auto, Policy::Plan, Policy::ChatOnly] {
+                ui.weak("Command permissions");
+                for mode in [
+                    Policy::Plan,
+                    Policy::Manual,
+                    Policy::Auto,
+                    Policy::FullAccess,
+                ] {
+                    if mode == Policy::FullAccess {
+                        ui.separator();
+                    }
                     if item(ui, mode.label(), "", self.session().policy == mode).clicked()
                         && !self.running(self.active)
                     {
+                        if mode == Policy::FullAccess && self.session().policy != mode {
+                            let session = self.session();
+                            let scope = (self.active, session.model.clone(), session.policy);
+                            self.open(Dialog::ConfirmFullAccess);
+                            self.overlay.full_access = Some(scope);
+                            return;
+                        }
                         self.chats[&self.active].session.policy = mode;
                         if mode == Policy::Auto {
                             self.chats[&self.active].checkpoint = true;
@@ -391,6 +485,9 @@ impl Molt {
                             .wrap(),
                     );
                     if mode == Policy::Auto {
+                        if self.prefs.share_reads && self.session().boundaries.is_empty() {
+                            ui.weak("Supported project reads are shared automatically.");
+                        }
                         let route = self.session().model.provider;
                         if let Some(reviewer) = route.reviewer(self.prefs.reviewer_id(route)) {
                             ui.weak(format!(
@@ -404,8 +501,6 @@ impl Molt {
                         }
                     }
                 }
-                ui.separator();
-                ui.weak("Approval covers the entire script, including child processes. Molt is not a sandbox.");
             }
             Dialog::Plan => {
                 self.plan_limits(ui);
@@ -556,6 +651,16 @@ impl Molt {
                 chat.session.cwd().display()
             ));
         ui.separator();
+        if chat.session.policy != Policy::ChatOnly && ui.add_enabled_ui(!busy && !chat.retired, |ui| {
+            action(ui, Icon::Shield, "Chat only")
+                .on_hover_text("Separate draft with no project data or tools. Use the shield to return to project work.")
+                .clicked()
+        }).inner {
+            self.chats[&id].session.policy = Policy::ChatOnly;
+            self.dirty();
+            ui.close();
+            return;
+        }
         if ui
             .add_enabled_ui(!busy, |ui| {
                 action(ui, Icon::Shield, "Auto boundaries…").clicked()

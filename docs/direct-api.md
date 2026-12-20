@@ -18,7 +18,7 @@ Choose this route for a provider API account. It needs neither a subscription CL
 
 Desktop conversations request incremental SSE. The isolated verification prompt, terminal example and tool-free [Auto reviews](implementation.md#auto-mode--host-side-command-review) request complete JSON. Auto reviews are extra, potentially billable calls to the same official origin under that turn’s confirmation. Verification alone does not test streaming.
 
-Direct requests use an in-process Rust HTTP client with verified TLS, built-in WebPKI roots, no proxy, no redirects and no automatic retries. Custom origins and arbitrary authorization headers are unsupported. The regular [native protocol limits](api-gateways.md#protocol-contract) and one-script approval rules apply. Stops interrupt local HTTP, not necessarily processing or billing upstream. Do not approve scripts you do not trust: the shell runs as you, not in a sandbox.
+Direct requests use an in-process Rust HTTP client with verified TLS, built-in WebPKI roots, no proxy, no redirects and no automatic retries. Custom origins and arbitrary authorization headers are unsupported. The regular [native protocol limits](api-gateways.md#protocol-contract) and [selected command permissions](../README.md#command-approvals) apply. Stops interrupt local HTTP, not necessarily processing or billing upstream. Do not approve scripts you do not trust: the shell runs as you, not in a sandbox.
 
 ### Credential storage
 

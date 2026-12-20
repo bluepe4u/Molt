@@ -1112,3 +1112,79 @@ fn encoded_wrapper_counts_toward_the_cap_before_posting() {
     assert!(error.contains("API request exceeds"));
     assert!(listener.accept().is_err());
 }
+
+#[test]
+fn full_access_preserves_turn_consent_and_native_replay_without_reviewer_calls() {
+    for protocol in Protocol::ALL {
+        let tmp = tempfile::tempdir().unwrap();
+        let (listener, g) = fixture(protocol);
+        let mut s = Session::new(tmp.path().into());
+        s.model = g.model(MODEL).unwrap();
+        s.policy = Policy::FullAccess;
+        let stop = AtomicBool::new(false);
+        assert!(
+            s.submit("no consent".into(), None)
+                .run_with(&stop, |_, _| panic!("sent"))
+                .is_err()
+        );
+        let job = s.submit("task".into(), Some(Consent::Api(g)));
+        let (reply, request) = send(
+            &listener,
+            g,
+            job,
+            200,
+            &call(protocol, "call-1").to_string(),
+        );
+        assert!(request.to_string().contains("Full access"));
+        assert!(!request.to_string().contains("full_access_call"));
+        let run = s.receive(reply).unwrap();
+        assert!(run.running_shell() && s.review().is_none());
+        let follow = s.receive(run.run(&stop)).unwrap();
+        let (reply, request) = send(
+            &listener,
+            g,
+            follow,
+            200,
+            &answer(protocol, "done").to_string(),
+        );
+        assert!(replay_output(protocol, &request, false).contains("result-from-working-directory"));
+        assert!(s.receive(reply).is_none());
+        assert_eq!(s.meter.details.review_calls, 0);
+        assert!(
+            s.submit("new turn".into(), None)
+                .run_with(&stop, |_, _| panic!("reused"))
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn plan_replays_unsupported_requests_as_read_only_feedback() {
+    for protocol in Protocol::ALL {
+        let tmp = tempfile::tempdir().unwrap();
+        let (listener, g) = fixture(protocol);
+        let mut s = Session::new(tmp.path().into());
+        s.model = g.model(MODEL).unwrap();
+        s.policy = Policy::Plan;
+        let job = s.submit("plan".into(), Some(Consent::Api(g)));
+        let (reply, _) = send(
+            &listener,
+            g,
+            job,
+            200,
+            &call(protocol, "call-1").to_string(),
+        );
+        let follow = s.receive(reply).unwrap();
+        assert!(!follow.running_shell() && s.review().is_none());
+        let (reply, request) = send(
+            &listener,
+            g,
+            follow,
+            200,
+            &answer(protocol, "plan ready").to_string(),
+        );
+        assert!(replay_output(protocol, &request, false).contains("Not run. Plan is read-only"));
+        assert!(s.receive(reply).is_none());
+        assert_eq!(s.meter.calls, 2);
+    }
+}

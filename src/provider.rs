@@ -398,6 +398,8 @@ pub(crate) enum Intent {
 #[derive(Deserialize, Debug)]
 pub struct Completion {
     #[serde(skip)]
+    pub(crate) full_access_call: Option<uuid::Uuid>,
+    #[serde(skip)]
     pub(crate) review_call: Option<std::sync::Arc<crate::agent::ReviewCall>>,
     #[serde(skip)]
     pub(crate) intent: Intent,
@@ -440,6 +442,7 @@ impl Completion {
         Self {
             intent,
             review_call: None,
+            full_access_call: None,
             native_call: None,
             kind: "result".into(),
             subtype: "success".into(),

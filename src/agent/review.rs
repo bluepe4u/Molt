@@ -65,6 +65,9 @@ fn risks(script: &str) -> Option<&'static str> {
     ) {
         Some("Deletion or destructive operation")
     } else if has("git")
+        // These exact queries list branches, never create or delete one.
+        // They still need a reviewer. Never exempt a prefix of a script.
+        && !matches!(script, "git branch" | "git branch --show-current" | "git branch --list" | "git branch -a" | "git branch -vv")
         && has(
             "push clean reset restore checkout rebase branch worktree config commit merge revert stash tag remote switch pull fetch clone",
         )
@@ -118,17 +121,25 @@ impl Session {
     pub fn review_reason(&self) -> Option<&'static str> {
         self.pending.as_ref().and(self.review_reason)
     }
+    // Invalid or interrupted reviews must never trigger another inference.
     fn fallback(&mut self, proposal: Proposal, reason: &'static str) -> Option<Job> {
         self.pending = Some(proposal);
         self.review_reason = Some(reason);
         None
     }
+    pub(super) fn escalation(&self, proposal: &Proposal) -> Option<&'static str> {
+        risks(&proposal.command).or_else(|| {
+            super::risks(&proposal.command, self.cwd())
+                .first()
+                .map(|hint| hint.label)
+        })
+    }
     pub(super) fn judge(&mut self, proposal: Proposal) -> Option<Job> {
-        if let Some(reason) = risks(&proposal.command) {
-            return self.fallback(proposal, reason);
+        if proposal.without_checkpoint {
+            return self.fallback(proposal, "No checkpoint outside a Git root");
         }
-        if let Some(hint) = super::risks(&proposal.command, self.cwd()).first() {
-            return self.fallback(proposal, hint.label);
+        if let Some(reason) = self.escalation(&proposal) {
+            return self.fallback(proposal, reason);
         }
         let Some(model) = self.model.provider.reviewer(self.reviewer_id.as_deref()) else {
             return self.fallback(proposal, "Reviewer model unavailable");
@@ -233,7 +244,7 @@ impl Session {
                     self.policy = Policy::Manual;
                     // Downgrade the live turn too, without enabling automatic reads.
                     self.turn = Some((self.model.clone(), Policy::Manual));
-                    self.manual_reads = false;
+                    self.share_reads = false;
                     self.transient(
                         Role::Notice,
                         "Auto review block limit reached. Switched to Manual.".into(),

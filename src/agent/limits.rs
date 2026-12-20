@@ -32,7 +32,7 @@ impl Limits {
 
     pub fn for_turn(model: &Model, policy: Policy) -> Self {
         let mut limits = Self::default();
-        if policy == Policy::Auto {
+        if policy.runs_unattended() {
             limits.max_calls = Self::AUTO_CALLS;
         }
         // Approximate four bytes/token with a quarter of the window in reserve.

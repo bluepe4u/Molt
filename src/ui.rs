@@ -843,6 +843,16 @@ impl Molt {
                                         .selectable(true),
                                     );
                                 }
+                                if let Some(reason) = output.and_then(|e| e.auto_block()) {
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(format!("Not run · {reason}"))
+                                                .color(c.accent),
+                                        )
+                                        .wrap()
+                                        .selectable(true),
+                                    );
+                                }
                                 if reply::command_row(ui, title, elapsed, c) {
                                     ScrollArea::vertical()
                                         .id_salt("command-detail")
@@ -1271,6 +1281,9 @@ impl Molt {
         let access = row(ui, "access", rect, !self.running(self.active));
         named_button(ui, &access, &format!("Approval mode: {}", policy.label()));
         let control = chip(ui, &access, reduced, c);
+        if policy == crate::Policy::FullAccess {
+            p.rect_stroke(rect, 6., Stroke::new(1_f32, c.accent), StrokeKind::Inside);
+        }
         let tint = if policy == crate::Policy::Manual {
             control
         } else {
@@ -2040,7 +2053,7 @@ mod tests {
     fn chat_only_switch_keeps_the_project_draft_separate() {
         let (ctx, mut app) = fixture();
         app.chats[0].draft = "File: a.rs\n```\nproject contents\n```".into();
-        click(&mut app, &ctx, "Manual");
+        app.open(Dialog::Session);
         click(&mut app, &ctx, "Chat only");
         assert_eq!(app.session().policy, crate::Policy::ChatOnly);
         assert!(app.chats[0].draft().is_empty());
@@ -2050,6 +2063,35 @@ mod tests {
         assert_eq!(app.session().policy, crate::Policy::Plan);
         assert!(app.chats[0].draft().contains("project contents"));
         assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn full_access_requires_separate_confirmation_and_resets_on_new_chat() {
+        let (ctx, mut app) = fixture();
+        for confirm in [false, true] {
+            click(&mut app, &ctx, "Manual");
+            click(&mut app, &ctx, "Full access");
+            assert!(app.dialog == Some(Dialog::ConfirmFullAccess));
+            assert_eq!(app.session().policy, crate::Policy::Manual);
+            click(
+                &mut app,
+                &ctx,
+                if confirm {
+                    "Enable full access"
+                } else {
+                    "Cancel"
+                },
+            );
+        }
+        assert_eq!(app.session().policy, crate::Policy::FullAccess);
+        assert!(!app.chats[0].checkpoint && !app.busy());
+        let id = app.active;
+        app.new_chat(app.session().cwd().to_owned());
+        assert_ne!(id, app.active);
+        assert_eq!(app.session().policy, crate::Policy::Manual);
+        app.select(id);
+        click(&mut app, &ctx, "Full access");
+        click(&mut app, &ctx, "Manual");
+        assert_eq!(app.session().policy, crate::Policy::Manual);
     }
     #[test]
     fn auto_is_explicit_checkpointed_and_escalates_in_activity() {

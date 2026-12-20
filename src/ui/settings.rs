@@ -474,7 +474,7 @@ impl Molt {
             setting(
                 ui,
                 "Share project reads automatically",
-                "In Manual, send supported files, searches and Git results to the selected provider without review. Applies to new turns.",
+                "Share supported reads in Manual and in Auto when no boundaries are set. Applies to new turns.",
                 |ui| {
                     switch(
                         ui,
@@ -510,7 +510,7 @@ impl Molt {
             setting(
                 ui,
                 "Shell scripts",
-                "Manual asks you every time. Auto uses a separate reviewer and can run scripts without asking. Plan and Chat only never run scripts.",
+                "Plan reads only. Manual asks you. Auto delegates review. Full access runs commands without review for one chat.",
                 |ui| {
                     ui.strong("Per chat");
                 },
@@ -562,7 +562,7 @@ impl Molt {
                 ("Manual calls", "", &mut budgets.manual),
                 (
                     "Auto calls",
-                    "Includes independent reviewer calls.",
+                    "Includes reviews. Full access uses this cap without reviewer calls.",
                     &mut budgets.auto,
                 ),
                 ("Plan calls", "", &mut budgets.plan),

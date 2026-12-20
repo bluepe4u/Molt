@@ -190,7 +190,7 @@ impl TurnBudgets {
         Limits {
             max_calls: match session.policy {
                 Policy::Manual => self.manual,
-                Policy::Auto => self.auto,
+                Policy::Auto | Policy::FullAccess => self.auto,
                 Policy::Plan => self.plan,
                 Policy::ChatOnly => self.chat_only,
             },
@@ -329,6 +329,7 @@ struct Worker {
 enum Dialog {
     Settings,
     ConfirmTurn,
+    ConfirmFullAccess,
     Search,
     Plan,
     Actions,
@@ -512,7 +513,7 @@ impl Molt {
                 && c.session.history.is_empty()
                 && !c.has_draft()
                 && c.session.boundaries.is_empty()
-                && c.session.policy != Policy::Auto
+                && !c.session.policy.runs_unattended()
                 && c.title.is_empty()
         }) {
             chat.id
@@ -790,8 +791,9 @@ impl Molt {
                 self.interrupted
                     .insert(id, std::mem::take(&mut worker.preview));
             }
-            // Recheck exclusive access at the moment a reviewer finishes.
-            let writer_busy = self.chats[&id].session.judging()
+            // Both a reviewer and a Full access agent reply can launch a writer.
+            let session = &self.chats[&id].session;
+            let writer_busy = (session.judging() || session.policy == Policy::FullAccess)
                 && (self.workspace_locked_for(id) || self.writer_at(self.chats[&id].session.cwd()));
             let chat = &mut self.chats[&id];
             if result.is_err() {

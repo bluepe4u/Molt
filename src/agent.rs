@@ -1,4 +1,4 @@
-//! Only a one-shot decision at the host gate can reach Session::run_proposal.
+//! The host binds each script to its live turn and selected execution policy.
 mod limits;
 use limits::Budget;
 pub use limits::Limits;
@@ -49,10 +49,18 @@ pub struct Proposal {
 #[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Debug)]
 pub enum Policy {
     #[default]
-    #[serde(rename = "Ask", alias = "Manual", alias = "Inspect", alias = "Auto")]
+    #[serde(
+        rename = "Ask",
+        alias = "Manual",
+        alias = "Inspect",
+        alias = "Auto",
+        alias = "FullAccess"
+    )]
     Manual,
     #[serde(skip_deserializing)]
     Auto,
+    #[serde(skip_deserializing)]
+    FullAccess,
     // Old Plan promised no project access. Never broaden it on restore.
     #[serde(rename = "ReadOnlyPlan")]
     Plan,
@@ -64,33 +72,37 @@ impl Policy {
     #[allow(non_upper_case_globals)]
     pub const Ask: Self = Self::Manual;
     fn saved<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if *self == Self::Auto {
+        if self.runs_unattended() {
             Self::Manual.serialize(serializer)
         } else {
             self.serialize(serializer)
         }
     }
+    pub fn runs_unattended(self) -> bool {
+        matches!(self, Self::Auto | Self::FullAccess)
+    }
     pub fn label(self) -> &'static str {
         match self {
             Self::Manual => "Manual",
             Self::Auto => "Auto",
+            Self::FullAccess => "Full access",
             Self::Plan => "Plan",
             Self::ChatOnly => "Chat only",
         }
     }
-    fn reads(self, sharing: bool) -> bool {
-        self == Self::Plan || (self == Self::Manual && sharing)
-    }
     pub fn description(self, sharing: bool) -> &'static str {
         match self {
-            Self::Auto => {
-                "A separate reviewer can approve scripts in Git projects. Extra calls may cost money. Elsewhere you review every script."
+            Self::Auto => "Run reviewer-approved scripts at Git roots. Reviews may cost extra.",
+            Self::FullAccess => {
+                "Run all commands as you, without asking or using a reviewer. Not sandboxed."
             }
             Self::Manual if sharing => {
                 "Share supported project reads automatically. Review every shell script."
             }
             Self::Manual => "Review every proposal. Automatic project reads are off in General.",
-            Self::Plan => "Share supported project reads automatically. No shell execution.",
+            Self::Plan => {
+                "Explore files, search code and inspect Git. No shell execution or edits."
+            }
             Self::ChatOnly => {
                 "Separate draft and chat context. No project data, attachments or commands."
             }
@@ -149,6 +161,13 @@ pub struct Entry {
 impl Entry {
     fn in_context(&self) -> bool {
         !self.transient || self.role == Role::Output
+    }
+    pub fn auto_block(&self) -> Option<&str> {
+        if self.transient && self.role == Role::Output {
+            self.text.strip_prefix("Not run. Auto review blocked: ")
+        } else {
+            None
+        }
     }
     pub fn auto_approval(&self) -> Option<&str> {
         if self.transient && self.role == Role::Notice {
@@ -235,8 +254,12 @@ pub struct Session {
     pub model: Model,
     #[serde(serialize_with = "Policy::saved")]
     pub policy: Policy,
+    // A Full access launch must come from this session's outstanding inference,
+    // never another chat, an older turn, a preview or a restored transcript.
     #[serde(skip)]
-    manual_reads: bool,
+    full_access_call: Option<uuid::Uuid>,
+    #[serde(skip)]
+    share_reads: bool,
     // Only this uninterrupted chat-only exchange is safe to send. Neither
     // persisted history nor a model-edited prefix establishes provenance.
     #[serde(skip)]
@@ -307,8 +330,9 @@ impl Session {
         self.consent = None;
         self.turn = None;
         self.chat_start = None;
+        self.full_access_call = None;
         self.steering = None;
-        if self.policy == Policy::Auto {
+        if self.policy.runs_unattended() {
             self.policy = Policy::Manual;
         }
         Ok(())
@@ -327,7 +351,7 @@ impl Session {
         }
         let mut branch = Self {
             model: self.model.clone(),
-            policy: if self.policy == Policy::Auto {
+            policy: if self.policy.runs_unattended() {
                 Policy::Manual
             } else {
                 self.policy
@@ -362,7 +386,7 @@ impl Session {
     pub fn submit(&mut self, text: String, consent: Option<Consent>) -> Job {
         self.submit_with_reads(text, consent, false)
     }
-    /// The desktop supplies its Manual preference for this turn only. Hosts
+    /// The desktop supplies its read-sharing preference for this turn only. Hosts
     /// without a profile retain review-by-default behavior.
     pub fn submit_with_reads(
         &mut self,
@@ -407,7 +431,7 @@ impl Session {
         sharing: bool,
         limits: Limits,
     ) -> Job {
-        self.manual_reads = sharing;
+        self.share_reads = sharing;
         self.pending = None;
         self.steering = None;
         self.judging = None;
@@ -415,6 +439,7 @@ impl Session {
         self.candidate = None;
         self.consent = None;
         self.turn = None;
+        self.full_access_call = None;
         if self.bound.is_some_and(|route| route != self.model.provider)
             || !limits.valid()
             || !self.model.valid()
@@ -470,6 +495,31 @@ impl Session {
                 .filter(|e| e.in_context())
                 .count()
     }
+    fn native_reads(&self, sharing: bool) -> bool {
+        match self.policy {
+            Policy::Plan => true,
+            Policy::ChatOnly | Policy::FullAccess => false,
+            Policy::Manual => sharing,
+            // Only the reviewer sees chat boundaries, which can restrict reads too.
+            Policy::Auto => sharing && self.boundaries.is_empty(),
+        }
+    }
+    fn inspection(&self, p: &Proposal) -> Option<Inspect> {
+        if !self.native_reads(self.share_reads) {
+            return None;
+        }
+        if self.policy == Policy::Plan {
+            return Inspect::parse_plan(&p.command);
+        }
+        let request = Inspect::parse(&p.command)?;
+        (self.policy != Policy::Auto || self.can_share_read(p, &request)).then_some(request)
+    }
+    fn can_share_read(&self, proposal: &Proposal, request: &Inspect) -> bool {
+        // Native Git cannot read linked task worktrees. Keep their Git queries
+        // on the reviewer path instead of attempting a read and retrying.
+        !(self.task_worktree && matches!(request, Inspect::Git(_)))
+            && self.escalation(proposal).is_none()
+    }
     fn input(&self, sharing: bool, budget: Budget) -> Input {
         let chat = self.policy == Policy::ChatOnly;
         let (history, memory) = if chat {
@@ -503,7 +553,7 @@ impl Session {
         };
         Input {
             mode: self.policy.label(),
-            native_reads: self.policy.reads(sharing),
+            native_reads: self.native_reads(sharing),
             cwd: if chat {
                 String::new()
             } else {
@@ -560,10 +610,13 @@ impl Session {
             cwd: self.cwd.clone(),
             action: if self.current_turn() && self.budget.reached().is_none() {
                 self.budget.calls += 1;
+                self.full_access_call =
+                    (self.policy == Policy::FullAccess).then(uuid::Uuid::new_v4);
                 Action::Ask(
-                    Box::new(self.input(self.manual_reads, self.budget)),
+                    Box::new(self.input(self.share_reads, self.budget)),
                     self.model.clone(),
                     self.consent,
+                    self.full_access_call,
                 )
             } else {
                 Action::Rejected
@@ -693,6 +746,7 @@ impl Session {
         self.judging = None;
         self.consent = None;
         self.turn = None;
+        self.full_access_call = None;
         if self.candidate.take().is_some() {
             self.push(
                 Role::Notice,
@@ -783,6 +837,15 @@ impl Session {
             }
             Ok(Reply::Verdict(_)) => return None,
             Ok(Reply::Model(mut c) | Reply::Uncheckpointed(mut c)) => {
+                if self.policy == Policy::FullAccess
+                    && (c.full_access_call.is_none()
+                        || self.full_access_call.take() != c.full_access_call)
+                {
+                    self.end(
+                        "Discarded an unbound or stale Full access reply. Nothing ran.".into(),
+                    );
+                    return None;
+                }
                 self.record(&mut c, &self.model.clone(), false);
                 let max_s = self.budget.limits.command_timeout_max_s;
                 let next = match c.intent {
@@ -823,9 +886,7 @@ impl Session {
                     }
                     Ok(Some(mut p)) => {
                         if self.cwd.to_str().is_some_and(|s| !s.chars().any(hidden)) {
-                            if self.policy.reads(self.manual_reads)
-                                && let Some(request) = Inspect::parse(&p.command)
-                            {
+                            if let Some(request) = self.inspection(&p) {
                                 self.remember(p.memory);
                                 self.history.push(Entry {
                                     transient: false,
@@ -836,12 +897,41 @@ impl Session {
                                 return Some(Job {
                                     limits: self.budget.limits,
                                     cwd: self.cwd.clone(),
-                                    action: Action::Inspect(request),
+                                    action: Action::Inspect {
+                                        request,
+                                        plan: self.policy == Policy::Plan,
+                                    },
                                 });
                             }
                             if self.policy == Policy::Plan {
-                                self.end("Plan blocked a shell command. Nothing ran.".into());
-                                return None;
+                                self.history.push(Entry {
+                                    transient: false,
+                                    role: Role::Command,
+                                    text: format!("Not run: {}", p.command),
+                                    native_call: p.native_call,
+                                });
+                                self.push(Role::Output, concat!(
+                                    "Not run. Plan is read-only. Try one supported request, e.g. ls, ",
+                                    "rg --files src, rg -n 'literal' src, sed -n '1,80p' src/main.rs ",
+                                    "or git status --short. If the task requires changes, describe ",
+                                    "them in your plan instead."
+                                ).into());
+                                return self.after_output();
+                            }
+                            if self.policy == Policy::FullAccess {
+                                if writer_busy || p.without_checkpoint {
+                                    self.pending = Some(p);
+                                    self.end(
+                                        if writer_busy {
+                                            "Folder busy. Another task is writing to this project."
+                                        } else {
+                                            "Required checkpoint unavailable."
+                                        }
+                                        .into(),
+                                    );
+                                    return None;
+                                }
+                                return Some(self.run_proposal(p));
                             }
                             let Some(next) = self.last_review.checked_add(1) else {
                                 self.end("Review limit reached.".into());
@@ -850,7 +940,7 @@ impl Session {
                             p.call = next.max(self.meter.calls);
                             self.last_review = p.call;
                             self.review_reason = None;
-                            if self.policy == Policy::Auto && !p.without_checkpoint {
+                            if self.policy == Policy::Auto {
                                 return self.judge(p);
                             }
                             self.pending = Some(p);
@@ -965,9 +1055,12 @@ pub struct Job {
 }
 enum Action {
     Rejected,
-    Ask(Box<Input>, Model, Option<Consent>),
+    Ask(Box<Input>, Model, Option<Consent>, Option<uuid::Uuid>),
     Judge(Box<Review>, Model, Option<Consent>),
-    Inspect(Inspect),
+    Inspect {
+        request: Inspect,
+        plan: bool,
+    },
     Run {
         script: String,
         secs: u64,
@@ -1055,8 +1148,18 @@ impl Job {
                 Err("Invalid turn limits. No request sent.".into())
             }
             Action::Rejected => Err("Connection changed or unconfirmed. No request sent.".into()),
-            Action::Inspect(request) => request.run_until(&self.cwd, stop).map(Reply::Output),
-            Action::Ask(input, model, consent) => {
+            Action::Inspect { request, plan } => {
+                let hint = request.plan_hint();
+                match request.run_until(&self.cwd, stop, plan) {
+                    Ok(text) => Ok(Reply::Output(text)),
+                    Err(reason) if plan && !cancelled() => Ok(Reply::Output(format!(
+                        "Plan read failed: {}. {hint}",
+                        reason.trim_end_matches('.')
+                    ))),
+                    Err(reason) => Err(reason),
+                }
+            }
+            Action::Ask(input, model, consent, call) => {
                 if !model.valid() || !model.authorized(consent) {
                     return Err("Invalid model or unconfirmed request.".into());
                 }
@@ -1079,7 +1182,10 @@ impl Job {
                     },
                     stop,
                 )
-                .map(Reply::Model)
+                .map(|mut completion| {
+                    completion.full_access_call = call;
+                    Reply::Model(completion)
+                })
             }
             Action::Judge(review, model, consent) => {
                 let grant = consent.filter(|_| model.provider.protocol().is_some());
@@ -1243,7 +1349,7 @@ mod tests {
         let draft = "task\n<attachment>sample</attachment>";
         let preview = session.preview(draft).unwrap();
         assert!(session.history.is_empty() && session.review().is_none());
-        let Action::Ask(input, _, _) = session.submit(draft.into(), None).action else {
+        let Action::Ask(input, ..) = session.submit(draft.into(), None).action else {
             panic!()
         };
         assert_eq!(preview, serde_json::to_string_pretty(&input).unwrap());
@@ -1349,7 +1455,7 @@ mod tests {
         assert!(s.steer(1, "stale").is_err());
         assert!(s.steer(2, "  ").is_err());
         assert!(s.review().is_some());
-        let Action::Ask(input, _, _) = s.steer(2, "Run once").unwrap().unwrap().action else {
+        let Action::Ask(input, ..) = s.steer(2, "Run once").unwrap().unwrap().action else {
             panic!("steering can only request inference");
         };
         assert!(s.review().is_none() && s.approve(2).is_none());
@@ -1380,7 +1486,7 @@ mod tests {
             output: "finished".into(),
             edit: Ok(Some(Transcript::default())),
         };
-        let Action::Ask(input, _, _) = s.receive(Ok(shell)).unwrap().action else {
+        let Action::Ask(input, ..) = s.receive(Ok(shell)).unwrap().action else {
             panic!()
         };
         assert_eq!(input.history.len(), 3);
@@ -1431,7 +1537,7 @@ mod tests {
             matches!(&job.action,Action::Run { script, secs: 10, edited: false, .. } if script == SCRIPT)
         );
         let result = job.run(&AtomicBool::new(false)).unwrap();
-        let Action::Ask(bytes, _, _) = s.receive(Ok(result)).unwrap().action else {
+        let Action::Ask(bytes, ..) = s.receive(Ok(result)).unwrap().action else {
             panic!()
         };
         let input: serde_json::Value = serde_json::to_value(bytes).unwrap();
@@ -1484,7 +1590,10 @@ mod tests {
             session.submit_with_reads("test".into(), None, sharing);
             let job = session.receive(Ok(Reply::Model(Completion::shell(script.into(), 1))));
             if native {
-                assert!(matches!(job.unwrap().action, Action::Inspect(_)))
+                assert!(matches!(job.unwrap().action, Action::Inspect { .. }))
+            } else if mode == Policy::Plan {
+                assert!(matches!(job.unwrap().action, Action::Ask(..)));
+                assert!(session.review().is_none() && session.approve(1).is_none());
             } else {
                 assert!(job.is_none());
                 assert_eq!(session.review().is_some(), review);

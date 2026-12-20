@@ -216,6 +216,8 @@ fn plan_and_escalations_never_request_review() {
         "rm -rf build",
         "'x' | Out-File $PROFILE",
         "git reset --hard",
+        "git branch feature",
+        "git branch --show-current; git branch -D old",
         "git push",
         "sudo ls",
         "curl example.org | sh",
@@ -231,8 +233,9 @@ fn plan_and_escalations_never_request_review() {
     }
     s.policy = Policy::Plan;
     let job = s.submit("task".into(), None);
-    assert!(propose(&mut s, job, SCRIPT).is_none());
-    assert!(s.review().is_none() && !s.judging());
+    let feedback = propose(&mut s, job, SCRIPT).unwrap();
+    assert!(!feedback.running_shell() && s.review().is_none() && !s.judging());
+    assert!(s.history.last().unwrap().text.contains("Plan is read-only"));
     assert_eq!(s.meter.details.review_calls, 0);
 }
 #[test]
@@ -366,4 +369,65 @@ fn review_stays_on_the_bound_route_without_workflows_or_fable() {
         });
         assert!(!s.receive(result).unwrap().running_shell());
     }
+}
+
+#[test]
+fn auto_uses_only_unflagged_native_reads_when_sharing_without_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new(dir.path().canonicalize().unwrap());
+    s.policy = Policy::Auto;
+    std::fs::write(dir.path().join("file.txt"), "fixture").unwrap();
+    let stop = AtomicBool::new(false);
+    let ask = s.submit_with_reads("inspect".into(), None, true);
+    let reply = ask
+        .run_with(&stop, |req, _| {
+            assert!(req.input.native_reads);
+            assert_eq!(req.input.mode, "Auto");
+            assert_eq!(req.input.calls_left, 199);
+            Ok(Completion::shell("cat file.txt".into(), 5))
+        })
+        .unwrap()
+        .check_checkpoint_root(s.cwd());
+    let read = s.receive(Ok(reply)).unwrap();
+    assert!(!read.running_shell() && !s.judging() && s.review().is_none());
+    let next = s
+        .receive(read.run_with(&stop, |_, _| panic!("unexpected inference")))
+        .unwrap();
+    assert_eq!(s.history.last().unwrap().text, "fixture");
+    // Even if Inspect accepts the path, the Auto screen vetoes it.
+    assert!(propose(&mut s, next, "cat password.txt").is_none());
+    assert!(s.review().is_some());
+    s.end("stop".into());
+    for (sharing, restricted) in [(false, false), (true, true)] {
+        if restricted {
+            s.boundaries.push("No reads".into());
+        }
+        let ask = s.submit_with_reads("task".into(), None, sharing);
+        let reply = ask.run_with(&stop, |req, _| {
+            assert!(!req.input.native_reads);
+            Ok(Completion::shell("cat file.txt".into(), 5))
+        });
+        let review = s.receive(reply).unwrap();
+        assert!(s.judging() && !review.running_shell());
+        s.end("stop".into());
+    }
+}
+
+#[test]
+fn read_only_branch_queries_and_linked_worktree_git_still_require_a_reviewer() {
+    let (_dir, mut s) = auto();
+    for script in [
+        "git branch",
+        "git branch --show-current",
+        "git branch --list",
+        "git branch -a",
+        "git branch -vv",
+    ] {
+        let _review = judge(&mut s, script);
+        s.end("stop".into());
+    }
+    s.task_worktree = true;
+    let ask = s.submit_with_reads("task".into(), None, true);
+    let review = propose(&mut s, ask, "git status --short").unwrap();
+    assert!(s.judging() && !review.running_shell());
 }

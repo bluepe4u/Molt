@@ -348,3 +348,90 @@ fn switching_modes_cannot_enable_a_late_proposal() {
         assert!(s.review().is_none() && s.approve(s.meter.calls).is_none());
     }
 }
+
+#[test]
+fn plan_can_recover_from_refusals_and_read_errors_then_explore_large_sources() {
+    use molt::agent::Policy;
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    let file = root.join("src/main.rs");
+    let contents = format!("{}struct Session;\n", "// padding\n".repeat(4000));
+    fs::write(&file, &contents).unwrap();
+    let mut s = session(&root);
+    s.policy = Policy::Plan;
+    let stop = AtomicBool::new(false);
+    let mut ask = s.submit("inspect the project".into(), None);
+    for (index, (command, expected)) in [
+        ("echo bad > marker.txt", "Not run. Plan is read-only"),
+        ("cat src/absent.rs", "Plan read failed"),
+        ("cat src/main.rs", "32 KiB"),
+        ("ls -la", "src/"),
+        ("find . -name '*.rs'", "main.rs"),
+        ("rg -n 'struct Session' src", "main.rs:4001:struct Session;"),
+        ("sed -n '4001,4001p' src/main.rs", "struct Session;"),
+        ("cat src/main.rs | head -100", "// padding"),
+        ("cat src/main.rs | tail -n 1", "struct Session;"),
+        ("git status", "Plan read failed"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let reply = ask.run_with(&stop, |req, _| {
+            assert!(req.input.native_reads && req.review.is_none());
+            assert_eq!(req.input.calls_left, 31 - index);
+            Ok(Completion::shell(command.into(), 10))
+        });
+        let job = s.receive(reply).unwrap();
+        assert!(!job.running_shell() && !s.judging() && s.review().is_none());
+        ask = if s.history.last().unwrap().role == Role::Command {
+            let result = job.run_with(&stop, |_, _| panic!("unexpected inference"));
+            s.receive(result).unwrap()
+        } else {
+            job
+        };
+        assert!(!ask.running_shell());
+        let result = s.history.last().unwrap();
+        assert!(
+            result.role == Role::Output && result.text.contains(expected),
+            "{command}: {}",
+            result.text
+        );
+        assert!(result.text.len() <= 32768);
+    }
+    let answer = ask.run_with(&stop, |req, _| {
+        assert_eq!(req.input.history.len(), 21);
+        Completion::answer("Plan ready".into())
+    });
+    assert!(s.receive(answer).is_none());
+    assert!(!root.join("marker.txt").exists());
+    assert_eq!(fs::read_to_string(file).unwrap(), contents);
+}
+
+#[test]
+fn plan_still_stops_on_cancellation_or_invalid_input() {
+    use molt::agent::Policy;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = session(&tmp.path().canonicalize().unwrap());
+    s.policy = Policy::Plan;
+    s.submit("inspect".into(), None);
+    let read = s
+        .receive(Ok(molt::agent::Reply::Model(Completion::shell(
+            "rg --files".into(),
+            2,
+        ))))
+        .unwrap();
+    assert!(s.receive(read.run(&AtomicBool::new(true))).is_none());
+    assert_eq!(s.history.last().unwrap().text, "Stopped");
+    s.submit("inspect".into(), None);
+    assert!(
+        s.receive(Ok(molt::agent::Reply::Model(Completion::shell(
+            "ls".into(),
+            0
+        ))))
+        .is_none()
+    );
+    assert!(s.history.last().unwrap().text.contains("invalid command"));
+    assert!(s.review().is_none());
+}

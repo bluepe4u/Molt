@@ -199,7 +199,9 @@ impl Molt {
         let welcome = self.blank_welcome_chat() && self.setup.blocked(model.provider).is_none();
         if welcome {
             let session = &mut self.chats[&self.active].session;
-            if session.model.provider != model.provider && session.policy == crate::Policy::Auto {
+            if (session.model.provider != model.provider && session.policy == crate::Policy::Auto)
+                || (session.model != model && session.policy == crate::Policy::FullAccess)
+            {
                 session.policy = crate::Policy::Manual;
             }
             session.model = model.clone();

@@ -333,6 +333,7 @@ fn git_is_read_only_and_does_not_launch_helpers() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     }
+    git(&root, &["branch", "fixture-branch"]);
     let index = root.join(".git/index");
     let original = fs::read(&index).unwrap();
     for (request, expected) in [
@@ -354,6 +355,23 @@ fn git_is_read_only_and_does_not_launch_helpers() {
         assert!(!root.join("marker").exists());
         assert_eq!(fs::read(&index).unwrap(), original);
     }
+    for (request, expected) in [
+        ("git branch", "fixture-branch"),
+        ("git branch -a", "fixture-branch"),
+        ("git branch --show-current", ""),
+        ("git status -sb", "## "),
+        ("git log --oneline -10", "initial"),
+        ("git log -1 --oneline", "initial"),
+    ] {
+        let result = Inspect::parse_plan(request).unwrap().run(&root).unwrap();
+        assert!(
+            !result.trim().is_empty() && result.contains(expected),
+            "{request}: {result}"
+        );
+        assert!(!result.contains("secret.txt"));
+        assert_eq!(fs::read(&index).unwrap(), original);
+        assert!(!root.join("marker").exists());
+    }
     fs::write(root.join("a.txt"), "🦀".repeat(15000)).unwrap();
     let out = answer(&root, "git diff");
     assert!(out.len() <= 32768 && out.ends_with("[output truncated]"));
@@ -370,4 +388,78 @@ fn git_is_read_only_and_does_not_launch_helpers() {
             .run(&root.join("nested"))
             .is_err()
     );
+}
+
+#[test]
+fn plan_discovery_and_search_stay_filtered_and_never_expand_the_shared_subset() {
+    let (_dir, root) = fixture();
+    for folder in ["src", "target", ".hidden", "node_modules", "my-secrets"] {
+        fs::create_dir(root.join(folder)).unwrap();
+        fs::write(root.join(folder).join("file.rs"), "A.b hello").unwrap();
+    }
+    for name in [
+        ".env",
+        "id_private.rs",
+        "credentials.rs",
+        "archive.bin",
+        "secret.md",
+    ] {
+        fs::write(root.join(name), "A.b hello").unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("src"), root.join("other")).unwrap();
+    let name = Path::new("src").join("file.rs");
+    let name = name.display();
+    for (script, expected) in [
+        ("rg --files", format!("{name}\n")),
+        ("rg --files -g '*.rs' src", format!("{name}\n")),
+        ("find . -type f -name 'file.*'", format!("{name}\n")),
+        ("find ./src -name '*.md'", String::new()),
+        ("rg -in 'a.b hello' .", format!("{name}:1:A.b hello\n")),
+        ("rg -n \"A.b\" src", format!("{name}:1:A.b hello\n")),
+        ("rg 'a.b' src", String::new()),
+        ("ls -la src", "file.rs".into()),
+        ("head -10 src/file.rs", "A.b hello".into()),
+    ] {
+        assert!(Inspect::parse(script).is_none(), "{script}");
+        assert_eq!(
+            Inspect::parse_plan(script).unwrap().run(&root).unwrap(),
+            expected,
+            "{script}"
+        );
+    }
+}
+
+#[test]
+fn plan_never_interprets_extra_arguments_or_script_fragments() {
+    for script in [
+        "ls -la ../",
+        "ls -la .git",
+        "ls -la; rm marker",
+        "ls -la > marker",
+        "rg --files --hidden",
+        "rg --files -g '../*'",
+        "rg --pre sh needle",
+        "rg -n needle | sh",
+        "rg -n \"$(pwd)\"",
+        "rg secret .env",
+        "rg needle ../src",
+        "rg -n x src && pwd",
+        "find . -delete",
+        "find . -name '*.rs' -exec sh {} ;",
+        "find / -type f",
+        "find . -name '*';pwd",
+        "cat a.rs | head -2 | sh",
+        "cat a.rs | tail -0",
+        "cat secret.txt | head -10",
+        "head -3 /etc/passwd",
+        "git branch feature",
+        "git branch -D main",
+        "git branch --show-current && git push",
+        "git status --porcelain -uall",
+        "git log --oneline -0",
+        "git log --oneline --output=x",
+    ] {
+        assert!(Inspect::parse_plan(script).is_none(), "{script}");
+    }
 }

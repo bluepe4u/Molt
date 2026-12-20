@@ -13,7 +13,8 @@ use std::{
 pub struct Query(Kind);
 #[derive(Debug)]
 enum Kind {
-    Status,
+    Status { branch: bool },
+    Branches { current: bool, all: bool },
     Diff { stat: bool, cached: bool },
     Log(usize),
     Show(String),
@@ -89,7 +90,7 @@ fn repository(root: &Path, stop: &AtomicBool) -> Result<(), String> {
 impl Query {
     pub(super) fn parse(args: &[&str]) -> Option<Self> {
         Some(Self(match args {
-            ["status", "--short"] => Kind::Status,
+            ["status", "--short"] => Kind::Status { branch: false },
             ["diff"]
             | ["diff", "--stat"]
             | ["diff", "--cached"]
@@ -100,6 +101,25 @@ impl Query {
             },
             ["log", "--oneline", "-n", n] => Kind::Log(number(n)?.min(1000)),
             ["show", "--stat", rev] if revision(rev) => Kind::Show(rev.to_string()),
+            _ => return None,
+        }))
+    }
+    pub(super) fn parse_plan(args: &[&str]) -> Option<Self> {
+        Some(Self(match args {
+            ["status"] | ["status", "-s"] => Kind::Status { branch: false },
+            ["status", "-sb"] | ["status", "--short", "-b" | "--branch"] => {
+                Kind::Status { branch: true }
+            }
+            ["branch"] | ["branch", "--list" | "--show-current" | "-a" | "--all"] => {
+                Kind::Branches {
+                    current: args.contains(&"--show-current"),
+                    all: args.contains(&"-a") || args.contains(&"--all"),
+                }
+            }
+            ["log", "--oneline"] => Kind::Log(20),
+            ["log", "--oneline", n] | ["log", n, "--oneline"] => {
+                Kind::Log(number(n.strip_prefix('-')?)?.min(1000))
+            }
             _ => return None,
         }))
     }
@@ -138,17 +158,28 @@ impl Query {
         for key in ["core.attributesFile", "core.excludesFile", "mailmap.file"] {
             cmd.arg("-c").arg(format!("{key}={null}"));
         }
-        let paths = !matches!(self.0, Kind::Log(_));
+        let paths = !matches!(self.0, Kind::Log(_) | Kind::Branches { .. });
+        let branch_query = matches!(self.0, Kind::Branches { .. });
         // status has no diff drivers and rejects diff-only flags.
         const DIFF: [&str; 3] = ["--no-ext-diff", "--no-textconv", "--ignore-submodules=all"];
         match self.0 {
-            Kind::Status => {
+            Kind::Branches { current, all } => {
+                cmd.arg("branch")
+                    .arg(if current { "--show-current" } else { "--list" });
+                if all {
+                    cmd.arg("--all");
+                }
+            }
+            Kind::Status { branch } => {
                 cmd.args([
                     "status",
                     "--short",
                     "--ignore-submodules=all",
                     "--no-renames",
                 ]);
+                if branch {
+                    cmd.arg("--branch");
+                }
             }
             Kind::Diff { stat, cached } => {
                 cmd.arg("diff").args(DIFF).arg("--no-renames");
@@ -177,7 +208,9 @@ impl Query {
                 .arg(format!("{rev}^{{commit}}"));
             }
         }
-        cmd.arg("--");
+        if !branch_query {
+            cmd.arg("--");
+        }
         if paths {
             // Exclude before diffing, including cached/deleted files and parents.
             for pattern in [

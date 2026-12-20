@@ -1,5 +1,6 @@
 //! Host-side answers to exact read requests. Never evaluate a command string.
 mod git;
+mod plan;
 use std::{
     fs,
     io::Read,
@@ -8,6 +9,7 @@ use std::{
 };
 
 const LIMIT: usize = 32 * 1024;
+const PLAN_SOURCE_LIMIT: usize = 1024 * 1024;
 const ENTRIES: usize = 1000;
 const TRUNCATED: &str = "\n[output truncated]";
 
@@ -27,6 +29,7 @@ pub enum Inspect {
     Read(PathBuf),
     Lines(PathBuf, Lines),
     Search(String, bool, PathBuf),
+    Find(PathBuf, Option<String>),
     Git(git::Query),
 }
 
@@ -129,14 +132,13 @@ fn build_dir(name: &str) -> bool {
     )
 }
 
-fn search(args: &str) -> Option<Inspect> {
-    let (ignore, args) = args
-        .strip_prefix("-i ")
-        .map_or((false, args), |s| (true, s));
-    // A single quoted literal is data, with no escaping or concatenation.
-    let (literal, scope) = if let Some(rest) = args.strip_prefix('\'') {
-        let (literal, tail) = rest.split_once('\'')?;
-        if literal.chars().any(char::is_control) {
+// Quoted search text is one literal, never evaluated or concatenated.
+fn literal_target(args: &str, double_quotes: bool) -> Option<(&str, Option<&str>)> {
+    let (literal, target) = if args.starts_with('\'') || (double_quotes && args.starts_with('"')) {
+        let (literal, tail) = args[1..].split_once(&args[..1])?;
+        if literal.chars().any(char::is_control)
+            || (args.starts_with('"') && literal.contains(['$', '`', '\\']))
+        {
             return None;
         }
         (
@@ -158,9 +160,14 @@ fn search(args: &str) -> Option<Inspect> {
         }
         (literal, parts.next())
     };
-    if literal.is_empty() || literal.starts_with('-') {
-        return None;
-    }
+    (!literal.is_empty() && !literal.starts_with('-')).then_some((literal, target))
+}
+
+fn search(args: &str) -> Option<Inspect> {
+    let (ignore, args) = args
+        .strip_prefix("-i ")
+        .map_or((false, args), |s| (true, s));
+    let (literal, scope) = literal_target(args, false)?;
     let scope = match scope {
         None => PathBuf::new(),
         Some(s) if !s.split('/').any(build_dir) => path(s, false).or_else(|| path(s, true))?,
@@ -198,9 +205,15 @@ impl Inspect {
         })
     }
     pub fn run(self, root: &Path) -> Result<String, String> {
-        self.run_until(root, &AtomicBool::new(false))
+        self.run_until(root, &AtomicBool::new(false), false)
     }
-    pub(crate) fn run_until(self, root: &Path, stop: &AtomicBool) -> Result<String, String> {
+    pub(crate) fn run_until(
+        self,
+        root: &Path,
+        stop: &AtomicBool,
+        plan: bool,
+    ) -> Result<String, String> {
+        let source_limit = if plan { PLAN_SOURCE_LIMIT } else { LIMIT };
         let mut output = match self {
             Self::Directory => root.display().to_string(),
             Self::List(path) => list(root, &path)?
@@ -211,7 +224,7 @@ impl Inspect {
                 .join("\n"),
             Self::Read(path) => read(root, &path, LIMIT)?,
             Self::Lines(path, selection) => {
-                let text = read(root, &path, LIMIT)?;
+                let text = read(root, &path, source_limit)?;
                 let lines = text.split_inclusive('\n');
                 match selection {
                     Lines::Range(a, b) => lines.take(b).skip(a.saturating_sub(1)).collect(),
@@ -221,7 +234,24 @@ impl Inspect {
                         .collect(),
                 }
             }
-            Self::Search(needle, ignore, path) => grep(root, path, needle, ignore, stop)?,
+            Self::Search(needle, ignore, path) => {
+                let needle = if ignore {
+                    needle.to_lowercase()
+                } else {
+                    needle
+                };
+                walk(
+                    root,
+                    path,
+                    Query::Text {
+                        needle,
+                        ignore,
+                        source_limit,
+                    },
+                    stop,
+                )?
+            }
+            Self::Find(path, glob) => walk(root, path, Query::Files(glob), stop)?,
             Self::Git(query) => query.run(root, stop)?,
         };
         if output.len() > LIMIT {
@@ -232,18 +262,18 @@ impl Inspect {
     }
 }
 
-fn grep(
-    root: &Path,
-    start: PathBuf,
-    needle: String,
-    ignore: bool,
-    stop: &AtomicBool,
-) -> Result<String, String> {
-    let needle = if ignore {
-        needle.to_lowercase()
-    } else {
-        needle
-    };
+enum Query {
+    Text {
+        needle: String,
+        ignore: bool,
+        source_limit: usize,
+    },
+    Files(Option<String>),
+}
+
+fn walk(root: &Path, start: PathBuf, query: Query, stop: &AtomicBool) -> Result<String, String> {
+    // Larger Plan sources must not multiply the aggregate scan budget.
+    let mut bytes_left = LIMIT * ENTRIES;
     let mut todo = vec![start];
     let mut output = String::new();
     let mut matches = 0;
@@ -283,23 +313,55 @@ fn grep(
         {
             return Err("Unsupported search target".into());
         }
-        let Ok(text) = read(root, &path, LIMIT) else {
-            continue;
+        let mut append = |row: String| {
+            if matches == 500 || output.len() + row.len() > LIMIT - TRUNCATED.len() {
+                output.push_str(TRUNCATED);
+                return false;
+            }
+            output.push_str(&row);
+            matches += 1;
+            true
         };
-        for (i, line) in text.lines().enumerate() {
-            let found = if ignore {
-                line.to_lowercase().contains(&needle)
-            } else {
-                line.contains(&needle)
-            };
-            if found {
-                let row = format!("{}:{}:{}\n", path.display(), i + 1, line);
-                if matches == 500 || output.len() + row.len() > LIMIT - TRUNCATED.len() {
-                    output.push_str(TRUNCATED);
-                    return Ok(output);
+        match &query {
+            Query::Files(glob) => {
+                let name = path.file_name().unwrap().to_string_lossy();
+                let matched = glob.as_ref().is_none_or(|g| match g.split_once('*') {
+                    Some((prefix, suffix)) => name
+                        .strip_prefix(prefix)
+                        .is_some_and(|rest| rest.ends_with(suffix)),
+                    None => name == *g,
+                });
+                if matched && !append(format!("{}\n", path.display())) {
+                    break;
                 }
-                output.push_str(&row);
-                matches += 1;
+            }
+            Query::Text {
+                needle,
+                ignore,
+                source_limit,
+            } => {
+                let size = full.metadata().map_err(|e| e.to_string())?.len();
+                if size > *source_limit as u64 {
+                    continue;
+                }
+                let Some(left) = bytes_left.checked_sub(size as usize) else {
+                    output.push_str(TRUNCATED);
+                    break;
+                };
+                bytes_left = left;
+                let Ok(text) = read(root, &path, size as usize) else {
+                    continue;
+                };
+                for (i, line) in text.lines().enumerate() {
+                    let found = if *ignore {
+                        line.to_lowercase().contains(needle)
+                    } else {
+                        line.contains(needle)
+                    };
+                    if found && !append(format!("{}:{}:{}\n", path.display(), i + 1, line)) {
+                        return Ok(output);
+                    }
+                }
             }
         }
     }

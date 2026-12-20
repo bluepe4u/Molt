@@ -2,7 +2,7 @@
 
 **More from your model. Less from your harness.**
 
-Molt is a minimal AI harness for frontier models, written in Rust. It gives the model **one shell tool**, a [short runtime description](src/prompt.txt), a usage meter and **control over its own working context**. The model decides how to solve the task. You choose whether to review each script yourself, delegate review in **Auto**, or work without shell execution.
+Molt is a minimal AI harness for frontier models, written in Rust. It gives the model **one shell tool**, a [short runtime description](src/prompt.txt), a usage meter and **control over its own working context**. The model decides how to solve the task. You choose whether to review each script yourself, delegate review in **Auto**, let **Full access** run commands unattended, or plan without shell execution.
 
 [Try the interactive demo](https://moltharness.dev/#demo) · [Watch the 40-second walkthrough](https://moltharness.dev/#walkthrough) · [Quick start](#quick-start) · [Run headless](#the-independent-harness) · [Website](https://moltharness.dev/)
 
@@ -26,7 +26,7 @@ Molt independently implements that approach. Instead of following a prescribed p
 
 - **A native Rust runtime.** The [harness](src/lib.rs) runs with or without the desktop. To simplify packaging and updates, Molt bundles the harness and desktop in one executable. There’s no Electron runtime or Python service to ship.
 - **A smaller desktop footprint.** In a [matched macOS arm64 idle test](docs/performance.md#idle-retest--selected-theme-pinned), Molt 0.7 development averaged **108 MiB** of summed RSS versus **494 MiB** for Freehand 0.1.5, including helper processes. This measures idle memory, not inference speed or cost.
-- **Review before execution.** Manual asks you to check each exact script and working directory, even on a repeat. Opt-in Auto delegates individual decisions to a separate reviewer. Approved scripts run with your permissions. [Review is not a sandbox.](#command-approvals)
+- **Choose the level of review.** Manual asks you to check each exact script and working directory, even on a repeat. Opt-in Auto delegates individual decisions to a separate reviewer. Full access runs commands with your permissions and no individual review. [Review is not a sandbox.](#command-approvals)
 
 > **0.8.0 · In development.** Build from source or [verify a native test package](docs/install.md). The macOS arm64 build has been tested locally. [CI](https://github.com/bluepe4u/Molt/actions) targets macOS, Windows and Linux. [Automated desktop interactions](docs/performance.md#desktop-qualification--07-development) passed on all three. Manual platform checks and live provider qualification remain open. CI packages are for testing, not signed releases.
 
@@ -38,6 +38,7 @@ Molt independently implements that approach. Instead of following a prescribed p
 | --- | --- | --- |
 | Keep working while a task runs | `⌘ Enter` / `Ctrl Enter` in a new chat | Send in the background and open a fresh composer in the same project. **Needs you** collects reviews, failures and unread replies. |
 | Change direction mid-task | **Steer** or **Queue** | Steer the current turn after command output, or queue a new turn for after the final answer. Neither button approves a command. |
+| Run a trusted task unattended | **Full access** in the composer | Confirm once for this chat. No per-command approvals or reviewer calls. |
 | Delegate routine command reviews | **Auto** in the composer | A separate reviewer can approve individual scripts. Flagged commands still come to you. [See an example](#how-auto-reviews-a-command). |
 | Compare two approaches | **Conversation menu → Fork conversation** | Start with the same accepted context and visible history. The fork shares the folder, not pending commands, billing consent or accumulated spend. |
 | Make changes in parallel | **Git → Worktrees** | Create a separate chat, branch and sibling checkout from a reviewed commit. Track approvals and running tasks across projects in **Activity**. |
@@ -45,7 +46,7 @@ Molt independently implements that approach. Instead of following a prescribed p
 | Undo one file, not a whole task | **Changes → Recovery** | Opt in before approving a script. Compare tracked text before and after, then restore a single file if it still matches the recorded result. |
 | Run a command myself | **Terminal** · `⌘ 3` / `Ctrl 3` | Review the exact command and directory, run it once and answer prompts. Return to a running process from **Activity**. Terminal output stays out of the chat. |
 | Preview a development server | **Preview → Open in browser** | Enter the port of an existing local server. Molt opens the loopback address in your default browser without starting a server itself. |
-| Keep a review read-only | **Plan** in the composer | Allow supported native project reads without shell execution. Choose **Chat only** to send no project data. |
+| Keep a review read-only | **Plan** in the composer | Allow supported native project reads without shell execution. Choose **Conversation menu → Chat only** to send no project data. |
 | Check what the model will see | **Settings → Context → Inspect input** | Inspect the working conversation and draft locally. The visible history can be longer than the working context. |
 | Check costs and limits | **Settings → Usage** | Compare reported usage, API estimates and the hypothetical API value of subscription calls. **Plan limits** shows provider observations separately. |
 | Keep a local copy | **Settings → Workspaces** | Export one conversation or save a manual backup. Recover chats into Trash without replacing the current workspace. These copies do **not** back up repository files. |
@@ -101,11 +102,11 @@ Prefer to start without commands? Choose **Plan**, attach a short text file with
 
 ## The independent harness
 
-Molt owns the loop, not the window or the model provider. It sends the working conversation, a [short runtime description](src/prompt.txt) and a meter. The model either answers or proposes one shell script. Molt validates each proposal and applies the [selected mode](#command-approvals). Supported native reads can return results without a shell. A script only runs after a decision for that exact call. There is no built-in planning strategy or automatic summarizer.
+Molt owns the loop, not the window or the model provider. It sends the working conversation, a [short runtime description](src/prompt.txt) and a meter. The model either answers or proposes one shell script. Molt validates each proposal and applies the [selected mode](#command-approvals). Supported native reads can return results without a shell. Full access runs validated scripts directly. Manual and Auto require a decision for each script. There is no built-in planning strategy or automatic summarizer.
 
 | Route | Who does what? |
 | --- | --- |
-| **Direct · Ollama** | Molt sends native chat messages and a single `shell` function to the local endpoint. Use a model supporting tools for Manual, Auto or Plan. Chat only sends no tool definition. Text that looks like JSON is still an answer. |
+| **Direct · Ollama** | Molt sends native chat messages and a single `shell` function to the local endpoint. Use a model supporting tools for Manual, Auto, Full access or Plan. Chat only sends no tool definition. Text that looks like JSON is still an answer. |
 | **Native API · [Direct HTTPS](docs/direct-api.md)** | Molt sends Anthropic Messages, OpenAI Responses or Gemini generateContent over verified HTTPS. A separate OS-stored API key and explicit per-turn confirmation are required. |
 | **Native API · [local gateway](docs/api-gateways.md)** | You supply a trusted gateway for upstream access. No subscription fallback; no OS-stored key is sent to a gateway. |
 | **Native subscription · ChatGPT** | Molt sends OpenAI Responses directly using your authorized plan and credits. It offers one native shell function, never a CLI or a text-to-command parser. |
@@ -163,7 +164,7 @@ Open **Settings → Models**, or choose **Manage models** in the picker or Go an
 | Gemini / Antigravity | Planned, subject to supported access | generateContent via direct HTTPS or gateway |
 | Ollama | Not required | Local Ollama server available |
 
-**API billing is separate.** Profiles send nothing when saved. Before each message, confirm the model and destination for that turn and its follow-ups. Shell scripts still need individual approval. The 48 [model profiles](src/provider/api/models.json) specify reasoning controls, context limits and text rates. Unknown model IDs use provider defaults. [Setup and live verification](docs/direct-api.md#verify-live) are separate from offline tests. No live cloud account has been verified for this build.
+**API billing is separate.** Profiles send nothing when saved. Before each message, confirm the model and destination for that turn and its follow-ups. Billing consent never changes command permissions. The 48 [model profiles](src/provider/api/models.json) specify reasoning controls, context limits and text rates. Unknown model IDs use provider defaults. [Setup and live verification](docs/direct-api.md#verify-live) are separate from offline tests. No live cloud account has been verified for this build.
 
 Eligibility and promotional credits depend on the provider and account. Old LM Studio history and drafts remain on disk, but that transport is retired. Start a new conversation and explicitly choose a supported provider; Molt does not forward old history.
 
@@ -189,18 +190,30 @@ Choose a mode with the shield button in the composer. The choice applies to this
 | --- | --- |
 | **Manual** · default | Share supported native reads when **Settings → General → Share project reads automatically** is on. Otherwise review every proposal. Every actual shell invocation needs a fresh **Run once** decision, even for an identical repeat. |
 | **Auto** · opt-in | Run a proposed script without asking you only after a separate reviewer approves that exact call. Enables checkpoints. Resets to Manual on restart and fork. |
-| **Plan** | Share supported native project reads, regardless of the Manual setting. No shell execution. |
-| **Chat only** | Use a separate draft and the current Chat only exchange, not prior project context, attachments or the project path. No tools. |
+| **Plan** | Explore files, search code and inspect Git without executing shell scripts or editing files. Native reads are shared regardless of the Manual setting. |
+| **Full access** · opt-in | Run commands directly as your user, including flagged scripts. No reviewer, personal prompts or Auto boundaries. Git is optional. |
 
-**No Git required.** If the selected folder has no `.git` entry, including a subfolder of a repository, checkpoints are unavailable. With checkpoints enabled, Molt tells you before you choose **Run once**. Even in Auto, you review each script yourself; Molt skips the reviewer call and does not initialize a repository.
+**For unattended work**, choose **Shield → Full access → Enable full access**. Check the folder and model first. The grant covers this conversation, including queued and background work. The highlighted shield stays visible. Switch back to Manual to revoke it. Changing models, forking, starting a new chat or restarting does not carry the grant over. Billing confirmations and message budgets still apply.
 
-Automatic sharing in Manual is **on for new desktop profiles, off on upgrade**. Old Ask and Auto inspect chats open in Manual; old Plan chats and the old startup option become Chat only. Switch back to a project-enabled mode to access a previously attached draft. Chat only starts fresh after restart or a project-enabled turn. The visible transcript stays intact.
+**Full access is not confined to the project.** A command can delete files, change system settings, run other software or send private data over the network. Use only with trusted inputs. Stop interrupts work but cannot undo it. Checkpoints are off by default in Full access. To require a partial backup, select **Require Git checkpoints before commands** when enabling access. Capture failure prevents execution.
+
+**Outside a Git root**, Auto requires personal review because checkpoints are unavailable. Full access works without a repository if checkpoints are off. Molt never initializes Git for you.
+
+**Chat only** is a privacy option in the conversation menu, not a command permission. Use it for an isolated question with no tools, attachments, project path or previous project context. Use the shield to return to project work.
+
+Automatic sharing is **on for new desktop profiles, off on upgrade**. It also applies to unflagged native reads in Auto when no **Auto boundaries** are set. Old Ask and Auto inspect chats open in Manual; old Plan chats and the old startup option become Chat only. Switch back to a project-enabled mode to access a previously attached draft. Chat only starts fresh after restart or a project-enabled turn. The visible transcript stays intact.
 
 [Native reads](docs/implementation.md#native-project-reads) include `pwd`, `ls`, `cat`, `head`, `tail`, a single `sed` line range, literal `grep` search, and selected Git status, diff, log and show requests. Molt answers exact forms without evaluating a shell script. File names are filtered, **not** file contents or commit messages. Use Chat only for sensitive projects.
 
+### How Plan explores a project
+
+Ask a question such as “Trace how this project loads settings and plan a migration.” The model uses the same `shell` tool, but Molt recognizes each supported request and returns the result **without starting a shell**. For example, the model could locate source files with `find . -name '*.rs'`, search with `rg -n 'struct Settings' src`, then read `sed -n '30,95p' src/settings.rs`. It can also inspect Git status, branches, diffs and recent commits at a self-contained Git root.
+
+These are limited forms, not arbitrary command execution. `ls -la` returns filtered names, `rg` searches literal text, and `cat file | head -100` selects lines directly. A read can return 32 KiB. Plan can search or select ranges from source files up to 1 MiB. If a request is unsupported or a read fails, the model gets an explanation and can try a different read within the same message budget. Molt never runs the rejected script.
+
 ### Message budgets
 
-In **Settings → General**, choose a call cap for each mode (1–1,000) and optionally an estimated dollar cap per message. Defaults are **32 calls** in Manual, Plan and Chat only, **200** in Auto. Auto reviews count toward the same total. Changes apply to new turns only. API confirmations show the caps for that message and its follow-ups. A limit never approves spending or scripts.
+In **Settings → General**, choose a call cap for each mode (1–1,000) and optionally an estimated dollar cap per message. Defaults are **32 calls** in Manual, Plan and Chat only, **200** in Auto and Full access (both use **Auto calls**). Auto reviews count toward the same total. Changes apply to new turns only. API confirmations show the caps for that message and its follow-ups. A limit never approves spending or scripts.
 
 Molt stops with a notice at the first cap, before another command or call. It checks reported list costs or estimated API prices **after** each call. If you set a dollar cap and a price is unavailable, Molt stops rather than assuming a free call. Plan comparisons aren't subscription charges. A single call can exceed the estimate; use provider controls for hard spending limits.
 
@@ -210,9 +223,9 @@ The model chooses **1–86,400 seconds** per proposed script. Review flags timeo
 
 Choose a reviewer for each connection in **Settings → Models → Auto reviewers**. In the conversation menu, use **Auto boundaries…** to describe limits such as “Keep changes local.” These are instructions to the reviewer, not a sandbox.
 
-1. **Molt checks the proposal first.** A flagged operation, such as a force push, goes straight to **Needs you**. Read the literal script and folder. Warning labels are hints and can miss hazards.
+1. **Molt checks the proposal first.** By default, a flagged operation, such as a force push, goes straight to **Needs you**. Read the literal script and folder. Warning labels are hints and can miss hazards.
 2. **A separate model reviews other proposals.** It receives your messages, boundaries, the exact script, shell, folder, timeout and worktree status. It does not receive file attachments, previous command output or the editable transcript. Reviews use the same connection and may cost extra.
-3. **An approval is good for one call.** At a Git root, Molt takes a [checkpoint](#recover-a-file-or-isolate-a-task) before running the script. If checkpoint capture fails, nothing runs. A reviewer refusal goes back to the agent with a reason and appears in **Activity → Blocked**. Missing or invalid verdicts require your decision. Three consecutive blocks or 20 total in a chat switch it to Manual.
+3. **An approval is good for one call.** At a Git root, Molt takes a [checkpoint](#recover-a-file-or-isolate-a-task) before running the script. If checkpoint capture fails, nothing runs. Reviewer refusals show **Not run** and the reason directly in chat. By default the agent gets that reason and can continue with other steps. Missing or invalid verdicts require your decision. Three consecutive blocks or 20 total in a chat switch it to Manual.
 
 ![Auto mode in the dark theme, showing the reviewer’s reason, the offline test command and its expanded output](docs/auto-approved.png)
 
@@ -250,7 +263,7 @@ Under **Settings → Workspaces**, when all jobs and reviews are idle:
 
 - **ChatGPT plan:** only **Continue with ChatGPT** starts sign-in. Molt opens OpenAI in your browser, listens briefly on `127.0.0.1` for the authorization callback, validates the signed identity and saves the connection in the OS credential store. Sign-in and renewal use `auth.openai.com`; catalog and inference use `api.openai.com`. No Codex files or accounts are imported.
 - **Direct API keys:** macOS Keychain, Windows Credential Manager or Linux Secret Service (requires an unlocked session keyring). Molt does not put API keys into chat snapshots, CLI arguments or gateway requests. [Credential storage and limitations](docs/direct-api.md#credential-storage).
-- **Model requests:** outside Chat only, the chosen provider receives the task, working directory, shell type, relevant conversation context, usage meter and any text you attach. Approved command results and native reads can include secrets. Check local servers’ upstream routing and retention settings, too.
+- **Model requests:** outside Chat only, the chosen provider receives the task, working directory, shell type, relevant conversation context, usage meter and any text you attach. Command results and native reads can include secrets. Check local servers’ upstream routing and retention settings, too.
 - **Workbench:** previewing a file or browsing a Git diff doesn't add it to the conversation. Choose **Add text to draft** to include a UTF-8 file up to 64 KiB. Review the draft before sending.
 - **Local history:** Molt stores drafts, settings, conversations and command output as **plaintext** in `~/.molt/sessions.json`. Upgrading from 0.2 also keeps a plaintext `sessions.pre-schema-1.json` backup. Neither settling nor moving to Trash deletes the underlying data. Only one window writes at a time. Neither running tasks nor approvals resume after restart.
 
@@ -319,7 +332,7 @@ A failed workspace action stays in its folder’s drawer. Read or select the ful
 | Symptom | Check |
 | --- | --- |
 | Executable not found | Molt searches absolute directories on `PATH` and `~/.local/bin`. Choose **Rescan tools** after installing `git` or `curl`. Restart if PATH changed. |
-| Auto keeps asking me to review | Check the reason above the script, the reviewer selected in **Settings → Models**, and whether another task is writing to the folder. Flagged scripts always require personal review. |
+| Auto keeps asking me to review | Check the reason above the script, the reviewer selected in **Settings → Models**, and whether another task is writing to the folder. For trusted tasks that need no command review, choose **Full access**. |
 | ChatGPT plan unavailable | In **Settings → Models → ChatGPT plan**, check the connection and plan model list. Unlock your OS credential store. Sign in again if requested. No API fallback. |
 | Local model list is empty | Check the server port, loaded model and `curl --version`. Check `ollama list` and select **List models** again. |
 | Direct HTTPS fails | Check the OS credential store, API account and model ID. [Run an isolated check](docs/direct-api.md#verify-live) only if you accept potential charges. |

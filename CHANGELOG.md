@@ -4,7 +4,11 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
-- Commands work in folders without Git even when checkpoints are enabled. Molt asks you to **Run once** without a checkpoint for each script, including in Auto.
+- **Plan** can now discover files with `find` or `rg --files`, search literal text with `rg`, inspect branches and recent Git history, and read selected lines from larger files. Unsupported requests and failed reads return guidance so the model can continue planning without running shell scripts.
+- **Full access** runs commands without individual approvals or reviewer calls after one explicit confirmation per chat. It includes flagged commands and works without Git. Checkpoints are optional. Model changes, forks and restarts reset access. API billing confirmations still apply.
+- The shield offers Plan, Manual, Auto and Full access. **Chat only** moved to the conversation menu for questions without project context or tools.
+- Auto uses supported native reads when sharing is on and no Auto boundaries are set. Read-only branch queries such as `git branch --show-current` can go to the reviewer instead of asking you. Reviewer refusals are visible directly in chat.
+- Commands work in folders without Git even when checkpoints are enabled in Manual and Auto. Molt asks you to **Run once** without a checkpoint for each script.
 - Projects stay visible when all their chats are in **Needs you**, **Working** or **Pinned**. Those chats now show their project name, and the folder’s **+** still starts a conversation there.
 - **Native subscriptions:** connect ChatGPT from **Settings → Models → ChatGPT plan**. Authorize Molt separately, list plan models and sign out without Codex. Progress is preview-only. Native calls go through the same command review as API models. Text resembling a shell request cannot start a command.
 - **Removed CLI inference:** existing Codex chats require the new sign-in. Claude Code, Fable subscription and Ultracode chats stay readable; start a new chat with an Anthropic API profile to use Claude. No credentials or billing routes migrate. New profiles start on GPT-6.2 Sol.
