@@ -23,7 +23,7 @@ impl Fake {
 
 fn fixture() -> (Molt, Context, Fake) {
     let ctx = Context::default();
-    let mut app = Molt::new(&ctx, std::env::temp_dir(), true);
+    let mut app = Molt::new(&ctx, Some(std::env::temp_dir()));
     app.splash = None;
     let fake = Fake::connect(&mut app, &ctx);
     fake.events.send(Event::Ready);
@@ -70,7 +70,7 @@ fn complete(app: &mut Molt, idx: usize, result: Result<Reply, String>) {
 #[test]
 fn off_until_permission_and_no_saved_permission_or_coalescing_state() {
     let ctx = Context::default();
-    let mut app = Molt::new(&ctx, std::env::temp_dir(), true);
+    let mut app = Molt::new(&ctx, Some(std::env::temp_dir()));
     app.splash = None;
     assert!(!app.prefs.notifications.enabled && app.notifications.channel.is_none());
     let fake = Fake::connect(&mut app, &ctx);

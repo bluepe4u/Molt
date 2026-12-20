@@ -205,3 +205,268 @@ fn missing_unknown_or_duplicate_native_calls_do_not_run() {
     assert!(matches!(reply, Ok(Reply::Model(_))));
     assert!(s.receive(reply).is_none() && s.review().is_none());
 }
+
+// Exercise the real request headers and streaming decoder on a disposable
+// listener. No token, credential store, project or external network.
+fn stream_reply(content_type: Option<&str>, body: String) -> Result<String, String> {
+    use std::{
+        io::{Read, Write},
+        net::{Ipv4Addr, TcpListener},
+    };
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let header = content_type.map_or(String::new(), |s| format!("Content-Type: {s}\r\n"));
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut request = Vec::new();
+        let mut buf = [0; 1024];
+        while !request.ends_with(b"\r\n\r\n") {
+            let n = socket.read(&mut buf).unwrap();
+            assert!(n > 0 && request.len() < 4096);
+            request.extend_from_slice(&buf[..n]);
+        }
+        let wire = String::from_utf8(request).unwrap().to_ascii_lowercase();
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        wire
+    });
+    let request = transport::client_builder()
+        .https_only(false)
+        .build()
+        .unwrap()
+        .post(format!("http://{addr}/v1/responses"));
+    let result = transport::execute(
+        request,
+        transport::Route::ChatGPT,
+        &AtomicBool::new(false),
+        Some(Arc::new(|_| {})),
+        None,
+        Limits::legacy(),
+    );
+    let wire = server.join().unwrap();
+    assert!(wire.contains("\r\naccept: text/event-stream\r\n"));
+    assert!(!wire.contains("authorization:"));
+    result
+}
+
+#[test]
+fn plan_uses_completed_events_even_if_the_content_type_is_wrong_or_missing() {
+    let answer = json!({"type":"message","role":"assistant","phase":"final_answer","status":"completed","content":[{"type":"output_text","text":"READY"}]});
+    for mime in [
+        None,
+        Some("text/plain; charset=utf-8"),
+        Some("application/json"),
+        Some("application/octet-stream"),
+        Some("text/event-stream"),
+    ] {
+        let terminal = json!({"type":"response.completed","response":completed(json!([answer]))});
+        let frame = stream_reply(mime, format!("data: {{\"type\":\"keepalive\"}}\n\nevent: response.completed\ndata: {terminal}\n\n")).unwrap();
+        assert_eq!(
+            decode(Protocol::OpenAI, &Model::default(), &frame)
+                .unwrap()
+                .result,
+            "READY"
+        );
+    }
+}
+
+#[test]
+fn plan_never_promotes_json_or_incomplete_streams_and_redacts_diagnostics() {
+    let call = completed(json!([tool()]));
+    for body in [
+        call.to_string(),
+        format!(
+            "data: {{\"type\":\"response.output_item.done\",\"item\":{}}}\n\n",
+            tool()
+        ),
+        "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"private\"}}}\n\n"
+            .into(),
+        "<html>private</html>".into(),
+        String::new(),
+    ] {
+        let error = stream_reply(Some("private/secret"), body).unwrap_err();
+        assert!(error.contains("HTTP 200"));
+        assert!(
+            !error.contains("private")
+                && !error.contains("secret")
+                && !error.contains("echo fixture")
+        );
+    }
+}
+
+#[test]
+fn plan_transport_exposes_only_classified_stream_errors_and_validated_calls() {
+    let terminal = json!({"type":"response.completed","response":completed(json!([tool()]))});
+    let frame = stream_reply(Some("application/json"), format!("data: {terminal}\n\n")).unwrap();
+    let c = decode(Protocol::OpenAI, &Model::default(), &frame).unwrap();
+    assert!(matches!(c.intent, Intent::Shell { .. }));
+    let failed = json!({"type":"response.failed", "response":{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"private"}}});
+    let err = stream_reply(None, format!("data: {failed}\n\n")).unwrap_err();
+    assert!(err.contains("usage limits") && !err.contains("private"));
+}
+
+#[test]
+fn plan_http_tool_review_and_follow_up_keep_the_original_call_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = Session::new(dir.path().into());
+    let stop = AtomicBool::new(false);
+    let job = session.submit("offline test".into(), None);
+    let infer = |job: crate::agent::Job, item: Value, follow_up: bool| {
+        job.run_with(&stop, |req, _| {
+            let wire: Value =
+                serde_json::from_slice(&encode(Protocol::OpenAI, req.model, &req, true)?.0)
+                    .unwrap();
+            assert_eq!(wire["stream"], true);
+            assert_eq!(wire["store"], false);
+            if follow_up {
+                let output = &wire["input"][2];
+                assert_eq!(output["type"], "function_call_output");
+                assert_eq!(output["call_id"], "call_fixture");
+                assert!(output["output"].as_str().unwrap().contains("fixture"));
+            }
+            let event = json!({"type":"response.completed","response":completed(json!([item]))});
+            let frame = stream_reply(Some("text/plain"), format!("data: {event}\n\n"))?;
+            decode(Protocol::OpenAI, req.model, &frame)
+        })
+    };
+    assert!(session.receive(infer(job, tool(), false)).is_none());
+    assert_eq!(session.review().unwrap().command, "echo fixture");
+    let shell = session.approve(1).unwrap();
+    assert!(session.approve(1).is_none());
+    let follow = session.receive(shell.run(&stop)).unwrap();
+    let answer = json!({"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Done"}]});
+    assert!(session.receive(infer(follow, answer, true)).is_none());
+    assert_eq!(session.history.last().unwrap().text, "Done");
+    assert!(session.review().is_none());
+}
+
+fn events(frames: &[Value]) -> String {
+    frames.iter().map(|v| format!("data: {v}\n\n")).collect()
+}
+
+#[test]
+fn plan_compact_completion_uses_only_done_items_not_the_preview() {
+    let message = json!({"type":"message","role":"assistant","id":"msg_1","phase":"final_answer","content":[{"type":"output_text","text":"READY-29"}]});
+    let done = json!({"type":"response.output_item.done","output_index":0,"item":message,"sequence_number":4});
+    let complete = json!({"type":"response.completed","response":{"id":"resp1","status":"completed","output":[],"usage":{"input_tokens":6,"output_tokens":3}},"sequence_number":5});
+    let mut body = events(&[
+        json!({"type":"response.created","response":{"id":"resp1"},"sequence_number":0}),
+        json!({"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message"},"sequence_number":1}),
+        json!({"type":"response.output_text.delta","delta":"preview only","sequence_number":2}),
+        json!({"type":"response.output_text.done","sequence_number":3}),
+        done.clone(),
+        complete.clone(),
+    ]);
+    let frame = stream_reply(None, body.clone()).unwrap();
+    let answer = decode(Protocol::OpenAI, &Model::default(), &frame).unwrap();
+    assert_eq!(answer.result, "READY-29");
+    assert_eq!(answer.usage.output_tokens, 3);
+    body.push_str(&events(&[
+        json!({"type":"response.metadata","sequence_number":0}),
+        json!({"type":"keepalive"}),
+    ]));
+    body.push_str("data: [DONE]\n\n");
+    assert!(stream_reply(None, body).is_ok());
+    let minimal = json!({"type":"response.completed","response":{"id":"resp1"}});
+    let frame = stream_reply(None, events(&[done.clone(), minimal])).unwrap();
+    let answer = decode(Protocol::OpenAI, &Model::default(), &frame).unwrap();
+    assert_eq!(answer.result, "READY-29");
+    assert!(answer.equivalent(&Model::default()).is_none());
+    let mut missing = complete.clone();
+    missing["response"]
+        .as_object_mut()
+        .unwrap()
+        .remove("output");
+    let frame = stream_reply(None, events(&[done.clone(), missing])).unwrap();
+    assert_eq!(
+        decode(Protocol::OpenAI, &Model::default(), &frame)
+            .unwrap()
+            .result,
+        "READY-29"
+    );
+    for frames in [
+        vec![done.clone()],
+        vec![complete.clone()],
+        vec![done.clone(), complete.clone(), complete.clone()],
+        vec![
+            done.clone(),
+            complete.clone(),
+            json!({"type":"response.failed"}),
+        ],
+        vec![
+            json!({"type":"response.output_text.delta","delta":"READY-29"}),
+            complete,
+        ],
+    ] {
+        assert!(stream_reply(None, events(&frames)).is_err());
+    }
+}
+
+#[test]
+fn compact_tool_results_require_complete_unambiguous_correlated_items() {
+    let mut call = tool();
+    call["id"] = "item1".into();
+    let added = json!({"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"item1"}});
+    let done = json!({"type":"response.output_item.done","output_index":0,"item":call});
+    let terminal = json!({"type":"response.completed","response":completed(json!([]))});
+    let run = |frames: &[Value]| {
+        let wire = stream_reply(None, events(frames))?;
+        decode(Protocol::OpenAI, &Model::default(), &wire)
+    };
+    let result = run(&[added.clone(), done.clone(), terminal.clone()]).unwrap();
+    assert!(matches!(result.intent, Intent::Shell { timeout_s: 3, .. }));
+    let mut wrong = done.clone();
+    wrong["item"]["id"] = "other".into();
+    let mut gap = done.clone();
+    gap["output_index"] = 1.into();
+    let mut other = terminal.clone();
+    other["response"]["output"] = json!([call]);
+    other["response"]["output"][0]["call_id"] = "wrong".into();
+    let mut cut = terminal.clone();
+    cut["response"]["status"] = "incomplete".into();
+    for frames in [
+        vec![done.clone(), cut],
+        vec![added.clone(), wrong, terminal.clone()],
+        vec![gap, terminal.clone()],
+        vec![done.clone(), done.clone(), terminal.clone()],
+        vec![added, terminal.clone()],
+        vec![done.clone(), other],
+        vec![done, terminal, json!({"type":"response.incomplete"})],
+    ] {
+        assert!(run(&frames).is_err());
+    }
+    let bad = events(&[
+        json!({"type":"response.output_text.delta","delta":"READY"}),
+        json!({"type":"private-event-name","message":"private-data"}),
+    ]);
+    let error = stream_reply(None, bad).unwrap_err();
+    assert!(error.contains("event 2: unsupported event type") && !error.contains("private"));
+}
+
+#[test]
+fn restart_chat_only_chatgpt_body_contains_the_same_exchange_in_parent_and_fork() {
+    for mut s in crate::provider::tests::restart_chats(Provider::OpenAI) {
+        let job = s.submit("first marker?".into(), None);
+        job.run_with(&AtomicBool::new(false), |req, _| {
+            let (body, _) = encode(Protocol::OpenAI, req.model, &req, true)?;
+            let wire:Value = serde_json::from_slice(&body).unwrap();
+            assert!(wire.get("tools").is_none());
+            let input = wire["input"].as_array().unwrap();
+            assert_eq!(input.len(), 7);
+            assert_eq!(&input[..6], json!([
+                {"role":"user","content":"offline task"}, {"role":"assistant","content":"FIRST-42"},
+                {"role":"user","content":"stopped travelogue"}, {"role":"user","content":"resume"},
+                {"role":"assistant","content":"RESUMED-54"}, {"role":"user","content":"first marker?"}
+            ]).as_array().unwrap());
+            assert!(req.input.memory.is_none() && req.input.cwd.is_empty() && !req.input.native_reads);
+            Completion::answer("FIRST-42".into())
+        }).unwrap();
+    }
+}

@@ -229,7 +229,7 @@ fn propose(session: &mut Session, script: &str) {
 fn two_chats_stop_one_restart_inspect_both_diffs_and_fork() {
     let f = Fixture::new();
     let ctx = Context::default();
-    let mut app = Molt::new(&ctx, f.root.clone(), true);
+    let mut app = Molt::new(&ctx, Some(f.root.clone()));
     app.store = Some(Store::open(&f.vault, ctx.clone()).unwrap().0);
     let head = projects::commit(&f.root).unwrap();
     for task in ["alpha", "beta"] {
@@ -350,7 +350,7 @@ fn interrupted_copy_is_durable_read_only_and_cannot_be_replaced() {
 fn inbox_settles_a_clean_task_only_after_merge_to_original_parent_or_cleanup() {
     let f = Fixture::new();
     let ctx = Context::default();
-    let mut app = Molt::new(&ctx, f.root.clone(), true);
+    let mut app = Molt::new(&ctx, Some(f.root.clone()));
     let parent = app.active;
     let base = projects::commit(&f.root).unwrap();
     let source = run(&f.root, &["symbolic-ref", "--short", "HEAD"]).unwrap();
@@ -396,4 +396,36 @@ fn inbox_settles_a_clean_task_only_after_merge_to_original_parent_or_cleanup() {
     assert!(app.chats[&task].settled && app.chats[&task].retired);
     assert!(app.chats[&pin].in_inbox() && app.chats[&pin].retired);
     assert_eq!(app.session().cwd(), f.root);
+}
+
+#[test]
+fn missing_paths_and_invalid_branch_names_have_actionable_messages() {
+    let f = Fixture::new();
+    for path in ["denied.txt", "plan-only-52.txt", "missing/nested.txt"] {
+        let Err(message) = query(&f.root, &View::Preview(path.into())) else {
+            panic!()
+        };
+        assert!(message.contains("not found in this project") && !message.contains("os error"));
+    }
+    assert!(branch_error("bad branch").unwrap().contains("hyphens"));
+    for name in [
+        "", "-option", "HEAD", "a..b", "hi?", "a//b", ".bad", "a/.bad", "a.lock/b", "a@{1}", "a.",
+        "a/", "a:b", "a\\b", "a\nb",
+    ] {
+        assert!(branch_error(name).is_some(), "{name}");
+    }
+    for name in ["deep-test", "feature/topic-2", "v0.8.0"] {
+        assert!(branch_error(name).is_none());
+        run(&f.root, &["check-ref-format", "--branch", name]).unwrap();
+    }
+    let action = Action::Git(vec!["switch".into(), "-c".into(), "deep-test".into()]);
+    let effect = Write::start(&Context::default(), f.root.clone(), None, action)
+        .finish()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(effect, Effect::Refresh(View::Branches)));
+    let Data::Text(branches) = query(&f.root, &View::Branches).unwrap() else {
+        panic!()
+    };
+    assert!(branches.lines().any(|line| line == "* deep-test"));
 }

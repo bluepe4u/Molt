@@ -273,10 +273,7 @@ pub fn plan_connection(
             if new {
                 vault::save(&vault::System, &account)?;
             }
-            let registration = login::authorize(&account, stop, open)?;
-            check(stop)?;
-            account.registration = Some(registration);
-            vault::save(&vault::System, &account)?;
+            login::authorize(&mut account, stop, open, &vault::System)?;
             "Signed in with ChatGPT · list models to check access"
         }
         PlanAction::SignOut => {

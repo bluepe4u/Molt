@@ -202,7 +202,31 @@ impl Responses {
             | "response.reasoning_summary_part.added"
             | "response.reasoning_summary_part.done"
             | "response.reasoning_summary_text.delta"
-            | "response.reasoning_summary_text.done" => (),
+            | "response.reasoning_summary_text.done"
+            | "response.reasoning_text.delta"
+            | "response.reasoning_text.done" => (),
+            "response.failed" => {
+                // Only fixed diagnostics cross into the transcript, never a
+                // provider-supplied code, message, parameter or request ID.
+                let hint = match v["response"]["error"]["code"].as_str() {
+                    Some("subscription_sharing_usage_limit_exceeded" | "rate_limit_exceeded") => {
+                        "response.failed: check plan usage limits and credits"
+                    }
+                    Some("subscription_sharing_usage_unavailable") => {
+                        "response.failed: could not check plan usage"
+                    }
+                    Some(
+                        "subscription_sharing_user_not_eligible"
+                        | "chatpass_v2_scope_not_authorized",
+                    ) => "response.failed: check account and workspace permissions",
+                    Some("subscription_sharing_unsupported_capability") => {
+                        "response.failed: unsupported model capability"
+                    }
+                    _ => "response.failed",
+                };
+                return Err(hint.into());
+            }
+            "response.incomplete" => return Err("response.incomplete".into()),
             "response.completed" => {
                 let r = v["response"].take();
                 if self.id.as_deref().is_some_and(|id| r["id"] != id) {

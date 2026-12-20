@@ -551,6 +551,56 @@ mod tests {
         );
     }
     #[test]
+    fn restart_chat_only_round_trips_parent_and_fork_through_the_desktop_store() {
+        use crate::provider::Consent;
+        for provider in [Provider::OpenAI, Provider::ClaudeCode] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().canonicalize().unwrap();
+            let ctx = Context::default();
+            let mut chat = Chat::new(dir.clone());
+            let grant = (provider == Provider::ClaudeCode).then_some(Consent::ClaudePlan);
+            chat.session.model = crate::Model::new(provider);
+            chat.session.policy = Policy::ChatOnly;
+            chat.session.submit("give a marker".into(), grant);
+            chat.session.receive(Ok(Reply::Model(
+                Completion::answer("CHAT-42".into()).unwrap(),
+            )));
+            chat.session.submit("travelogue".into(), grant);
+            chat.session.end("Stopped".into());
+            let mut fork = Chat::new(dir.clone());
+            fork.session = chat.session.fork().unwrap();
+            fork.session.submit("resume".into(), grant);
+            fork.session.receive(Ok(Reply::Model(
+                Completion::answer("FORK-47".into()).unwrap(),
+            )));
+            let mut saved = Snapshot {
+                chats: vec![chat, fork],
+                ..Default::default()
+            };
+            let before = saved
+                .chats
+                .iter()
+                .map(|c| c.session.preview("first marker?").unwrap())
+                .collect::<Vec<_>>();
+            assert!(
+                before[0].contains("CHAT-42")
+                    && before[0].contains("travelogue")
+                    && !before[0].contains("FORK-47")
+            );
+            assert!(before[1].contains("FORK-47"));
+            for _ in 0..2 {
+                let (store, _) = Store::open(&dir, ctx.clone()).unwrap();
+                store.finish(saved);
+                saved = load(&dir).unwrap();
+                for (c, expected) in saved.chats.iter().zip(&before) {
+                    assert_eq!(c.session.preview("first marker?").unwrap(), *expected);
+                    assert!(c.session.review().is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn restore_drafts_not_authority() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap();

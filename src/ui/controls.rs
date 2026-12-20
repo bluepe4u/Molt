@@ -13,17 +13,17 @@ pub(super) fn form_style(ui: &mut Ui) {
     let spacing = ui.spacing_mut();
     spacing.item_spacing = Vec2::splat(gap::SM);
     spacing.interact_size.y = gap::CONTROL;
-    spacing.button_padding = vec2(gap::MD, gap::XS);
+    spacing.button_padding = vec2(10., gap::XS);
 }
 
 pub(super) fn section(ui: &mut Ui, title: &str) {
     ui.add_space(gap::MD);
-    ui.label(RichText::new(title).font(bold(type_scale::LABEL)));
+    ui.label(RichText::new(title).size(type_scale::LABEL));
 }
 
 pub(super) fn back_header(ui: &mut Ui, title: &str) -> bool {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(title).font(bold(type_scale::LABEL)));
+        ui.label(RichText::new(title).size(type_scale::LABEL));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.button("Back").clicked()
         })
@@ -100,7 +100,7 @@ pub(super) fn switch(ui: &mut Ui, title: &str, on: &mut bool) {
         hit.mark_changed();
     }
     hit.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, hit.enabled(), *on, title));
-    let track = r.shrink2(vec2(0., gap::XS));
+    let track = r.shrink2(vec2(3., 6.));
     let fill = if *on { c.accent } else { c.hover };
     let edge = if hit.hovered() {
         c.ink
@@ -117,8 +117,8 @@ pub(super) fn switch(ui: &mut Ui, title: &str, on: &mut bool) {
         StrokeKind::Inside,
     );
     ui.painter().circle_filled(
-        track.center() + vec2(if *on { 9. } else { -9. }, 0.),
-        8.,
+        track.center() + vec2(if *on { 8. } else { -8. }, 0.),
+        6.,
         if *on { c.bg } else { c.muted },
     );
     focus_ring(ui, &hit);
@@ -156,7 +156,11 @@ impl Feedback {
             Self::Status => ("Status: ", c.ink),
         };
         let mut job = text::LayoutJob::default();
-        job.append(label, 0., TextFormat::simple(bold(type_scale::BODY), color));
+        job.append(
+            label,
+            0.,
+            TextFormat::simple(FontId::proportional(type_scale::BODY), color),
+        );
         job.append(
             message,
             0.,

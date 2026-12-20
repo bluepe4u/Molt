@@ -435,3 +435,111 @@ fn plan_still_stops_on_cancellation_or_invalid_input() {
     assert!(s.history.last().unwrap().text.contains("invalid command"));
     assert!(s.review().is_none());
 }
+
+#[test]
+fn live_forks_keep_the_current_exchange_with_or_without_a_stop() {
+    use molt::agent::Policy;
+    let dir = tempfile::tempdir().unwrap();
+    let stop = AtomicBool::new(false);
+    for mode in [Policy::ChatOnly, Policy::Manual] {
+        for interrupted in [true, false] {
+            let mut parent = session(dir.path());
+            let earlier = parent.submit("private project".into(), None);
+            parent.receive(
+                earlier.run_with(&stop, |_, _| Completion::answer("private result".into())),
+            );
+            parent.policy = mode;
+            if interrupted {
+                let stopped = parent.submit("interrupted".into(), None);
+                parent
+                    .receive(stopped.run_with(&AtomicBool::new(true), |_, _| panic!("cancelled")));
+            }
+            let job = parent.submit("give a marker".into(), None);
+            parent.receive(job.run_with(&stop, |_, _| Completion::answer("RESUMED-34".into())));
+            let mut fork = parent.fork().unwrap();
+            let preview = fork.preview("last marker?").unwrap();
+            assert!(
+                preview.contains("RESUMED-34"),
+                "{mode:?}, stop={interrupted}"
+            );
+            assert_eq!(preview.contains("private project"), mode == Policy::Manual);
+            assert_eq!(preview.contains("private result"), mode == Policy::Manual);
+            let job = fork.submit("last marker?".into(), None);
+            job.run_with(&stop, |req, _| {
+                let history = &req.input.history;
+                assert_eq!(history[history.len() - 2].text, "RESUMED-34");
+                assert!(history[history.len() - 2].role == Role::Assistant);
+                if mode == Policy::ChatOnly {
+                    assert!(req.input.cwd.is_empty() && req.input.memory.is_none());
+                    assert!(
+                        history
+                            .iter()
+                            .all(|e| matches!(e.role, Role::User | Role::Assistant)
+                                && !e.text.contains("private"))
+                    );
+                }
+                Completion::answer("ok".into())
+            })
+            .unwrap();
+            if mode == Policy::ChatOnly {
+                let mut loaded: Session =
+                    serde_json::from_slice(&serde_json::to_vec(&parent).unwrap()).unwrap();
+                loaded.restored().unwrap();
+                let new = loaded.fork().unwrap();
+                let resumed = new.preview("after restart").unwrap();
+                assert!(resumed.contains("RESUMED-34"));
+                assert!(!resumed.contains("private"));
+            }
+        }
+    }
+}
+
+#[test]
+fn legacy_or_invalid_chat_only_metadata_never_replays_project_messages() {
+    use molt::agent::Policy;
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path());
+    let stop = AtomicBool::new(false);
+    let task = s.submit_with_attachments("private".into(), "attachment", None);
+    s.receive(task.run_with(&stop, |_, _| Completion::answer("private answer".into())));
+    s.policy = Policy::ChatOnly;
+    let task = s.submit("chat prompt".into(), None);
+    s.receive(task.run_with(&stop, |_, _| Completion::answer("chat answer".into())));
+    let snapshot = serde_json::to_value(&s).unwrap();
+    for indices in [
+        None,
+        Some(json!([0, 1, 2, 3])),
+        Some(json!([1, 2, 3])),
+        Some(json!([2, 2])),
+        Some(json!([2, 42])),
+        Some(json!([2])),
+    ] {
+        let mut data = snapshot.clone();
+        if let Some(value) = indices {
+            data["chat_only_entries"] = value;
+        } else {
+            data.as_object_mut().unwrap().remove("chat_only_entries");
+        }
+        let mut loaded: Session = serde_json::from_str(&data.to_string()).unwrap();
+        loaded.restored().unwrap();
+        assert_eq!(loaded.chat_only_boundary(), Some(4));
+        assert_eq!(loaded.context_len(), 0);
+        let job = loaded.submit("new question".into(), None);
+        job.run_with(&stop, |req, _| {
+            assert_eq!(req.input.history.len(), 1);
+            assert_eq!(req.input.history[0].text, "new question");
+            Completion::answer("ok".into())
+        })
+        .unwrap();
+    }
+    s.policy = Policy::Plan;
+    let project = s.submit("project".into(), None);
+    s.receive(project.run_with(&stop, |_, _| Completion::answer("project result".into())));
+    s.policy = Policy::ChatOnly;
+    let mut loaded: Session = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+    loaded.restored().unwrap();
+    assert_eq!(loaded.chat_only_boundary(), Some(6));
+    let preview = loaded.preview("after a project turn").unwrap();
+    assert!(!preview.contains("chat answer") && !preview.contains("project result"));
+}

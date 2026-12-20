@@ -36,9 +36,11 @@ Keep the [Astro site](website/README.md) independent of the desktop build. Keep 
 
 ## Connection scope through 1.0
 
-Two hosted billing choices: a provider API key (including an explicitly configured native API gateway) or provider-authorized native subscription access. Ollama stays local. No subscription CLI fallback. Keep Claude Code, Studio and abandoned preview slots readable without dispatch. Do not add another subscription path without provider permission and an enforceable one-shell contract.
+Hosted routes use provider APIs or provider-authorized subscriptions. Ollama stays local. No subscription CLI fallback. The **Claude Code plan** route is the sole temporary CLI exception. Replace it when Anthropic provides a supported native user-plan bridge for Molt; require explicit migration and repeat the one-shell qualification. Keep legacy Claude, Studio and abandoned preview slots readable without dispatch. Do not add another subscription path without provider permission and an enforceable one-shell contract.
 
 ### 0.8 · Subscription access and first run
+
+Verify Chat only continuity in original and forked chats across Stop, normal quit and relaunch on both subscription routes. Compare actual next-input messages, not just the visible transcript. Check the fresh-start warning for older snapshots and exclusion of earlier project messages.
 
 Qualify OpenAI’s local open-source plan sign-in independently on all three targets: cancellation, key-store failures, reauthorization, renewal, plan model selection, native Responses and sign-out. Verify plan and keyed billing never cross. One identity per installation for now; switching workspaces needs explicit per-chat binding before enabling multiple accounts. Retain the [signed native packages and manual accessibility matrix](docs/qualification-08.md) as release gates.
 

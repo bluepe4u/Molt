@@ -354,8 +354,13 @@ fn review_stays_on_the_bound_route_without_workflows_or_fable() {
         }))
     {
         let (_dir, mut s) = auto();
-        s.model = Model::new(route).with_id("fixture");
+        s.model = if route == Provider::ClaudeCode {
+            Model::new(route)
+        } else {
+            Model::new(route).with_id("fixture")
+        };
         let consent = match route {
+            Provider::ClaudeCode => Some(Consent::ClaudePlan),
             Provider::Direct(p) => Some(Consent::Direct(p)),
             Provider::Api(g) => Some(Consent::Api(g)),
             _ => None,

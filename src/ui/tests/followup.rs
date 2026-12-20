@@ -5,7 +5,7 @@ use crate::{
 };
 use std::sync::{Arc, atomic::AtomicBool, mpsc};
 
-fn worker(app: &mut Molt, shell: bool) -> mpsc::Sender<Result<Reply, String>> {
+pub(super) fn worker(app: &mut Molt, shell: bool) -> mpsc::Sender<Result<Reply, String>> {
     let (tx, inbox) = mpsc::channel();
     app.workers.insert(
         app.active,

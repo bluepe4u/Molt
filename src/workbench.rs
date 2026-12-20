@@ -73,6 +73,29 @@ pub struct Workbench {
     filter: String,
     root: PathBuf,
 }
+// Mirror Git's branch syntax locally. Only the reviewed Git operation can
+// decide repository-specific questions such as an existing ref or lock.
+fn branch_error(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        Some("Enter a branch name.")
+    } else if name.contains(char::is_whitespace) {
+        Some("Replace spaces with hyphens, for example my-branch.")
+    } else if name.starts_with('-') || name == "HEAD" {
+        Some("Choose a name other than HEAD that doesn’t start with a hyphen.")
+    } else if name.contains(char::is_control)
+        || name.contains(['~', '^', ':', '?', '*', '[', '\\'])
+        || name.contains("..")
+        || name.contains("@{")
+        || name.ends_with('.')
+        || name
+            .split('/')
+            .any(|part| part.is_empty() || part.starts_with('.') || part.ends_with(".lock"))
+    {
+        Some("Invalid branch name. Try letters, numbers, hyphens and slashes, like feature/login.")
+    } else {
+        None
+    }
+}
 fn git(root: &Path, args: &[String]) -> Result<String, String> {
     invoke(root, args, None)
 }
@@ -228,7 +251,7 @@ impl Workbench {
     // On project entry, read just the small, regular HEAD file off-thread. A
     // worktree, detached HEAD or non-repository keeps the generic Git action.
     pub fn branch_hint(&mut self, ctx: &Context, root: &Path) {
-        if self.root.as_os_str().is_empty() {
+        if !root.as_os_str().is_empty() && self.root.as_os_str().is_empty() {
             self.root = root.to_owned();
             if !self.branch.is_empty() {
                 return;
@@ -277,6 +300,9 @@ impl Workbench {
         self.write_errors.contains_key(root)
     }
     pub fn show_view(&mut self, ctx: &Context, root: &Path, view: View) {
+        if root.as_os_str().is_empty() {
+            return;
+        }
         self.open = true;
         self.root = root.to_owned();
         self.view = view;
@@ -318,6 +344,18 @@ impl Workbench {
         if let Ok(Data::Status(branch, _)) = &data {
             self.branch_rx = None;
             self.branch = branch.split("...").next().unwrap_or_default().into();
+        } else if self.view == View::Branches
+            && let Ok(Data::Text(branches)) = &data
+        {
+            self.branch_rx = None;
+            self.branch = branches
+                .lines()
+                .find_map(|line| line.strip_prefix("* "))
+                .unwrap_or_default()
+                .into();
+            if self.new_branch == self.branch {
+                self.new_branch.clear();
+            }
         }
         self.rx = None;
         self.data = Some(data);
@@ -427,7 +465,7 @@ impl Workbench {
                             ui.painter(),
                             &self.branch,
                             ui.available_width(),
-                            art::bold(13.),
+                            FontId::proportional(13.),
                             c.ink,
                         ))
                         .on_hover_text(&self.branch);
@@ -486,7 +524,7 @@ impl Workbench {
                         ui.painter(),
                         &name,
                         ui.available_width(),
-                        art::bold(13.),
+                        FontId::proportional(13.),
                         c.ink,
                     ))
                     .on_hover_text(self.root.join(p).display().to_string());
@@ -554,7 +592,7 @@ impl Workbench {
                         ui.painter(),
                         branch,
                         ui.available_width() - count_width - 14.,
-                        art::bold(13.),
+                        FontId::proportional(13.),
                         c.ink,
                     ))
                     .on_hover_text(branch);
@@ -605,7 +643,7 @@ impl Workbench {
                 );
                 if ui
                     .add_enabled(
-                        !self.new_branch.is_empty() && !self.new_branch.starts_with('-'),
+                        branch_error(&self.new_branch).is_none(),
                         Button::new("Create"),
                     )
                     .clicked()
@@ -617,6 +655,11 @@ impl Workbench {
                     ]));
                 }
             });
+            if !self.new_branch.is_empty()
+                && let Some(error) = branch_error(&self.new_branch)
+            {
+                ui.colored_label(c.accent, error);
+            }
         }
         if !matches!(self.view, View::Web | View::Terminal) {
             ScrollArea::vertical()

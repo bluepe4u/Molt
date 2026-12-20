@@ -257,7 +257,7 @@ mod tests {
     #[test]
     fn idle_and_snooze_share_one_deadline_and_restore_without_authority() {
         let ctx = Context::default();
-        let mut app = Molt::new(&ctx, "fixture".into(), true);
+        let mut app = Molt::new(&ctx, Some("fixture".into()));
         let first = add(&mut app, "soon");
         let later = add(&mut app, "later");
         let quiet = add(&mut app, "quiet");
@@ -310,7 +310,7 @@ mod tests {
     #[test]
     fn pins_workers_and_reviews_block_entire_batch() {
         let ctx = Context::default();
-        let mut app = Molt::new(&ctx, "fixture".into(), true);
+        let mut app = Molt::new(&ctx, Some("fixture".into()));
         let idle = add(&mut app, "quiet");
         let other = add(&mut app, "protected");
         app.chats[&other].pinned = true;

@@ -6,6 +6,7 @@ use std::{path::PathBuf, sync::mpsc};
 
 #[derive(Default)]
 struct Tools {
+    claude: Option<PathBuf>,
     ollama: Option<PathBuf>,
     curl: Option<PathBuf>,
     git: Option<PathBuf>,
@@ -17,6 +18,7 @@ impl Tools {
         }
         let find = |tool| provider::executable(tool).ok();
         Self {
+            claude: find("claude"),
             ollama: find("ollama"),
             curl: find("curl"),
             git: find("git"),
@@ -53,7 +55,7 @@ impl Setup {
     }
     // This is local prerequisite evidence, not authentication or model access.
     pub(crate) fn blocked(&self, provider: Provider) -> Option<&'static str> {
-        if provider != Provider::Ollama {
+        if !matches!(provider, Provider::Ollama | Provider::ClaudeCode) {
             return None;
         }
         let Some(tools) = &self.tools else {
@@ -64,6 +66,9 @@ impl Setup {
             });
         };
         match provider {
+            Provider::ClaudeCode if tools.claude.is_none() => {
+                Some("Claude Code not found · Set up models")
+            }
             Provider::Ollama if tools.curl.is_none() => Some("curl not found · Set up models"),
             _ => None,
         }
@@ -94,6 +99,9 @@ impl Setup {
                 });
             } else {
                 let (name, url) = match provider {
+                    Provider::ClaudeCode => {
+                        ("Claude Code", "https://code.claude.com/docs/en/setup")
+                    }
                     Provider::Ollama => ("curl", "https://curl.se/download.html"),
                     _ => return,
                 };
@@ -117,6 +125,7 @@ impl Setup {
         self.first_run = true;
         self.tools = Some(Tools {
             curl: Some("fixture/curl".into()),
+            claude: Some("fixture/claude".into()),
             ..Default::default()
         });
     }
@@ -138,14 +147,14 @@ impl Molt {
             .show(&mut body, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Welcome to Molt").font(bold(14.)));
+                    ui.label(RichText::new("Welcome to Molt").size(14.));
                     ui.weak("Set up a model to chat, or browse files offline.");
                 });
                 ui.add_space(3.);
                 ui.horizontal(|ui| {
                     if ui
                         .add_sized(
-                            [126., 28.],
+                            [110., 28.],
                             panels::primary("Set up models", self.prefs.light),
                         )
                         .clicked()
@@ -153,11 +162,13 @@ impl Molt {
                         self.open_models();
                     }
                     if ui
-                        .add_sized([108., 28.], Button::new("Explore files"))
+                        .add_sized([96., 28.], Button::new("Explore files"))
                         .clicked()
                     {
-                        self.setup.first_run = false;
                         self.work(ui.ctx(), View::Files(Default::default()));
+                        if self.bench.open {
+                            self.setup.first_run = false;
+                        }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.add(Button::new("Not now").frame(false)).clicked() {
@@ -220,8 +231,8 @@ impl Molt {
     fn models_header(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.add_space(2.);
-            ui.image((self.brand_id(), Vec2::splat(36.)));
-            ui.label(RichText::new("Models").font(bold(type_scale::TITLE)));
+            ui.image((self.brand_id(), Vec2::splat(30.)));
+            ui.label(RichText::new("Models").size(type_scale::TITLE));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.setup.rescan(ui);
             });
@@ -236,6 +247,7 @@ impl Molt {
     pub(super) fn models(&mut self, ui: &mut Ui) {
         match self.overlay.models {
             ModelPage::ChatGPT(_) => self.chatgpt_settings(ui),
+            ModelPage::Claude(_) => self.claude_settings(ui),
             ModelPage::Direct(_) => self.direct_settings(ui),
             ModelPage::Gateway(_) => self.api_settings(ui),
             ModelPage::Choose { .. } => self.choose_default(ui),
@@ -256,11 +268,8 @@ impl Molt {
                 format!("{} · Unavailable. Choose a replacement.", model.label())
             };
             setting(ui, "Default for new chats", &summary, |ui| {
-                if ui.button("Change default").clicked() {
-                    self.overlay.models = ModelPage::Choose {
-                        model: model.clone(),
-                        provider_only: false,
-                    };
+                if self.overlay.model_choice_button(ui, "Change default") {
+                    self.overlay.models.choose(model.clone());
                 }
             });
         });
@@ -286,7 +295,7 @@ impl Molt {
             (_, Some(Err(_))) => "Listing failed".into(),
             _ => server.to_owned(),
         };
-        ui.label(RichText::new("Plans and local models").font(bold(type_scale::LABEL)));
+        ui.label(RichText::new("Plans and local models").size(type_scale::LABEL));
         group(ui, |ui| {
             if connection(
                 ui,
@@ -296,6 +305,22 @@ impl Molt {
                 Icon::Chat,
             ) {
                 self.overlay.models = ModelPage::ChatGPT(Default::default());
+            }
+            if connection(
+                ui,
+                "Claude Code plan",
+                "Subscription via the official CLI",
+                tools.map_or(
+                    if self.setup.failed {
+                        "Scan interrupted"
+                    } else {
+                        "Scanning…"
+                    },
+                    |t| cli(t.claude.is_some()),
+                ),
+                Icon::Chat,
+            ) {
+                self.overlay.models = ModelPage::Claude(Default::default());
             }
             if connection(
                 ui,
@@ -309,7 +334,7 @@ impl Molt {
         });
         ui.label(
             RichText::new("API access · Billed separately from subscriptions")
-                .font(bold(type_scale::LABEL)),
+                .size(type_scale::LABEL),
         );
         let profiles = &self.prefs.gateways;
         group(ui, |ui| {
@@ -345,26 +370,40 @@ impl Molt {
         self.reviewers(ui);
     }
 
+    pub(super) fn back_from_models(&mut self) -> bool {
+        if !matches!(
+            self.overlay.models,
+            ModelPage::Choose { .. } | ModelPage::ChatGPT(_) | ModelPage::Claude(_)
+        ) {
+            return false;
+        }
+        if let ModelPage::Choose { parent, .. } = std::mem::take(&mut self.overlay.models) {
+            self.overlay.models = *parent;
+            self.overlay.focus_model_choice = true;
+        }
+        let plan = self.picker.plan.take();
+        self.picker = Default::default();
+        if matches!(self.overlay.models, ModelPage::ChatGPT(_)) {
+            self.picker.plan = plan;
+        }
+        true
+    }
+
     fn choose_default(&mut self, ui: &mut Ui) {
-        let ModelPage::Choose {
-            model,
-            provider_only,
-        } = &self.overlay.models
-        else {
+        let ModelPage::Choose { model, parent } = &self.overlay.models else {
             return;
         };
         let mut model = model.clone();
-        let provider_only = *provider_only;
+        let provider_only = !matches!(**parent, ModelPage::Overview);
         if back_header(
             ui,
             if provider_only {
-                "ChatGPT plan"
+                model.provider.name()
             } else {
                 "Choose a default model"
             },
         ) {
-            self.overlay.models = ModelPage::Overview;
-            self.picker = Default::default();
+            self.back_from_models();
             return;
         }
         if self.setup.blocked(model.provider).is_some() {
@@ -408,11 +447,8 @@ impl Molt {
             .inner;
         if apply {
             self.setup_default(model);
-        } else {
-            self.overlay.models = ModelPage::Choose {
-                model,
-                provider_only,
-            };
+        } else if let ModelPage::Choose { model: staged, .. } = &mut self.overlay.models {
+            *staged = model;
         }
     }
 
@@ -475,12 +511,32 @@ pub(super) enum ModelPage {
     Overview,
     Choose {
         model: Model,
-        provider_only: bool,
+        parent: Box<ModelPage>,
     },
     Ollama,
     ChatGPT(chatgpt::Panel),
+    Claude(claude::Panel),
     Direct(direct::DirectForm),
     Gateway(settings::ApiForm),
+}
+
+impl Overlay {
+    pub(super) fn model_choice_button(&mut self, ui: &mut Ui, label: &str) -> bool {
+        let response = ui.button(label);
+        if std::mem::take(&mut self.focus_model_choice) {
+            response.request_focus();
+        }
+        response.clicked()
+    }
+}
+
+impl ModelPage {
+    // Keep the originating panel, including already checked subscription
+    // status, without running another check or committing the staged model.
+    pub(super) fn choose(&mut self, model: Model) {
+        let parent = Box::new(std::mem::take(self));
+        *self = Self::Choose { model, parent };
+    }
 }
 
 fn api_connection(
@@ -544,7 +600,7 @@ fn connection(ui: &mut Ui, title: &str, detail: &str, status: &str, glyph: Icon)
         r.left_center() + vec2(32., -9.),
         width,
         title,
-        bold(type_scale::BODY),
+        FontId::proportional(type_scale::BODY),
         c.ink,
     );
     line(

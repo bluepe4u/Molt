@@ -105,7 +105,7 @@ fn packaging_visual_baselines() {
             let ctx = Context::default();
             // Pin the window-button inset and composer shortcut on every runner.
             ctx.set_os(os::OperatingSystem::Mac);
-            let mut app = Molt::new(&ctx, "Harbor".into(), true);
+            let mut app = Molt::new(&ctx, (scene != "welcome").then(|| "Harbor".into()));
             app.splash = None;
             app.setup.missing_tools();
             app.prefs.reduced = true;
@@ -167,4 +167,69 @@ fn packaging_visual_baselines() {
         changes.is_empty(),
         "Review target/visual vs tests/visual: {changes:?}"
     );
+}
+
+// Exercise the actual painted glyphs and hit target together, independent of
+// native display scaling. Keep synthetic frames for manual comparison only.
+#[test]
+fn queue_review_handoff_keeps_the_painted_undo_button_in_place() {
+    let dir = Path::new("target/visual");
+    fs::create_dir_all(dir).unwrap();
+    for size in [vec2(810., 580.), vec2(1280., 840.)] {
+        let mut captures = Vec::new();
+        for review in [false, true] {
+            let ctx = Context::default();
+            let mut app = Molt::new(&ctx, Some("Harbor".into()));
+            app.splash = None;
+            app.setup.fixture();
+            app.prefs.reduced = true;
+            let chat = &mut app.chats[0];
+            chat.session.submit("Show the proposed check.".into(), None);
+            chat.queued = Some("Follow up later".into());
+            chat.draft = "東京 café 🦀".into();
+            let _worker = if review {
+                chat.session.receive(Ok(Reply::Model(Completion::shell(
+                    "echo REVIEW-90".into(),
+                    17,
+                ))));
+                None
+            } else {
+                Some(super::followup::worker(&mut app, false))
+            };
+            let mut output = FullOutput::default();
+            for _ in 0..6 {
+                output.append(ctx.run(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ctx| app.show(ctx),
+                ));
+            }
+            let label = bounds(&output, "Undo queue");
+            let image = render(&ctx, output, size);
+            let state = if review { "review" } else { "running" };
+            fs::write(
+                dir.join(format!("queue-{}-{state}.png", size.x)),
+                image.to_png_bytes().unwrap(),
+            )
+            .unwrap();
+            let mut pixels = vec![];
+            for y in label.top().floor() as usize..label.bottom().ceil() as usize {
+                let row = y * image.width as usize;
+                pixels.extend_from_slice(
+                    &image.rgba[(row + label.left().floor() as usize) * 4
+                        ..(row + label.right().ceil() as usize) * 4],
+                );
+            }
+            let (rgba, _) = pixels.as_chunks::<4>();
+            assert!(rgba.iter().any(|px| *px != rgba[0]));
+            captures.push((label, pixels));
+        }
+        assert_eq!(captures[0].0, captures[1].0);
+        assert!(
+            captures[0].1 == captures[1].1,
+            "Undo label changed on review arrival"
+        );
+    }
 }

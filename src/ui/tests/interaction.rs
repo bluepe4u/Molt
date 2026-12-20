@@ -856,6 +856,49 @@ fn empty_search_does_not_move_or_lose_focus_on_enter() {
 }
 
 #[test]
+fn folderless_welcome_is_ready_for_typing_without_project_controls() {
+    for size in [COMPACT, DESKTOP] {
+        let mut w = Window::new(size);
+        w.app = Molt::new(&w.ctx, None);
+        w.app.splash = None;
+        w.app.setup.fixture();
+        w.settle();
+        assert_eq!(w.focused(), "Message");
+        let frame = w.render(vec![]);
+        widget(&frame, "Open folder");
+        widget(&frame, "Approval mode: Chat only");
+        assert!(
+            !frame
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| {
+                    matches!(
+                        node.label(),
+                        Some("Attach project text" | "Git status and branches: Git")
+                    )
+                })
+        );
+        w.render(vec![Event::Text("No project needed".into())]);
+        let active = w.app.active;
+        w.click_button("Open folder");
+        w.press(Key::O, Modifiers::COMMAND);
+        w.press(Key::Num1, Modifiers::COMMAND);
+        assert_eq!(w.focused(), "Message");
+        assert_eq!(w.app.active, active);
+        assert!(!w.app.bench.open && w.app.dialog.is_none());
+        assert_eq!(w.app.chats[0].draft(), "No project needed");
+        w.press(Key::N, Modifiers::COMMAND);
+        assert_eq!(w.app.chats.len(), 2);
+        assert!(!w.app.session().has_project());
+        assert_eq!(w.app.session().policy, crate::Policy::ChatOnly);
+        assert!(w.app.dialog.is_none() && !w.app.bench.open);
+    }
+}
+
+#[test]
 fn packaging_first_run_without_providers() {
     for size in [COMPACT, DESKTOP, vec2(1920., 1080.)] {
         for light in [false, true] {
@@ -1419,5 +1462,130 @@ fn command_hints_wrap_without_changing_literal_review_or_decisions() {
         assert_eq!(bounds(&scrolled, "Run once"), run);
         w.click_button("Deny");
         assert!(w.app.session().review().is_none() && w.app.workers.is_empty());
+    }
+}
+
+#[test]
+fn ui06_unicode_draft_retains_text_and_uses_real_glyphs() {
+    let sample = "東京 café 🦀";
+    for size in [COMPACT, DESKTOP, vec2(1920., 1080.)] {
+        for light in [false, true] {
+            for (pt, reduced) in [(14, false), (16, true), (18, true)] {
+                let mut w = Window::new(size);
+                w.app.prefs.light = light;
+                w.app.prefs.font = pt;
+                w.app.prefs.reduced = reduced;
+                crate::art::style(&w.ctx, light);
+                w.app.chats[0].draft.clear();
+                w.press(Key::F6, Modifiers::NONE);
+                w.render(vec![Event::Paste(sample.into())]);
+                w.settle();
+                assert_eq!(w.app.chats[0].draft, sample);
+                let frame = w.render(vec![]);
+                bounds(&frame, sample);
+                for font in [
+                    layout::draft_font(pt),
+                    medium(pt as f32),
+                    FontId::monospace(13.),
+                ] {
+                    let missing: String = w.ctx.fonts_mut(|f| {
+                        sample
+                            .chars()
+                            .filter(|&ch| !f.has_glyph(&font, ch))
+                            .collect()
+                    });
+                    assert!(missing.is_empty(), "{font:?} missing {missing}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ui18_escape_from_plan_picker_preserves_settings_and_unsent_draft() {
+    for size in [COMPACT, DESKTOP] {
+        for light in [false, true] {
+            let mut w = Window::new(size);
+            w.app.prefs.light = light;
+            w.app.prefs.font = 18;
+            crate::art::style(&w.ctx, light);
+            let original = w.app.session().model.clone();
+            let default = w.app.prefs.model.clone();
+            w.app.open_models();
+            w.click_button("ChatGPT plan");
+            w.click_button("Choose model");
+            w.settle();
+            w.render(vec![Event::Text("Astra".into())]);
+            w.press(Key::Escape, Modifiers::NONE);
+            w.settle();
+            assert!(w.app.dialog == Some(Dialog::Settings) && w.app.page == Page::Models);
+            assert!(matches!(w.app.overlay.models, ModelPage::ChatGPT(_)));
+            assert_eq!(w.focused(), "Choose model");
+            w.click_button("Choose model");
+            w.click_button("Back");
+            assert!(matches!(w.app.overlay.models, ModelPage::ChatGPT(_)));
+            w.press(Key::Escape, Modifiers::NONE);
+            assert!(matches!(w.app.overlay.models, ModelPage::Overview));
+            w.click_button("Change default");
+            w.press(Key::Escape, Modifiers::NONE);
+            assert!(w.app.dialog == Some(Dialog::Settings));
+            assert!(matches!(w.app.overlay.models, ModelPage::Overview));
+            assert_eq!(w.focused(), "Change default");
+            w.press(Key::Escape, Modifiers::NONE);
+            w.restored();
+            assert_eq!(w.app.session().model, original);
+            assert_eq!(w.app.prefs.model, default);
+            assert!(w.app.session().history.is_empty() && w.app.workers.is_empty());
+        }
+    }
+}
+
+#[test]
+fn ui11_undo_queue_is_stable_when_a_review_arrives() {
+    for size in [COMPACT, DESKTOP] {
+        for timing in ["before", "across", "after"] {
+            let mut w = Window::new(size);
+            let chat = &mut w.app.chats[0];
+            chat.session.submit("request".into(), None);
+            chat.draft.clear();
+            chat.queued = Some("queued marker".into());
+            let tx = super::followup::worker(&mut w.app, false);
+            let undo = w.control("Undo queue");
+            let pos = undo.center();
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            w.render(vec![Event::PointerMoved(pos)]);
+            if timing != "after" {
+                w.render(vec![button(true)]);
+            }
+            if timing == "before" {
+                w.render(vec![button(false)]);
+            }
+            tx.send(Ok(Reply::Model(Completion::shell(
+                "echo fixture".into(),
+                17,
+            ))))
+            .unwrap();
+            w.settle();
+            if timing != "before" {
+                let now = w.control("Undo queue");
+                assert_eq!(undo, now, "{size:?} {timing}");
+                assert!(!w.control("Edit").intersects(undo));
+                if timing == "after" {
+                    w.render(vec![button(true)]);
+                }
+                w.render(vec![button(false)]);
+            }
+            w.settle();
+            assert!(w.app.workers.is_empty() && w.app.session().review().is_some());
+            assert_eq!(w.app.session().history.len(), 1);
+            bounds(&w.render(vec![]), "Run this command?");
+            assert!(w.app.chats[0].queued.is_none());
+            assert_eq!(w.app.chats[0].draft, "queued marker");
+        }
     }
 }

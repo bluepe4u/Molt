@@ -28,7 +28,7 @@ pub(super) fn replay(
 struct Frame {
     status: String,
     output: Vec<Item>,
-    usage: Counts,
+    usage: Option<Counts>,
     error: Option<Value>,
     incomplete_details: Option<Value>,
 }
@@ -141,7 +141,14 @@ pub(super) fn parse(model: &Model, text: &str) -> Result<Completion, String> {
     if items.next().is_some() {
         return Err(INVALID.into());
     }
-    let u = data.usage;
+    let Some(u) = data.usage else {
+        // A compact ChatGPT completion may omit usage. Leave it unpriced;
+        // never infer counts from the preview or relax API/tool validation.
+        if model.provider == Provider::OpenAI && matches!(reply.intent, Intent::Answer) {
+            return Ok(reply);
+        }
+        return Err(INVALID.into());
+    };
     reply.usage = Usage::inclusive(
         u.input_tokens,
         u.output_tokens,

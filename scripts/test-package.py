@@ -54,7 +54,7 @@ def desktop_smoke(binary):
         project.mkdir()
         env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), CFFIXED_USER_HOME=str(home),
                    MOLT_REDUCED_MOTION='1')
-        client = sp.Popen([binary, project], cwd=project, env=env)
+        client = sp.Popen([binary], cwd=project, env=env)
         try:
             if sys.platform == 'darwin':
                 tool = ['xcrun', 'swift', 'scripts/fixtures/window-macos.swift']
@@ -71,6 +71,8 @@ def desktop_smoke(binary):
         chat, = saved['data']['chats']
         check(saved['schema'] == 1 and not chat['draft'] and not chat['session']['history'],
               'unexpected first-run state')
+        check(chat['session']['cwd'] == '' and chat['session']['policy'] == 'ChatOnly',
+              'launch selected a folder without permission')
         check(not any(project.iterdir()), 'fresh project modified')
         print('PASS: installed desktop window, fresh profile and normal close')
 
@@ -128,7 +130,9 @@ def exercise(folder, tmp, *, signed=False):
                 installed = Path(f'/usr/share/icons/hicolor/{icon.stem}x{icon.stem}/apps/molt.png')
                 check(digest(icon) == digest(installed), 'wrong theme icon')
         check(digest(binary) == info['executable_sha256'], 'wrong executable')
-        for file in ['LICENSE', 'docs/install.md', 'assets/OFL.txt', 'assets/ebgaramond-OFL.txt', 'assets/playball-OFL.txt']:
+        for file in ['LICENSE', 'docs/install.md', 'assets/OFL.txt',
+                     'assets/ebgaramond-OFL.txt', 'assets/playball-OFL.txt',
+                     'assets/zen-OFL.txt', 'assets/notoemoji-OFL.txt']:
             check(digest(docs / Path(file).name) == digest(Path(file)), 'missing or altered notice')
         version = sp.check_output([binary, '--version'], timeout=10, text=True).strip()
         if sys.platform != 'win32':

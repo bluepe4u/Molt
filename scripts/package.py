@@ -30,7 +30,8 @@ def digest(path):
 def notices(dest):
     dest.mkdir(parents=True, exist_ok=True)
     for item in ['LICENSE', 'docs/install.md', 'assets/OFL.txt',
-                 'assets/ebgaramond-OFL.txt', 'assets/playball-OFL.txt']:
+                 'assets/ebgaramond-OFL.txt', 'assets/playball-OFL.txt',
+                 'assets/zen-OFL.txt', 'assets/notoemoji-OFL.txt']:
         shutil.copyfile(ROOT / item, dest / Path(item).name)
 
 
@@ -70,8 +71,8 @@ Name=Molt
 Icon=molt
 StartupWMClass=molt
 Keywords=Git;Coding;Assistant;
-Comment=Open a project in the Molt desktop
-Exec=/usr/bin/molt --choose-project
+Comment=Chat or work on a project in Molt
+Exec=/usr/bin/molt
 Terminal=false
 Categories=Development;
 ''')

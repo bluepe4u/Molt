@@ -2,6 +2,8 @@
 mod api;
 pub use api::{Gateway, KeyAction, Profile, Protocol, verify};
 pub use api::{PlanAction, PlanStatus, plan_connection};
+mod claude;
+pub use claude::{ClaudeAction, claude_connection};
 mod ollama;
 use crate::{
     agent::{Delta, Limits, Sink},
@@ -17,6 +19,8 @@ pub(crate) const REVIEW: &str = include_str!("review.txt");
 pub enum Provider {
     // The CLI connection is history-only. Keyed Anthropic models use Direct or Api.
     Claude,
+    // Temporary subscription-only route. Never revive the original text bridge.
+    ClaudeCode,
     // Preserves the existing ChatGPT conversation tag. Requires new plan authorization.
     #[default]
     OpenAI,
@@ -34,6 +38,7 @@ impl Provider {
     pub fn reviewer(self, id: Option<&str>) -> Option<Model> {
         let default = match self {
             Self::Claude => return None,
+            Self::ClaudeCode => "claude-haiku-5-5",
             Self::OpenAI => "gpt-6-luna",
             Self::Ollama => "qwen2.5-coder:7b",
             Self::Api(g) => g.protocol.default_reviewer(),
@@ -55,13 +60,14 @@ impl Provider {
             _ => None,
         }
     }
-    pub const ACTIVE: [Self; 2] = [Self::OpenAI, Self::Ollama];
+    pub const ACTIVE: [Self; 3] = [Self::OpenAI, Self::ClaudeCode, Self::Ollama];
     pub fn retired(self) -> bool {
         matches!(self, Self::Claude | Self::ChatGPT(_) | Self::Studio)
     }
     pub fn name(self) -> &'static str {
         match self {
             Self::Claude => "Claude Code",
+            Self::ClaudeCode => "Claude Code plan",
             Self::OpenAI => "ChatGPT plan",
             Self::ChatGPT(_) => "ChatGPT preview (retired)",
             Self::Ollama => "Ollama",
@@ -72,13 +78,13 @@ impl Provider {
     }
     pub fn heading(self) -> &'static str {
         match self {
-            Self::Claude => "Anthropic",
+            Self::Claude | Self::ClaudeCode => "Anthropic",
             _ => self.name(),
         }
     }
     fn models(self) -> &'static [Pin] {
         match self {
-            Self::Claude => CLAUDE,
+            Self::Claude | Self::ClaudeCode => CLAUDE,
             Self::OpenAI | Self::ChatGPT(_) => OPENAI,
             Self::Ollama | Self::Studio | Self::Api(_) | Self::Direct(_) => &[],
         }
@@ -91,6 +97,7 @@ impl Provider {
         };
         self.models()
             .iter()
+            .filter(move |m| self != Self::ClaudeCode || !m.0.contains("fable"))
             .map(|m| m.0)
             .chain(local.iter().copied())
     }
@@ -102,7 +109,10 @@ impl Provider {
     pub fn instructions(self) -> &'static str {
         match self {
             Self::Claude => {
-                "Claude Code text bridge retired. Choose an Anthropic API model with your own key."
+                "This legacy chat is read-only. Start a new chat with Claude Code plan or Anthropic API."
+            }
+            Self::ClaudeCode => {
+                "Open Settings → Models → Claude Code plan to check the official CLI and subscription."
             }
             Self::ChatGPT(_) => {
                 "Preview history only. Start a new chat with a supported connection."
@@ -216,6 +226,11 @@ impl Model {
                 .all(|c| c.is_ascii_alphanumeric() || "_.-:/@".contains(c))
     }
     pub fn valid(&self) -> bool {
+        if self.provider == Provider::ClaudeCode {
+            return !self.ultracode
+                && self.provider.catalog().any(|id| id == self.id)
+                && (self.effort == "auto" || self.efforts().contains(&self.effort.as_str()));
+        }
         if matches!(self.provider, Provider::ChatGPT(_) | Provider::OpenAI) {
             return api::valid_id(&self.id)
                 && !self.ultracode
@@ -592,6 +607,7 @@ pub fn discover_ollama() -> Result<Vec<String>, String> {
 /// A per-turn grant, never serialized with the model preference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Consent {
+    ClaudePlan,
     Api(Gateway),
     Direct(Protocol),
 }
@@ -599,6 +615,9 @@ impl Model {
     pub fn authorized(&self, grant: Option<Consent>) -> bool {
         if self.provider.retired() {
             return false;
+        }
+        if self.provider == Provider::ClaudeCode {
+            return self.valid() && grant == Some(Consent::ClaudePlan);
         }
         if let Provider::Api(gateway) = self.provider {
             return grant == Some(Consent::Api(gateway));
@@ -672,6 +691,7 @@ pub(crate) fn ask(
         return Err("Live providers disabled during tests".into());
     }
     match model.provider {
+        Provider::ClaudeCode => claude::ask(request, stop),
         Provider::Ollama => ollama::ask(request, stop, sink),
         Provider::OpenAI | Provider::Api(_) | Provider::Direct(_) => api::ask(request, stop, sink),
         Provider::Claude | Provider::ChatGPT(_) | Provider::Studio => {
@@ -683,6 +703,32 @@ pub(crate) fn ask(
 #[cfg(test)]
 mod tests {
     use super::*;
+    pub(super) fn restart_chats(provider: Provider) -> [crate::agent::Session; 2] {
+        use crate::agent::{Policy, Reply, Session};
+        let mut parent = Session::new(std::env::temp_dir());
+        parent.model = Model::new(provider);
+        let grant = (provider == Provider::ClaudeCode).then_some(Consent::ClaudePlan);
+        let answer = |s: &mut Session, text: &str| {
+            s.receive(Ok(Reply::Model(Completion::answer(text.into()).unwrap())));
+        };
+        parent.submit_with_attachments("private project".into(), "private attachment", grant);
+        answer(&mut parent, "private reply");
+        parent.policy = Policy::ChatOnly;
+        parent.submit("offline task".into(), grant);
+        answer(&mut parent, "FIRST-42");
+        parent.submit("stopped travelogue".into(), grant);
+        parent.end("Stopped".into());
+        parent.submit("resume".into(), grant);
+        answer(&mut parent, "RESUMED-54");
+        let fork = parent.fork().unwrap();
+        [parent, fork].map(|s| {
+            let mut restored: Session =
+                serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+            restored.restored().unwrap();
+            restored
+        })
+    }
+
     #[test]
     fn discovery_skips_relative_paths_directories_and_non_executables() {
         let root = tempfile::tempdir().unwrap();

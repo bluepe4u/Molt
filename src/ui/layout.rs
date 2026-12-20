@@ -2,6 +2,7 @@
 //! of the room left by the drawer, so growing the window restores navigation.
 use super::*;
 
+pub(super) const FOLLOWUP_HEIGHT: f32 = 36.;
 pub(super) const DRAWER_FRACTION: f32 = 0.42;
 
 pub(super) fn sidebar_width(width: f32, drawer: bool, preference: Option<bool>) -> f32 {

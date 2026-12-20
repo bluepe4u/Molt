@@ -41,12 +41,7 @@ impl Molt {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.;
                     let button = |ui: &mut Ui, enabled, label: &str| {
-                        ui.add_enabled(
-                            enabled,
-                            Button::new(RichText::new(label).font(bold(13.)))
-                                .corner_radius(8.)
-                                .min_size(vec2(68., 28.)),
-                        )
+                        ui.add_enabled(enabled, Button::new(label).min_size(vec2(68., 28.)))
                     };
                     if confirm {
                         send = button(ui, ready, "Confirm queued…").clicked();
@@ -63,9 +58,16 @@ impl Molt {
                         steer = button(ui, can_steer, "Steer").on_hover_text(tip).clicked();
                     }
                     if let Some(text) = queued {
-                        queue = button(ui, enabled, "Undo queue")
-                            .on_hover_text(text)
-                            .clicked();
+                        // This action still targets the same queued message
+                        // when a worker hands off to a personal review. Other
+                        // controls must retain their per-call identities.
+                        queue = ui
+                            .scope_builder(UiBuilder::new().id(("undo-queue", id)), |ui| {
+                                button(ui, enabled, "Undo queue")
+                                    .on_hover_text(text)
+                                    .clicked()
+                            })
+                            .inner;
                     } else {
                         queue = button(ui, can_queue, "Queue")
                             .on_hover_text("Send as a new turn after the final answer (Enter).")

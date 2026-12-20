@@ -73,7 +73,11 @@ impl Action {
             Self::Git(args) => {
                 repository(root)?;
                 git(root, &args)?;
-                View::Changes
+                if args.first().is_some_and(|a| a == "switch") {
+                    View::Branches
+                } else {
+                    View::Changes
+                }
             }
             Self::Hunk(h) => {
                 repository(root)?;
@@ -110,7 +114,7 @@ pub(crate) struct Write {
     handle: thread::JoinHandle<()>,
 }
 pub(crate) fn overlaps(a: &Path, b: &Path) -> bool {
-    a.starts_with(b) || b.starts_with(a)
+    !a.as_os_str().is_empty() && !b.as_os_str().is_empty() && (a.starts_with(b) || b.starts_with(a))
 }
 impl Write {
     pub fn touches(&self, path: &Path) -> bool {

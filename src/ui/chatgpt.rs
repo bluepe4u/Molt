@@ -58,7 +58,7 @@ impl Panel {
 impl Molt {
     pub(super) fn chatgpt_settings(&mut self, ui: &mut Ui) {
         if back_header(ui, "ChatGPT plan") {
-            self.overlay.models = ModelPage::Overview;
+            self.back_from_models();
             return;
         }
         ui.label("Use your ChatGPT plan and credits with Molt’s native shell proposals. No Codex installation, API key or billing fallback.");
@@ -74,7 +74,7 @@ impl Molt {
             match pending.rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {
                     ui.label(match pending.action {
-                        PlanAction::SignIn => "Finish signing in with ChatGPT in your browser…",
+                        PlanAction::SignIn => "Waiting for browser sign-in and verification…",
                         PlanAction::Check => "Checking saved connection…",
                         PlanAction::SignOut => "Signing out…",
                         PlanAction::Models => "Listing plan models…",
@@ -102,10 +102,24 @@ impl Molt {
                     panel.connected = None;
                 }
             }
+            if pending.action == PlanAction::SignIn && !ui.input(|i| i.focused) {
+                ui.ctx()
+                    .send_viewport_cmd(ViewportCommand::Minimized(false));
+                ui.ctx().send_viewport_cmd(ViewportCommand::Focus);
+                #[cfg(target_os = "linux")]
+                ui.ctx()
+                    .send_viewport_cmd(ViewportCommand::RequestUserAttention(
+                        UserAttentionType::Informational,
+                    ));
+            }
             panel.pending = None;
         }
         if !panel.notice.is_empty() {
-            ui.label(&panel.notice);
+            if panel.connected.is_none() {
+                ui.colored_label(ui.visuals().error_fg_color, &panel.notice);
+            } else {
+                ui.label(&panel.notice);
+            }
         }
         ui.horizontal_wrapped(|ui| {
             if ui.button("Check sign-in").clicked() {
@@ -127,10 +141,7 @@ impl Molt {
                 panel.start(ui.ctx(), PlanAction::SignIn);
             }
         });
-        if ui
-            .add_enabled(panel.pending.is_none(), Button::new("Choose model"))
-            .clicked()
-        {
+        if panel.pending.is_none() && self.overlay.model_choice_button(ui, "Choose model") {
             let mut model = if self.prefs.model.provider == Provider::OpenAI {
                 self.prefs.model.clone()
             } else {
@@ -142,10 +153,7 @@ impl Molt {
             {
                 model = model.with_id(id);
             }
-            self.overlay.models = ModelPage::Choose {
-                model,
-                provider_only: true,
-            };
+            self.overlay.models.choose(model);
         }
     }
 }

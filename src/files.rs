@@ -378,6 +378,17 @@ fn linked(meta: &fs::Metadata) -> bool {
     }
     meta.is_symlink()
 }
+fn access_error(error: std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => {
+            "Path not found in this project. It may have moved or never been created.".into()
+        }
+        std::io::ErrorKind::PermissionDenied => {
+            "Cannot open this project path. Check file permissions.".into()
+        }
+        _ => error.to_string(),
+    }
+}
 fn checked(root: &Path, path: &Path) -> Result<PathBuf, String> {
     if root.canonicalize().as_deref().ok() != Some(root) {
         return Err("Project moved or unavailable. Reopen it first.".into());
@@ -388,16 +399,12 @@ fn checked(root: &Path, path: &Path) -> Result<PathBuf, String> {
             return Err("Not a project path".into());
         };
         full.push(name);
-        let meta = fs::symlink_metadata(&full).map_err(|e| e.to_string())?;
+        let meta = fs::symlink_metadata(&full).map_err(access_error)?;
         if linked(&meta) || !(meta.is_dir() || meta.is_file()) {
             return Err("Only regular project files and directories are supported.".into());
         }
     }
-    if !full
-        .canonicalize()
-        .map_err(|e| e.to_string())?
-        .starts_with(root)
-    {
+    if !full.canonicalize().map_err(access_error)?.starts_with(root) {
         return Err("Outside this project".into());
     }
     Ok(full)
@@ -408,12 +415,13 @@ fn checked(root: &Path, path: &Path) -> Result<PathBuf, String> {
 fn open_checked(root: &Path, path: &Path) -> Result<fs::File, String> {
     use rustix::fs::{Mode, OFlags, open, openat};
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let mut fd = open(root, flags | OFlags::DIRECTORY, Mode::empty()).map_err(|e| e.to_string())?;
+    let mut fd =
+        open(root, flags | OFlags::DIRECTORY, Mode::empty()).map_err(|e| access_error(e.into()))?;
     for part in path.components() {
         let Component::Normal(name) = part else {
             return Err("Not a project path".into());
         };
-        fd = openat(&fd, name, flags, Mode::empty()).map_err(|e| e.to_string())?;
+        fd = openat(&fd, name, flags, Mode::empty()).map_err(|e| access_error(e.into()))?;
     }
     Ok(fd.into())
 }
@@ -481,7 +489,7 @@ pub fn read(root: &Path, path: &Path, limit: usize) -> Result<String, String> {
             .read(true)
             .custom_flags(0x00200000) // FILE_FLAG_OPEN_REPARSE_POINT
             .open(full)
-            .map_err(|e| e.to_string())?
+            .map_err(access_error)?
     };
     let meta = file.metadata().map_err(|e| e.to_string())?;
     if linked(&meta) || !meta.is_file() {
