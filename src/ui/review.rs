@@ -87,6 +87,12 @@ impl Molt {
                             .color(c.accent),
                     );
                 }
+                if request.without_checkpoint {
+                    ui.colored_label(
+                        c.accent,
+                        "This folder isn’t a Git root. No checkpoint will be saved.",
+                    );
+                }
                 if let Some(reason) = chat.session.review_reason() {
                     ui.add(
                         Label::new(RichText::new(format!("Needs you · {reason}")).color(c.accent))
@@ -177,6 +183,8 @@ impl Molt {
                         "Folder busy · wait for writer."
                     } else if !readable {
                         "Unsupported characters. Run disabled."
+                    } else if request.without_checkpoint {
+                        "No checkpoint · output shared."
                     } else if chat.checkpoint {
                         "Checkpoint on · output shared."
                     } else {

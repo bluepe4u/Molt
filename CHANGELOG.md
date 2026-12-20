@@ -4,6 +4,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+- Commands work in folders without Git even when checkpoints are enabled. Molt asks you to **Run once** without a checkpoint for each script, including in Auto.
 - Projects stay visible when all their chats are in **Needs you**, **Working** or **Pinned**. Those chats now show their project name, and the folder’s **+** still starts a conversation there.
 - **Native subscriptions:** connect ChatGPT from **Settings → Models → ChatGPT plan**. Authorize Molt separately, list plan models and sign out without Codex. Progress is preview-only. Native calls go through the same command review as API models. Text resembling a shell request cannot start a command.
 - **Removed CLI inference:** existing Codex chats require the new sign-in. Claude Code, Fable subscription and Ultracode chats stay readable; start a new chat with an Anthropic API profile to use Claude. No credentials or billing routes migrate. New profiles start on GPT-6.2 Sol.

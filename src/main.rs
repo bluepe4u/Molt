@@ -683,7 +683,11 @@ impl Molt {
         let flag = stop.clone();
         let ctx = ctx.clone();
         let chat = &self.chats[&id];
-        let protected = shell && (chat.checkpoint || chat.session.policy == Policy::Auto);
+        let checkpoints = chat.checkpoint || chat.session.policy == Policy::Auto;
+        let chat_worktree = chat.tree.is_some();
+        let check_folder = checkpoints
+            && !chat_worktree
+            && matches!(chat.session.policy, Policy::Manual | Policy::Auto);
         let root = chat.session.cwd().to_owned();
         let vault = self.store.as_ref().map(|s| s.root.clone());
         // Never put the user's first prompt (the implicit chat title) in the file journal.
@@ -696,7 +700,12 @@ impl Molt {
         );
         let handle = thread::spawn(move || {
             let result = (|| {
-                let checkpoint = if protected {
+                let checkpoint = if job.reviewed_without_checkpoint() {
+                    if chat_worktree || !files::plain_folder(&root) {
+                        return Err("Command not run. Folder changed since review.".into());
+                    }
+                    None
+                } else if shell && checkpoints {
                     Some(
                         workbench::Capture::begin(
                             &root,
@@ -724,7 +733,11 @@ impl Molt {
                         format!("Command may have changed files. Checkpoint unavailable: {e}")
                     })?;
                 }
-                result
+                if check_folder {
+                    result.map(|reply| reply.check_checkpoint_root(&root))
+                } else {
+                    result
+                }
             })();
             let _ = tx.send(result);
             ctx.request_repaint();

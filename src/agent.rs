@@ -36,6 +36,9 @@ pub struct Proposal {
     pub call: usize,
     #[serde(skip)]
     pub edited: bool,
+    /// Set only by the host before personal review, never by the model.
+    #[serde(skip)]
+    pub without_checkpoint: bool,
     #[serde(skip)]
     native_call: Option<NativeCall>,
     pub command: String,
@@ -81,7 +84,7 @@ impl Policy {
     pub fn description(self, sharing: bool) -> &'static str {
         match self {
             Self::Auto => {
-                "A separate reviewer can approve scripts without asking you. Extra calls may cost money. Checkpoints required."
+                "A separate reviewer can approve scripts in Git projects. Extra calls may cost money. Elsewhere you review every script."
             }
             Self::Manual if sharing => {
                 "Share supported project reads automatically. Review every shell script."
@@ -631,7 +634,13 @@ impl Session {
         Job {
             limits: self.budget.limits,
             cwd: self.cwd.clone(),
-            action: Action::Run(p.command, p.timeout_s, view, p.edited),
+            action: Action::Run {
+                script: p.command,
+                secs: p.timeout_s,
+                view,
+                edited: p.edited,
+                without_checkpoint: p.without_checkpoint,
+            },
         }
     }
     fn remember(&mut self, memory: Option<String>) {
@@ -767,12 +776,13 @@ impl Session {
         if self.judging.is_some() {
             return self.verdict(result, writer_busy);
         }
+        let without_checkpoint = matches!(result, Ok(Reply::Uncheckpointed(_)));
         match result {
-            Ok(Reply::Model(_)) if !self.current_turn() => {
+            Ok(Reply::Model(_) | Reply::Uncheckpointed(_)) if !self.current_turn() => {
                 self.end("Turn ended or model or mode changed. Reply discarded.".into());
             }
             Ok(Reply::Verdict(_)) => return None,
-            Ok(Reply::Model(mut c)) => {
+            Ok(Reply::Model(mut c) | Reply::Uncheckpointed(mut c)) => {
                 self.record(&mut c, &self.model.clone(), false);
                 let max_s = self.budget.limits.command_timeout_max_s;
                 let next = match c.intent {
@@ -782,6 +792,7 @@ impl Session {
                             molt: "shell".into(),
                             call: 0,
                             edited: false,
+                            without_checkpoint,
                             native_call: c.native_call,
                             command,
                             timeout_s,
@@ -838,7 +849,8 @@ impl Session {
                             };
                             p.call = next.max(self.meter.calls);
                             self.last_review = p.call;
-                            if self.policy == Policy::Auto {
+                            self.review_reason = None;
+                            if self.policy == Policy::Auto && !p.without_checkpoint {
                                 return self.judge(p);
                             }
                             self.pending = Some(p);
@@ -956,10 +968,19 @@ enum Action {
     Ask(Box<Input>, Model, Option<Consent>),
     Judge(Box<Review>, Model, Option<Consent>),
     Inspect(Inspect),
-    Run(String, u64, Transcript, bool),
+    Run {
+        script: String,
+        secs: u64,
+        view: Transcript,
+        edited: bool,
+        without_checkpoint: bool,
+    },
 }
 pub enum Reply {
     Model(Completion),
+    /// Host-only veto: any shell proposal requires a personal decision,
+    /// even in Auto. Does not alter validation, native reads or turn limits.
+    Uncheckpointed(Completion),
     Verdict(Completion),
     Output(String),
     Shell {
@@ -968,9 +989,32 @@ pub enum Reply {
     },
 }
 
+impl Reply {
+    /// Called on the desktop worker only when checkpoints are enabled.
+    pub fn check_checkpoint_root(self, root: &std::path::Path) -> Self {
+        match self {
+            Self::Model(c)
+                if matches!(c.intent, Intent::Shell { .. }) && crate::files::plain_folder(root) =>
+            {
+                Self::Uncheckpointed(c)
+            }
+            other => other,
+        }
+    }
+}
+
 impl Job {
     pub fn running_shell(&self) -> bool {
-        matches!(self.action, Action::Run(..))
+        matches!(self.action, Action::Run { .. })
+    }
+    pub fn reviewed_without_checkpoint(&self) -> bool {
+        matches!(
+            self.action,
+            Action::Run {
+                without_checkpoint: true,
+                ..
+            }
+        )
     }
     pub fn run(self, stop: &AtomicBool) -> Result<Reply, String> {
         self.execute(stop, None, |req, stop| provider::ask(req, stop, None))
@@ -1076,7 +1120,13 @@ impl Job {
                 completion.review_call = Some(review.call.clone());
                 Ok(Reply::Verdict(completion))
             }
-            Action::Run(script, secs, view, edited) => {
+            Action::Run {
+                script,
+                secs,
+                view,
+                edited,
+                ..
+            } => {
                 let workspace = Workspace::create(&view, limits.max_input_bytes)?;
                 #[cfg(unix)]
                 let mut cmd = {
@@ -1377,7 +1427,9 @@ mod tests {
         let job = s.approve(2).unwrap();
         assert!(s.approve(2).is_none());
         assert_eq!(job.cwd, s.cwd());
-        assert!(matches!(&job.action,Action::Run(command,10,_,false) if command==SCRIPT));
+        assert!(
+            matches!(&job.action,Action::Run { script, secs: 10, edited: false, .. } if script == SCRIPT)
+        );
         let result = job.run(&AtomicBool::new(false)).unwrap();
         let Action::Ask(bytes, _, _) = s.receive(Ok(result)).unwrap().action else {
             panic!()

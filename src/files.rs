@@ -11,6 +11,15 @@ const LIMIT: usize = 32 * 1024;
 const ENTRIES: usize = 1000;
 const TRUNCATED: &str = "\n[output truncated]";
 
+// Check the root itself: a linked worktree has a .git file, and a subfolder
+// cannot be checkpointed against its parent's index. Never interpret a Git
+// error, inaccessible marker or moved directory as an unprotected folder.
+pub fn plain_folder(root: &Path) -> bool {
+    root.canonicalize().as_deref().ok() == Some(root)
+        && root.is_dir()
+        && matches!(root.join(".git").symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
 #[derive(Debug)]
 pub enum Inspect {
     Directory,
@@ -434,6 +443,19 @@ pub fn read(root: &Path, path: &Path, limit: usize) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_missing_git_marker_in_an_existing_folder_is_plain() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        assert!(plain_folder(&root));
+        assert!(!plain_folder(&root.join("missing")));
+        let marker = root.join(".git");
+        fs::write(&marker, "gitdir: missing").unwrap();
+        assert!(!plain_folder(&root));
+        fs::remove_file(&marker).unwrap();
+        fs::create_dir(&marker).unwrap();
+        assert!(!plain_folder(&root));
+    }
     #[test]
     fn read_scope() {
         let dir = tempfile::tempdir().unwrap();
