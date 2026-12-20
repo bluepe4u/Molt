@@ -63,9 +63,16 @@ impl Molt {
                         steer = button(ui, can_steer, "Steer").on_hover_text(tip).clicked();
                     }
                     if let Some(text) = queued {
-                        queue = button(ui, enabled, "Undo queue")
-                            .on_hover_text(text)
-                            .clicked();
+                        // This action still targets the same queued message
+                        // when a worker hands off to a personal review. Other
+                        // controls must retain their per-call identities.
+                        queue = ui
+                            .scope_builder(UiBuilder::new().id(("undo-queue", id)), |ui| {
+                                button(ui, enabled, "Undo queue")
+                                    .on_hover_text(text)
+                                    .clicked()
+                            })
+                            .inner;
                     } else {
                         queue = button(ui, can_queue, "Queue")
                             .on_hover_text("Send as a new turn after the final answer (Enter).")

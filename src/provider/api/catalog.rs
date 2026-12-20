@@ -40,7 +40,7 @@ impl Protocol {
 impl Model {
     pub(crate) fn context_window(&self) -> Option<u64> {
         let protocol = match self.provider {
-            Provider::Claude => Protocol::Anthropic,
+            Provider::Claude | Provider::ClaudeCode => Protocol::Anthropic,
             Provider::OpenAI => Protocol::OpenAI,
             _ => self.provider.protocol()?,
         };
@@ -123,7 +123,7 @@ impl Completion {
     /// this value to authorize a turn, infer quota or add to actual API costs.
     pub(crate) fn equivalent(&self, model: &Model) -> Option<f64> {
         let protocol = match model.provider {
-            Provider::Claude => Protocol::Anthropic,
+            Provider::Claude | Provider::ClaudeCode => Protocol::Anthropic,
             Provider::OpenAI => Protocol::OpenAI,
             _ => return None,
         };

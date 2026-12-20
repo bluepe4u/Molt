@@ -791,12 +791,17 @@ impl Molt {
     fn context_settings(&self, ui: &mut Ui) {
         let session = self.session();
         let draft = self.chats[&self.active].message();
+        let chat_only = session.policy == crate::Policy::ChatOnly;
         section(ui, "Current conversation");
         group(ui, |ui| {
             setting(
                 ui,
                 "Working context",
-                "An approved script can edit what the model sees next.",
+                if chat_only {
+                    "Only messages from the current Chat only exchange are included."
+                } else {
+                    "An approved script can edit what the model sees next."
+                },
                 |ui| {
                     ui.label(count(session.context_len(), "entry", "entries"));
                 },
@@ -819,7 +824,11 @@ impl Molt {
         });
         ui.weak("Molt never summarizes automatically. Failed edits leave the last accepted context intact.");
         section(ui, "Next model input");
-        ui.weak("Includes the working transcript, runtime details, draft and attached text. Provider formatting and system instructions are separate. Nothing is sent.");
+        ui.weak(if chat_only {
+            "Includes the current Chat only exchange, runtime details and draft. No project path or attachments. Nothing is sent."
+        } else {
+            "Includes the working transcript, runtime details, draft and attached text. Provider formatting and system instructions are separate. Nothing is sent."
+        });
         if !draft.is_empty() && ui.button("Copy draft").clicked() {
             ui.ctx().copy_text(draft.clone());
         }

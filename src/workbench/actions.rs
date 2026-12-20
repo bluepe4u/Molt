@@ -73,7 +73,11 @@ impl Action {
             Self::Git(args) => {
                 repository(root)?;
                 git(root, &args)?;
-                View::Changes
+                if args.first().is_some_and(|a| a == "switch") {
+                    View::Branches
+                } else {
+                    View::Changes
+                }
             }
             Self::Hunk(h) => {
                 repository(root)?;

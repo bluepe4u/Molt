@@ -190,6 +190,24 @@ pub fn fonts(ctx: &Context) {
         f.font_data
             .insert(name.into(), FontData::from_static(bytes).into());
     }
+    // egui doesn't consult system fonts. Keep existing UI and literal code
+    // faces first; these portable outlines cover Japanese and newer emoji.
+    for (name, bytes) in [
+        (
+            "Zen Japanese",
+            include_bytes!("../assets/Zen-Japanese.ttf").as_slice(),
+        ),
+        (
+            "Noto Emoji fallback",
+            include_bytes!("../assets/Noto-Emoji.ttf").as_slice(),
+        ),
+    ] {
+        f.font_data
+            .insert(name.into(), FontData::from_static(bytes).into());
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            f.families.get_mut(&family).unwrap().push(name.into());
+        }
+    }
     let mut bold = f.families[&family].clone();
     bold.insert(0, "DM Bold".into());
     f.families.insert(FontFamily::Name("bold".into()), bold);

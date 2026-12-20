@@ -114,7 +114,7 @@ impl ModelPicker {
                         &route,
                         match provider {
                             Provider::OpenAI => "chatgpt subscription plan",
-                            Provider::Claude => "subscription cli",
+                            Provider::ClaudeCode => "subscription cli",
                             Provider::Ollama => "local",
                             Provider::Direct(_) => "direct api",
                             Provider::Api(_) => "api gateway",
@@ -392,7 +392,7 @@ impl ModelPicker {
             let v = &choices[i];
             browsing
                 && !v.older
-                && matches!(v.model.provider, Provider::Claude | Provider::OpenAI)
+                && matches!(v.model.provider, Provider::ClaudeCode | Provider::OpenAI)
                 && choices
                     .get(i + 1)
                     .is_none_or(|n| n.older || n.model.provider != v.model.provider)
@@ -625,7 +625,7 @@ fn heading(ui: &mut Ui, provider: Provider, c: Palette) -> Rect {
     let p = ui.painter();
     provider_icon(p, r.left_center() + vec2(15., 0.), provider, c);
     let (title, note) = match provider {
-        Provider::Claude => ("Claude Code", "Retired · History only".into()),
+        Provider::ClaudeCode => ("Claude Code plan", "Official CLI · Plan usage".into()),
         Provider::OpenAI => ("ChatGPT plan", "Native · Plan usage".into()),
         Provider::Ollama => ("Ollama · Local", String::new()),
         Provider::Direct(_) => (provider.name(), "Direct HTTPS · API billing".into()),
@@ -785,6 +785,7 @@ mod tests {
         let index = |p| list.iter().position(|c| c.model.provider == p).unwrap();
         assert_eq!(index(Provider::OpenAI), 0);
         assert!(list.iter().all(|v| v.model.provider != Provider::Claude));
+        assert!(index(direct.provider) < index(Provider::ClaudeCode));
         assert!(index(direct.provider) < index(Provider::Ollama));
         for (query, expected) in [("same-id", direct.clone()), ("direct API", direct)] {
             picker.search = query.into();

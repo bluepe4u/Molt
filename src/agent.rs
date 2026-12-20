@@ -237,10 +237,10 @@ pub struct Session {
     pub policy: Policy,
     #[serde(skip)]
     manual_reads: bool,
-    // Only this uninterrupted chat-only exchange is safe to send. Neither
-    // persisted history nor a model-edited prefix establishes provenance.
-    #[serde(skip)]
-    chat_start: Option<usize>,
+    // Explicit indices in the append-only visible history, never in the
+    // model-editable Transcript. Older snapshots have no eligible messages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    chat_only_entries: Vec<usize>,
     #[serde(default)]
     pub boundaries: Vec<String>,
     // Byte boundary in the immutable visible user entry, never in Transcript.
@@ -306,7 +306,9 @@ impl Session {
         self.candidate = None;
         self.consent = None;
         self.turn = None;
-        self.chat_start = None;
+        if !self.valid_chat_exchange() {
+            self.chat_only_entries.clear();
+        }
         self.steering = None;
         if self.policy == Policy::Auto {
             self.policy = Policy::Manual;
@@ -336,6 +338,7 @@ impl Session {
             attachment_starts: self.attachment_starts.clone(),
             task_worktree: self.task_worktree,
             history: self.history.clone(),
+            chat_only_entries: self.chat_only_entries.clone(),
             memory: self.memory.clone(),
             from: self.from,
             prefix: self.prefix.clone(),
@@ -347,7 +350,41 @@ impl Session {
         }
         Some(branch)
     }
+    // Only an explicitly marked, uninterrupted suffix can resume. Stop and
+    // other notices preserve the exchange but never enter its model input.
+    fn valid_chat_exchange(&self) -> bool {
+        let Some(&start) = self.chat_only_entries.first() else {
+            return true;
+        };
+        if start < self.from
+            || self.history.get(start).is_none_or(|e| e.role != Role::User)
+            || self.attachment_starts.range(start..).next().is_some()
+        {
+            return false;
+        }
+        let mut marked = self.chat_only_entries.iter();
+        for (i, entry) in self.history.iter().enumerate().skip(start) {
+            match entry.role {
+                Role::Notice => continue,
+                Role::User | Role::Assistant if marked.next() == Some(&i) => (),
+                _ => return false,
+            }
+        }
+        marked.next().is_none()
+    }
+    /// Divider between visible-only history and the current Chat only context.
+    pub fn chat_only_boundary(&self) -> Option<usize> {
+        let start = self
+            .chat_only_entries
+            .first()
+            .copied()
+            .unwrap_or(self.history.len());
+        (self.policy == Policy::ChatOnly && start > 0).then_some(start)
+    }
     fn push(&mut self, role: Role, text: String) {
+        if self.policy == Policy::ChatOnly && matches!(role, Role::User | Role::Assistant) {
+            self.chat_only_entries.push(self.history.len());
+        }
         self.history.push(Entry {
             transient: false,
             role,
@@ -430,15 +467,13 @@ impl Session {
         self.turn = Some((self.model.clone(), self.policy));
         self.consent = consent;
         self.budget = Budget::new(limits);
-        if self.policy == Policy::ChatOnly {
-            self.chat_start.get_or_insert(self.history.len());
-        } else {
-            self.chat_start = None;
-            if !attachments.is_empty() {
-                self.attachment_starts
-                    .insert(self.history.len(), text.len());
-                text.push_str(attachments);
-            }
+        if self.policy != Policy::ChatOnly || !self.valid_chat_exchange() {
+            self.chat_only_entries.clear();
+        }
+        if self.policy != Policy::ChatOnly && !attachments.is_empty() {
+            self.attachment_starts
+                .insert(self.history.len(), text.len());
+            text.push_str(attachments);
         }
         self.push(Role::User, text);
         self.ask()
@@ -462,7 +497,11 @@ impl Session {
         );
         view
     }
+    /// Count the working entries for the selected mode, not the visible transcript.
     pub fn context_len(&self) -> usize {
+        if self.policy == Policy::ChatOnly {
+            return self.chat_only_entries.len();
+        }
         self.prefix.items.len()
             + usize::from(self.memory.is_some())
             + self.history[self.from..]
@@ -473,15 +512,15 @@ impl Session {
     fn input(&self, sharing: bool, budget: Budget) -> Input {
         let chat = self.policy == Policy::ChatOnly;
         let (history, memory) = if chat {
-            let start = self.chat_start.unwrap_or(self.history.len());
-            (
-                self.history[start..]
+            let items = if self.valid_chat_exchange() {
+                self.chat_only_entries
                     .iter()
-                    .filter(|e| matches!(e.role, Role::User | Role::Assistant))
-                    .cloned()
-                    .collect(),
-                None,
-            )
+                    .map(|&i| self.history[i].clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (items, None)
         } else if let Some((prefix, from)) = &self.candidate {
             let mut items = prefix.items.clone();
             items.extend(
@@ -744,7 +783,7 @@ impl Session {
             estimated_usd: estimate.unwrap_or_default(),
             cli_calls: usize::from(matches!(
                 model.provider,
-                Provider::Claude | Provider::OpenAI
+                Provider::Claude | Provider::ClaudeCode | Provider::OpenAI
             )),
             equivalent_calls: usize::from(equivalent.is_some()),
             equivalent_usd: equivalent.unwrap_or_default(),
@@ -886,6 +925,15 @@ impl Session {
             Ok(Reply::Output(text)) => {
                 self.push(Role::Output, text);
                 return self.after_output();
+            }
+            Err(e)
+                if e != "Stopped"
+                    && self
+                        .history
+                        .last()
+                        .is_some_and(|entry| entry.role == Role::Output) =>
+            {
+                self.end(format!("Model follow-up failed. Check the previous result before repeating a command. {e}"));
             }
             Err(e) => self.end(e),
         }
@@ -1082,8 +1130,10 @@ impl Job {
                 .map(Reply::Model)
             }
             Action::Judge(review, model, consent) => {
-                let grant = consent.filter(|_| model.provider.protocol().is_some());
-                if !model.valid() || !model.authorized(grant) || model.ultracode || model.is_fable()
+                if !model.valid()
+                    || !model.authorized(consent)
+                    || model.ultracode
+                    || model.is_fable()
                 {
                     return Err("Invalid reviewer or unconfirmed request.".into());
                 }

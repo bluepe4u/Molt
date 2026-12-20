@@ -1,4 +1,5 @@
 mod chatgpt;
+mod claude;
 mod controls;
 mod dialogs;
 mod direct;
@@ -237,7 +238,7 @@ fn provider_icon(p: &Painter, dot: Pos2, provider: crate::provider::Provider, c:
                 }
             }
         }
-        Provider::Claude => {
+        Provider::Claude | Provider::ClaudeCode => {
             for n in 0..7 {
                 let v = Vec2::angled(n as f32 * std::f32::consts::PI / 7.) * 6.;
                 p.line_segment([dot - v, dot + v], Stroke::new(1.3_f32, c.accent));
@@ -428,20 +429,28 @@ impl Molt {
                     w,
                     main.height(),
                 );
-                if review {
+                if review || self.chats[&self.active].queued.is_some() {
                     editor_height = editor_height.min(124.);
                 }
                 if self.chats[&self.active].has_attachments() {
                     editor_height += 26.;
                 }
-                let above = if let Some(hints) = &hints {
-                    (284. + 26. * hints.len().div_ceil(3).min(5) as f32)
-                        .min(main.height() - editor_height - 136.)
-                } else if self.workers.contains_key(&self.active) {
-                    36.
+                // Follow-ups stay at the same screen position as the worker
+                // hands off to a review. Never put Edit under Undo queue.
+                let followups = if self.workers.contains_key(&self.active)
+                    || self.chats[&self.active].queued.is_some()
+                {
+                    layout::FOLLOWUP_HEIGHT
                 } else {
                     0.
                 };
+                let review_space = if let Some(hints) = &hints {
+                    (284. + 26. * hints.len().div_ceil(3).min(5) as f32)
+                        .min(main.height() - editor_height - 136. - followups)
+                } else {
+                    0.
+                };
+                let above = review_space + followups;
                 let top = if empty {
                     (main.center().y + (main.height() * 0.082).min(116.))
                         .min(main.bottom() - editor_height - 44.)
@@ -505,7 +514,10 @@ impl Molt {
                     self.approval(
                         ui,
                         &hints,
-                        Rect::from_min_size(dock.min - vec2(0., above), vec2(w, above - 10.)),
+                        Rect::from_min_size(
+                            dock.min - vec2(0., above),
+                            vec2(w, review_space - 10.),
+                        ),
                     );
                 }
                 if !review || self.session().review().is_some() {
@@ -782,7 +794,12 @@ impl Molt {
                 ui.set_max_width(r.width());
                 let compact = self.prefs.compact;
                 ui.spacing_mut().item_spacing.y = if compact { 2. } else { 4. };
+                let boundary = self.session().chat_only_boundary();
                 for (idx, entry) in self.session().history.iter().enumerate() {
+                    if boundary == Some(idx) {
+                        ui.separator();
+                        ui.weak("Chat only starts here. Earlier messages are not sent.");
+                    }
                     ui.push_id((self.active, idx), |ui| {
                         if jump == Some(idx) {
                             ui.scroll_to_cursor(Some(Align::TOP));
@@ -880,11 +897,11 @@ impl Molt {
                                 let references = reply::references(&entry.text);
                                 if !references.is_empty() {
                                     ui.horizontal_wrapped(|ui| {
-                                        ui.weak("Files");
+                                        ui.weak("Mentioned paths · not checked");
                                         for path in references {
                                             if ui
                                                 .small_button(shorten(path, 32))
-                                                .on_hover_text(format!("Preview locally: {path}"))
+                                                .on_hover_text(format!("Check for {path} in this project and preview it if available."))
                                                 .clicked()
                                             {
                                                 file_preview = Some(View::Preview(path.into()));
@@ -916,6 +933,10 @@ impl Molt {
                             ui.add_space(if compact { gap::XS } else { gap::MD });
                         }
                     });
+                }
+                if boundary == Some(self.session().history.len()) {
+                    ui.separator();
+                    ui.colored_label(c.accent, "Chat only will start fresh. Earlier messages are visible but won’t be sent.");
                 }
                 if let Some(worker) = self.workers.get(&self.active) {
                     reply::preview(ui, &worker.preview, worker.shell, false, size, c);
@@ -1050,6 +1071,11 @@ impl Molt {
             StrokeKind::Inside,
         );
         let mut inner = r - layout::EDITOR_INSET;
+        let queued = self.chats[&self.active].queued.is_some();
+        if !running && queued {
+            // With Undo queue pinned above, the editor can use the bottom row.
+            inner.max.y += layout::FOLLOWUP_HEIGHT;
+        }
         let attached = &mut self.chats[&self.active].attachments;
         if !chat_only && !attached.is_empty() {
             let mut bar = space(ui, Rect::from_min_size(inner.min, vec2(inner.width(), 24.)));
@@ -1129,8 +1155,8 @@ impl Molt {
             self.dirty();
         }
         if self.running(self.active) {
-            let y = if running {
-                r.top() - 19.
+            let y = if running || queued {
+                r.top() - layout::FOLLOWUP_HEIGHT * 0.5
             } else {
                 r.bottom() - 24.
             };
@@ -1192,6 +1218,8 @@ impl Molt {
             format!("{} · {}", model.provider.name(), model.label())
         } else if matches!(model.provider, crate::provider::Provider::OpenAI) {
             format!("ChatGPT · {}", model.label())
+        } else if model.provider == crate::provider::Provider::ClaudeCode {
+            format!("Plan · {}", model.label())
         } else if matches!(model.provider, crate::provider::Provider::Direct(_)) {
             format!("Direct API · {}", model.label())
         } else if matches!(model.provider, crate::provider::Provider::Api(_)) {
@@ -1531,6 +1559,27 @@ mod tests {
         frame(&mut app, &ctx, vec![]);
         (ctx, app)
     }
+    #[test]
+    fn visible_only_history_and_unverified_paths_are_labeled() {
+        let (ctx, mut app) = fixture();
+        let session = &mut app.chats[0].session;
+        session.history.push(
+            serde_json::from_value(
+                json!({"role":"assistant","text":"Did not create `denied.txt`."}),
+            )
+            .unwrap(),
+        );
+        session.policy = crate::Policy::ChatOnly;
+        session.restored().unwrap();
+        frame(&mut app, &ctx, vec![]);
+        let output = frame(&mut app, &ctx, vec![]);
+        center(&output, "Mentioned paths · not checked");
+        center(
+            &output,
+            "Chat only will start fresh. Earlier messages are visible but won’t be sent.",
+        );
+    }
+
     #[test]
     fn shell_cracks_and_splits_before_pip_emerges() {
         let (ctx, app) = fixture();
@@ -2303,13 +2352,63 @@ mod tests {
         ));
         click(&mut app, &ctx, "Check sign-in");
         click(&mut app, &ctx, "Continue with ChatGPT");
+        let output = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(810., 580.))),
+                focused: false,
+                ..Default::default()
+            },
+            |ctx| app.show(ctx),
+        );
+        assert!(
+            output.viewport_output[&ViewportId::ROOT]
+                .commands
+                .iter()
+                .any(|c| matches!(c, ViewportCommand::Focus))
+        );
+        center(&output, "List plan models");
+        center(&output, "Sign out");
         click(&mut app, &ctx, "Choose model");
         assert!(
-            matches!(&app.overlay.models,ModelPage::Choose{model, provider_only:true} if model.provider == crate::provider::Provider::OpenAI)
+            matches!(&app.overlay.models,ModelPage::Choose{model, parent} if model.provider == crate::provider::Provider::OpenAI && matches!(**parent, ModelPage::ChatGPT(_)))
         );
         assert_eq!(app.session().model, original);
         assert!(app.workers.is_empty() && app.session().history.is_empty());
         assert_eq!(app.chats[0].draft, "keep unsent");
+    }
+    #[test]
+    fn claude_plan_sign_in_and_model_selection_never_send_or_grant_a_turn() {
+        use crate::provider::Provider;
+        let (ctx, mut app) = fixture();
+        app.setup.fixture();
+        app.open_models();
+        click(&mut app, &ctx, "Claude Code plan");
+        click(&mut app, &ctx, "Check subscription");
+        click(&mut app, &ctx, "Sign in with Claude Code");
+        let output = frame(&mut app, &ctx, vec![]);
+        center(&output, "Connected · Claude Max · Model access unverified");
+        assert!(
+            !serde_json::to_string(&app.snapshot())
+                .unwrap()
+                .contains("Claude Max")
+        );
+        assert_eq!(app.prefs.model.provider, Provider::OpenAI);
+        click(&mut app, &ctx, "Choose model");
+        frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+        center(
+            &frame(&mut app, &ctx, vec![]),
+            "Connected · Claude Max · Model access unverified",
+        );
+        click(&mut app, &ctx, "Choose model");
+        click(&mut app, &ctx, "Use here and for new chats");
+        assert_eq!(app.session().model.provider, Provider::ClaudeCode);
+        app.chats[0].draft = "keep unsent".into();
+        press_enter(&mut app, &ctx);
+        assert!(app.dialog == Some(Dialog::ConfirmTurn));
+        center(&frame(&mut app, &ctx, vec![]), "Send via Claude Code");
+        click(&mut app, &ctx, "Cancel");
+        assert_eq!(app.chats[0].draft, "keep unsent");
+        assert!(app.session().history.is_empty() && app.workers.is_empty());
     }
     #[test]
     fn direct_key_and_probe_are_not_chat_content_or_consent() {

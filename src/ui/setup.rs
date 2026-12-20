@@ -6,6 +6,7 @@ use std::{path::PathBuf, sync::mpsc};
 
 #[derive(Default)]
 struct Tools {
+    claude: Option<PathBuf>,
     ollama: Option<PathBuf>,
     curl: Option<PathBuf>,
     git: Option<PathBuf>,
@@ -17,6 +18,7 @@ impl Tools {
         }
         let find = |tool| provider::executable(tool).ok();
         Self {
+            claude: find("claude"),
             ollama: find("ollama"),
             curl: find("curl"),
             git: find("git"),
@@ -53,7 +55,7 @@ impl Setup {
     }
     // This is local prerequisite evidence, not authentication or model access.
     pub(crate) fn blocked(&self, provider: Provider) -> Option<&'static str> {
-        if provider != Provider::Ollama {
+        if !matches!(provider, Provider::Ollama | Provider::ClaudeCode) {
             return None;
         }
         let Some(tools) = &self.tools else {
@@ -64,6 +66,9 @@ impl Setup {
             });
         };
         match provider {
+            Provider::ClaudeCode if tools.claude.is_none() => {
+                Some("Claude Code not found · Set up models")
+            }
             Provider::Ollama if tools.curl.is_none() => Some("curl not found · Set up models"),
             _ => None,
         }
@@ -94,6 +99,9 @@ impl Setup {
                 });
             } else {
                 let (name, url) = match provider {
+                    Provider::ClaudeCode => {
+                        ("Claude Code", "https://code.claude.com/docs/en/setup")
+                    }
                     Provider::Ollama => ("curl", "https://curl.se/download.html"),
                     _ => return,
                 };
@@ -117,6 +125,7 @@ impl Setup {
         self.first_run = true;
         self.tools = Some(Tools {
             curl: Some("fixture/curl".into()),
+            claude: Some("fixture/claude".into()),
             ..Default::default()
         });
     }
@@ -234,6 +243,7 @@ impl Molt {
     pub(super) fn models(&mut self, ui: &mut Ui) {
         match self.overlay.models {
             ModelPage::ChatGPT(_) => self.chatgpt_settings(ui),
+            ModelPage::Claude(_) => self.claude_settings(ui),
             ModelPage::Direct(_) => self.direct_settings(ui),
             ModelPage::Gateway(_) => self.api_settings(ui),
             ModelPage::Choose { .. } => self.choose_default(ui),
@@ -254,11 +264,8 @@ impl Molt {
                 format!("{} · Unavailable. Choose a replacement.", model.label())
             };
             setting(ui, "Default for new chats", &summary, |ui| {
-                if ui.button("Change default").clicked() {
-                    self.overlay.models = ModelPage::Choose {
-                        model: model.clone(),
-                        provider_only: false,
-                    };
+                if self.overlay.model_choice_button(ui, "Change default") {
+                    self.overlay.models.choose(model.clone());
                 }
             });
         });
@@ -294,6 +301,22 @@ impl Molt {
                 Icon::Chat,
             ) {
                 self.overlay.models = ModelPage::ChatGPT(Default::default());
+            }
+            if connection(
+                ui,
+                "Claude Code plan",
+                "Subscription via the official CLI",
+                tools.map_or(
+                    if self.setup.failed {
+                        "Scan interrupted"
+                    } else {
+                        "Scanning…"
+                    },
+                    |t| cli(t.claude.is_some()),
+                ),
+                Icon::Chat,
+            ) {
+                self.overlay.models = ModelPage::Claude(Default::default());
             }
             if connection(
                 ui,
@@ -343,26 +366,40 @@ impl Molt {
         self.reviewers(ui);
     }
 
+    pub(super) fn back_from_models(&mut self) -> bool {
+        if !matches!(
+            self.overlay.models,
+            ModelPage::Choose { .. } | ModelPage::ChatGPT(_) | ModelPage::Claude(_)
+        ) {
+            return false;
+        }
+        if let ModelPage::Choose { parent, .. } = std::mem::take(&mut self.overlay.models) {
+            self.overlay.models = *parent;
+            self.overlay.focus_model_choice = true;
+        }
+        let plan = self.picker.plan.take();
+        self.picker = Default::default();
+        if matches!(self.overlay.models, ModelPage::ChatGPT(_)) {
+            self.picker.plan = plan;
+        }
+        true
+    }
+
     fn choose_default(&mut self, ui: &mut Ui) {
-        let ModelPage::Choose {
-            model,
-            provider_only,
-        } = &self.overlay.models
-        else {
+        let ModelPage::Choose { model, parent } = &self.overlay.models else {
             return;
         };
         let mut model = model.clone();
-        let provider_only = *provider_only;
+        let provider_only = !matches!(**parent, ModelPage::Overview);
         if back_header(
             ui,
             if provider_only {
-                "ChatGPT plan"
+                model.provider.name()
             } else {
                 "Choose a default model"
             },
         ) {
-            self.overlay.models = ModelPage::Overview;
-            self.picker = Default::default();
+            self.back_from_models();
             return;
         }
         if self.setup.blocked(model.provider).is_some() {
@@ -406,11 +443,8 @@ impl Molt {
             .inner;
         if apply {
             self.setup_default(model);
-        } else {
-            self.overlay.models = ModelPage::Choose {
-                model,
-                provider_only,
-            };
+        } else if let ModelPage::Choose { model: staged, .. } = &mut self.overlay.models {
+            *staged = model;
         }
     }
 
@@ -473,12 +507,32 @@ pub(super) enum ModelPage {
     Overview,
     Choose {
         model: Model,
-        provider_only: bool,
+        parent: Box<ModelPage>,
     },
     Ollama,
     ChatGPT(chatgpt::Panel),
+    Claude(claude::Panel),
     Direct(direct::DirectForm),
     Gateway(settings::ApiForm),
+}
+
+impl Overlay {
+    pub(super) fn model_choice_button(&mut self, ui: &mut Ui, label: &str) -> bool {
+        let response = ui.button(label);
+        if std::mem::take(&mut self.focus_model_choice) {
+            response.request_focus();
+        }
+        response.clicked()
+    }
+}
+
+impl ModelPage {
+    // Keep the originating panel, including already checked subscription
+    // status, without running another check or committing the staged model.
+    pub(super) fn choose(&mut self, model: Model) {
+        let parent = Box::new(std::mem::take(self));
+        *self = Self::Choose { model, parent };
+    }
 }
 
 fn api_connection(

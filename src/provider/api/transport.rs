@@ -108,7 +108,10 @@ pub(super) async fn post(
     idle: Duration,
 ) -> Result<String, String> {
     const STALLED: &str = "API idle time limit reached. No retry made.";
-    if sink.is_some() {
+    let plan = matches!(route, Route::ChatGPT);
+    if plan {
+        request = request.header("accept", "text/event-stream");
+    } else if sink.is_some() {
         request = request.header("accept", "text/event-stream, application/json");
     }
     let mut reply = tokio::time::timeout(idle, request.send())
@@ -132,22 +135,54 @@ pub(super) async fn post(
         .next()
         .unwrap_or_default()
         .trim();
-    let text = if mime.eq_ignore_ascii_case("text/event-stream") {
-        let mut stream = sse::Stream::new(p, sink.ok_or(INVALID)?, key);
+    // The plan always requests SSE. Some responses omit or mislabel the
+    // media type. Validate the actual event stream, never a raw JSON fallback.
+    let text = if plan || mime.eq_ignore_ascii_case("text/event-stream") {
+        let label = [
+            "text/event-stream",
+            "application/json",
+            "text/plain",
+            "application/octet-stream",
+            "text/html",
+        ]
+        .into_iter()
+        .find(|known| mime.eq_ignore_ascii_case(known))
+        .unwrap_or(if mime.is_empty() { "missing" } else { "other" });
+        let failure = |reason: &str| {
+            if plan {
+                format!(
+                    "ChatGPT plan HTTP 200 (Content-Type: {label}): {reason}. No retry or API-key fallback."
+                )
+            } else {
+                INVALID.into()
+            }
+        };
+        let sink = sink.ok_or(INVALID)?;
+        let mut stream = if plan {
+            sse::Stream::plan(sink, key)
+        } else {
+            sse::Stream::new(p, sink, key)
+        };
         while let Some(chunk) = tokio::time::timeout(idle, reply.chunk())
             .await
             .map_err(|_| STALLED)?
-            .map_err(|_| INVALID)?
+            .map_err(|_| failure("stream interrupted"))?
         {
-            stream.push(&chunk)?;
+            stream.push(&chunk).map_err(|e| {
+                if e == INVALID {
+                    failure(&format!(
+                        "invalid Responses stream ({})",
+                        stream.diagnostic()
+                    ))
+                } else {
+                    failure(&e)
+                }
+            })?;
         }
-        stream.finish()?
+        stream
+            .finish()
+            .map_err(|_| failure("missing or incomplete response.completed event"))?
     } else {
-        if matches!(route, Route::ChatGPT) {
-            return Err(
-                "ChatGPT plan did not return a Responses stream. No command was approved.".into(),
-            );
-        }
         // A gateway can answer the very same POST with a complete JSON response.
         if sink.is_some() && !mime.eq_ignore_ascii_case("application/json") {
             return Err(INVALID.into());

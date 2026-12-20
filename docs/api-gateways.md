@@ -1,6 +1,6 @@
 # Native API routes in Molt 0.5
 
-Use this route when you already run a **trusted local HTTP gateway** that speaks one of the protocols below. Molt sends native model messages, not a prompt to another coding agent. The gateway handles upstream authentication, TLS and billing. Molt does **not** install a gateway or send saved API keys or CLI credentials to it. For first-party hosted connections use the separate [Direct HTTPS](direct-api.md) route. For subscription access choose **Claude Code** or **Codex / ChatGPT** in **Settings → Models** instead.
+Use this route when you already run a **trusted local HTTP gateway** that speaks one of the protocols below. Molt sends native model messages, not a prompt to another coding agent. The gateway handles upstream authentication, TLS and billing. Molt does **not** install a gateway or send saved API keys or CLI credentials to it. For first-party hosted connections use the separate [Direct HTTPS](direct-api.md) route. For subscription access choose **ChatGPT plan** or **Claude Code plan** in **Settings → Models** instead. Neither plan uses a gateway.
 
 ## Configure a model
 

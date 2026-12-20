@@ -1,0 +1,6 @@
+{"type":"system","subtype":"ui_invalidate"}
+{"type":"system","subtype":"init","tools":["StructuredOutput"],"model":"claude-sonnet-5-5","mcp_servers":[],"apiKeySource":"none"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","utilization":0.4}}
+{"type":"assistant","message":{"role":"assistant","model":"claude-sonnet-5-5","content":[{"type":"tool_use","id":"toolu_fixture","name":"StructuredOutput","input":{"kind":"shell","command":"echo offline","timeout_s":10}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixture","content":"Structured output provided successfully"}]}}
+{"type":"result","subtype":"success","stop_reason":"tool_use","is_error":false,"result":"ordinary text is not a command","modelUsage":{"claude-sonnet-5-5":{"inputTokens":4,"outputTokens":5,"provider":"firstParty"}},"usage":{"input_tokens":4,"output_tokens":5},"structured_output":{"kind":"shell","command":"echo offline","timeout_s":10}}

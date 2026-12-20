@@ -4,10 +4,25 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+- Drafts, messages and literal text now use bundled fallback fonts for Japanese and additional monochrome emoji, including 東京 and 🦀.
+- In Settings → Models, Escape and Back leave the nested model chooser without applying a selection. Return to the original panel and focus the button that opened it.
+- Undo queue stays in place when a command review arrives, including during a click. The gesture cannot switch to Edit.
+
+- ChatGPT plan handles streams that finish individual output items without repeating them at completion. A preview alone still cannot finish a reply. Failed streams identify the event number and stage without exposing their contents.
+- Chat only keeps its current exchange across forks and restarts, including completed replies after Stop. Older chats without saved message markers show a fresh-start warning instead of sending unverified history. Settings → Context counts only included messages in Chat only.
+- Paths mentioned in replies are labeled as unchecked. Missing previews explain that the file may not have been created.
+- Branches flags invalid names before review and stays open after creating or switching branches.
+
+- ChatGPT plan requests now ask only for event streams. Molt accepts a complete Responses event stream even when the server omits or mislabels its content type. Failures show a safe response category rather than the provider body.
+- Claude Code now gets consistent instructions for final answers after a command. Errors distinguish a one-turn or structured-output failure from account and usage issues. If a follow-up fails, check the previous command result before repeating it.
+
+- Fixed ChatGPT sign-in getting stuck after account selection. The browser confirms success only after Molt verifies and saves the connection. Molt requests window focus to show the result.
+
 - Commands work in folders without Git even when checkpoints are enabled. Molt asks you to **Run once** without a checkpoint for each script, including in Auto.
 - Projects stay visible when all their chats are in **Needs you**, **Working** or **Pinned**. Those chats now show their project name, and the folder’s **+** still starts a conversation there.
 - **Native subscriptions:** connect ChatGPT from **Settings → Models → ChatGPT plan**. Authorize Molt separately, list plan models and sign out without Codex. Progress is preview-only. Native calls go through the same command review as API models. Text resembling a shell request cannot start a command.
-- **Removed CLI inference:** existing Codex chats require the new sign-in. Claude Code, Fable subscription and Ultracode chats stay readable; start a new chat with an Anthropic API profile to use Claude. No credentials or billing routes migrate. New profiles start on GPT-6.2 Sol.
+- **Claude Code plan:** connect a subscription from **Settings → Models** using the official Claude Code CLI. Choose a model in a new chat and confirm each turn. See reported windows under **Plan limits**. Paid usage credits may apply if enabled in Claude Code. No API-key fallback.
+- **Retired text bridges:** existing Codex chats require the new ChatGPT sign-in. Legacy Claude Code, Fable subscription and Ultracode chats stay readable but cannot send. No credentials or billing routes migrate. New profiles start on GPT-6.2 Sol.
 - Set per-mode call limits and an optional estimated dollar cap per message in **Settings → General**. Manual defaults to 32 calls and Auto to 200 including reviews. Billing confirmations show the limits. Changes never extend a running turn.
 - Long builds can request up to 24 hours, with a warning over 30 minutes. Active inferences can run for 30 minutes but stop after 120 seconds idle. The input limit now reflects the selected model’s context window.
 - API replies that include text before a command now reach command review instead of ending the turn. The text can show in the live preview and never counts as a command.

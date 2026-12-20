@@ -23,6 +23,7 @@ pub(crate) struct Overlay {
     turn: Option<TurnCheck>,
     pub(crate) cursor: usize,
     pub(super) models: setup::ModelPage,
+    pub(super) focus_model_choice: bool,
     pub(super) data: Option<super::settings::DataAction>,
 }
 impl Overlay {
@@ -72,7 +73,10 @@ impl Molt {
         if !Popup::is_any_open(ctx)
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
-            self.dismiss_dialog();
+            if !(dialog == Dialog::Settings && self.page == Page::Models && self.back_from_models())
+            {
+                self.dismiss_dialog();
+            }
             ctx.request_repaint();
             return;
         }
@@ -287,6 +291,11 @@ impl Molt {
             ui.label(format!("Auto reviews by {} count toward these limits. Shares your messages, boundaries and proposed scripts on this connection. Approved scripts run without asking.", reviewer.id));
         }
         let action = match check.model.provider {
+            provider::Provider::ClaudeCode => {
+                ui.strong("Claude Code plan · Official CLI");
+                ui.label("Send the working context, attachments and follow-up results via your Claude Code subscription? Anthropic may use paid usage credits if enabled. No API-key fallback.");
+                Some((Consent::ClaudePlan, "Send via Claude Code"))
+            }
             provider::Provider::Direct(p) => {
                 ui.strong(format!("{} · Direct HTTPS", p.name()));
                 ui.monospace(p.host());

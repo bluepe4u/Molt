@@ -1,16 +1,21 @@
-//! Only historical CLI reports are local. Live plan limits belong to the provider.
+//! Only provider-reported Claude windows. Never infer a remaining allowance.
 use super::*;
 use crate::provider::{Limit, Provider};
 use std::{collections::BTreeMap, time::Duration};
 impl Molt {
     pub(super) fn plan_limits(&mut self, ui: &mut Ui) {
         let now = crate::now();
-        ui.strong("ChatGPT plan");
+
         let mut limits: BTreeMap<&str, &Limit> = BTreeMap::new();
         for info in self
             .chats
             .values()
-            .filter(|c| c.session.model.provider == Provider::Claude)
+            .filter(|c| {
+                matches!(
+                    c.session.model.provider,
+                    Provider::Claude | Provider::ClaudeCode
+                )
+            })
             .flat_map(|c| &c.session.limits)
         {
             let key = info.rate_limit_type.as_deref().unwrap_or("Plan");
@@ -21,14 +26,17 @@ impl Molt {
                 limits.insert(key, info);
             }
         }
-        if !limits.is_empty() {
-            ui.small(
-                "Saved Claude reports · May include other accounts. Check /usage for live limits.",
-            );
+        if limits.is_empty() && self.session().model.provider == Provider::ClaudeCode {
+            ui.strong("Claude Code plan");
+            ui.small("Limits not reported. Check /usage in Claude Code.");
+        } else if !limits.is_empty() {
+            ui.strong("Claude Code plan");
+            ui.small("Last reported · May include other accounts. Check /usage in Claude Code for live limits.");
             for info in limits.values() {
                 window(ui, info, now);
             }
         }
+        ui.strong("ChatGPT plan");
         ui.small("Plan usage and limits are managed by ChatGPT. API keys are billed separately.");
         ui.separator();
         ui.hyperlink_to(

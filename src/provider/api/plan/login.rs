@@ -98,9 +98,13 @@ impl Attempt {
             client_id: id.into(),
         }))
     }
-    fn receive(&self, mut stream: TcpStream) -> Result<Option<Grant>, String> {
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
-        let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+    fn receive(&self, stream: &mut TcpStream) -> Result<Option<Grant>, String> {
+        // Accepted sockets can inherit nonblocking mode. Only the listener
+        // should poll; allow the worker to wait briefly for split headers.
+        let timeout = Some(Duration::from_millis(400));
+        stream.set_nonblocking(false).map_err(|_| INVALID)?;
+        stream.set_read_timeout(timeout).map_err(|_| INVALID)?;
+        stream.set_write_timeout(timeout).map_err(|_| INVALID)?;
         let mut buf = Zeroizing::new([0u8; 16384]);
         let mut n = 0;
         let start = Instant::now();
@@ -129,23 +133,31 @@ impl Attempt {
         let mut hosts = lines
             .filter_map(|line| line.split_once(':'))
             .filter(|(key, _)| key.eq_ignore_ascii_case("Host"));
-        let result =
-            if hosts.next().is_some_and(|(_, v)| v.trim() == host) && hosts.next().is_none() {
-                self.parse(first)
-            } else {
-                Ok(None)
-            };
-        let (status, msg) = if matches!(result, Ok(Some(_))) {
-            ("200 OK", "Return to Molt to finish signing in.")
+        if hosts.next().is_some_and(|(_, v)| v.trim() == host) && hosts.next().is_none() {
+            self.parse(first)
         } else {
-            ("400 Bad Request", "Sign-in not accepted. Return to Molt.")
-        };
-        let _ = write!(
-            stream,
-            "HTTP/1.1 {status}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n{msg}"
-        );
-        result
+            Ok(None)
+        }
     }
+}
+
+// Never echo OAuth parameters or provider errors into the browser.
+fn respond(mut stream: TcpStream, success: bool) {
+    let (status, msg) = if success {
+        (
+            "200 OK",
+            "Signed in with ChatGPT. You can close this tab and return to Molt.",
+        )
+    } else {
+        (
+            "400 Bad Request",
+            "Sign-in did not finish. Check Settings → Models → ChatGPT plan in Molt.",
+        )
+    };
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n{msg}"
+    );
 }
 struct Grant {
     code: Zeroizing<String>,
@@ -153,39 +165,71 @@ struct Grant {
 }
 
 pub(super) fn authorize(
-    account: &Account,
+    account: &mut Account,
     stop: &AtomicBool,
     open: impl FnOnce(&str) -> Result<(), String>,
-) -> Result<Registration, String> {
+    store: &impl vault::Vault,
+) -> Result<(), String> {
+    let client_id = account.registration.as_ref().map(|r| r.client_id.clone());
+    with_callback(account.host, client_id, stop, open, |attempt, grant| {
+        let registration = register(account, stop, attempt, grant)?;
+        check(stop)?;
+        account.registration = Some(registration);
+        vault::save(store, account)
+    })
+}
+
+fn with_callback(
+    host: uuid::Uuid,
+    client_id: Option<String>,
+    stop: &AtomicBool,
+    open: impl FnOnce(&str) -> Result<(), String>,
+    finish: impl FnOnce(Attempt, Grant) -> Result<(), String>,
+) -> Result<(), String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .map_err(|_| "Cannot start the ChatGPT loopback callback.")?;
     listener.set_nonblocking(true).map_err(|_| INVALID)?;
     let a = Attempt::new(
         listener.local_addr().map_err(|_| INVALID)?.port(),
-        account.registration.as_ref().map(|r| r.client_id.clone()),
+        client_id,
     )?;
     check(stop)?;
-    open(a.url(account.host).as_str())?;
+    open(a.url(host).as_str())?;
     let start = Instant::now();
-    let grant = loop {
+    let (grant, stream) = loop {
         check(stop)?;
-        if start.elapsed() >= Duration::from_secs(300) {
+        if start.elapsed() >= Duration::from_secs(if cfg!(test) { 3 } else { 300 }) {
             return Err("ChatGPT sign-in timed out.".into());
         }
         match listener.accept() {
-            Ok((stream, _)) => {
-                if let Some(grant) = a.receive(stream)? {
-                    break grant;
+            Ok((mut stream, _)) => match a.receive(&mut stream) {
+                Ok(Some(grant)) => break (grant, stream),
+                Ok(None) => respond(stream, false),
+                Err(e) => {
+                    respond(stream, false);
+                    return Err(e);
                 }
-            }
+            },
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(60))
             }
             Err(_) => return Err(INVALID.into()),
         }
     };
+    // Stop accepting codes immediately, but acknowledge success only after
+    // verifying the identity and committing credentials to the OS store.
     drop(listener);
-    check(stop)?;
+    let result = check(stop).and_then(|()| finish(a, grant));
+    respond(stream, result.is_ok());
+    result
+}
+
+fn register(
+    account: &Account,
+    stop: &AtomicBool,
+    a: Attempt,
+    grant: Grant,
+) -> Result<Registration, String> {
     let reply = exchange(&[
         ("grant_type", "authorization_code"),
         ("client_id", &grant.client_id),
@@ -194,9 +238,11 @@ pub(super) fn authorize(
         ("redirect_uri", &a.redirect),
         ("resource", RESOURCE),
     ])
-    .map_err(|_| INVALID)?;
+    .map_err(|_| "ChatGPT code exchange failed. Start sign-in again.")?;
     check(stop)?;
-    let jwks = get("https://auth.openai.com/.well-known/jwks.json", None)?;
+    let jwks = get("https://auth.openai.com/.well-known/jwks.json", None).map_err(
+        |_| "Could not load OpenAI’s signing keys. Check your connection and sign in again.",
+    )?;
     let subject = verify(
         reply.id_token.as_deref().ok_or(INVALID)?,
         &grant.client_id,
@@ -219,12 +265,20 @@ pub(super) fn authorize(
 
 fn verify(raw: &str, client_id: &str, nonce: &str, jwks: &[u8]) -> Result<String, String> {
     use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
+    // OIDC permits a string or array. Molt trusts only its own issued client.
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Audience {
+        Single(String),
+        Array([String; 1]),
+    }
     #[derive(Deserialize)]
     struct Claims {
         sub: String,
         nonce: String,
         iat: u64,
-        aud: String,
+        aud: Audience,
+        azp: Option<String>,
     }
     let header = decode_header(raw).map_err(|_| INVALID)?;
     let kid = header.kid.ok_or(INVALID)?;
@@ -259,7 +313,13 @@ fn verify(raw: &str, client_id: &str, nonce: &str, jwks: &[u8]) -> Result<String
     let c = decode::<Claims>(raw, &key, &validation)
         .map_err(|_| INVALID)?
         .claims;
-    if c.nonce != nonce || c.aud != client_id || c.sub.is_empty() || c.iat > crate::now() + 60 {
+    let (Audience::Single(aud) | Audience::Array([aud])) = c.aud;
+    if c.nonce != nonce
+        || aud != client_id
+        || c.azp.is_some_and(|party| party != client_id)
+        || c.sub.trim().is_empty()
+        || c.iat > crate::now() + 60
+    {
         return Err(INVALID.into());
     }
     Ok(c.sub)
@@ -282,6 +342,18 @@ mod tests {
         assert!(verify(valid, "oaiapp_fixture", "wrong", keys).is_err());
         assert!(verify(expired, "oaiapp_fixture", "offline", keys).is_err());
         assert!(verify(&format!("{valid}X"), "oaiapp_fixture", "offline", keys).is_err());
+    }
+    #[test]
+    fn signed_openai_array_audience_is_bound_to_the_issued_client() {
+        // Disposable signing key; OpenAI's sample ID token uses aud: [client_id].
+        let keys = br#"{"keys":[{"kty":"RSA","e":"AQAB","kid":"fixture","n":"oHd7K8lbfg7lsiY_4j1UE34yRlp-aGFaYpib0IpBJLmek1F3U1fVMrWd3ZRyQEN-ULSBeHGvY5Axt63PjpyIl9mwm21ob6IpT1-TTR8tabEkVFwZxJl54AXusH6dXA1TKidcMt-2GSWVDZoD2pVFH0xspcoRl2Dd4fv1LKdvCAkwBWux2rBOJxH7OJjmuxrJWYnTzC8JJskatmoz9gSge1rpcW7nLvIdRvAz_6LnBeuauyEGSB5uF8hCcX_Ql1k4nwf3_sTepMS1QUbpwd6wi-1cPS7mWIwrP1TggQeYpY9_tH0IIbe2zCv-gIVHg43-ArlJg_pkXH0ImevvNdBpfQ"}]}"#;
+        let valid = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImZpeHR1cmUifQ.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsInN1YiI6InRlc3Qtb25seSIsImF1ZCI6WyJvYWlhcHBfZml4dHVyZSJdLCJub25jZSI6Im9mZmxpbmUiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMH0.PBowkxd-6Rvz2tyDp2XE8RvO87gmlQzfR4eI6PYb0Crkcukpp9-SwuyFCImOEWTAOThQWvwYxl_f2j7-DlmrZGbcy0QKxjB7yDiyd0ePoTN_Cwk73Ue1SNugGmxRDsqaYcU_1YgWvadDy185-LVGTmQHoeYItpn_fvkDTRKZtEvQFZi169guIqy2TlOU13QM2_HBn7f0KxkIdJtAZnxJg2plaW0DAr_YtxO1V2Z3jPJJfz9ODDP5jFkG5cefUSKsG1yaD2eVWUadh2OKramP-LHcAQpnciTM_pG8oR5d7vzkWWtuuQNzUZqQ1nAmpBB7zdYrst16Y71ccnmO4S5cIg";
+        assert_eq!(
+            verify(valid, "oaiapp_fixture", "offline", keys).unwrap(),
+            "test-only"
+        );
+        assert!(verify(valid, "other", "offline", keys).is_err());
+        assert!(verify(valid, "oaiapp_fixture", "other", keys).is_err());
     }
     #[test]
     fn registration_uses_fresh_pkce_state_and_nonce_and_rejects_misbinding() {
@@ -335,28 +407,105 @@ mod tests {
         assert!(verify("invalid", "fixture", &a.nonce, b"{}").is_err());
     }
     #[test]
+    fn a_nonblocking_listener_can_receive_split_callback_headers() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let a = Attempt::new(addr.port(), Some("oaiapp_fixture".into())).unwrap();
+        let mut client = TcpStream::connect(addr).unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        // Simulate platforms where accept inherits the listener's mode.
+        stream.set_nonblocking(true).unwrap();
+        write!(
+            client,
+            "GET /auth/callback?code=x&state={} HTTP/1.1\r\n",
+            a.state
+        )
+        .unwrap();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            write!(client, "Host: {addr}\r\n\r\n").unwrap();
+        });
+        let result = a.receive(&mut stream);
+        writer.join().unwrap();
+        assert!(matches!(result, Ok(Some(_))));
+    }
+    fn redirect(url: &str, host: &str, params: &str) -> TcpStream {
+        let url = Url::parse(url).unwrap();
+        let pairs = url
+            .query_pairs()
+            .collect::<std::collections::HashMap<_, _>>();
+        let uri = Url::parse(&pairs["redirect_uri"]).unwrap();
+        let port = uri.port().unwrap();
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let state = &pairs["state"];
+        write!(
+            client,
+            "GET /auth/callback?{params}&state={state} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n"
+        )
+        .unwrap();
+        client
+    }
+    #[test]
+    fn browser_reports_the_final_result_not_just_receipt_of_a_code() {
+        for saved in [true, false] {
+            let mut client = None;
+            let result = with_callback(
+                uuid::Uuid::new_v4(),
+                None,
+                &AtomicBool::new(false),
+                |url| {
+                    client = Some(redirect(
+                        url,
+                        "127.0.0.1",
+                        "code=private-code&client_id=oaiapp_fixture",
+                    ));
+                    Ok(())
+                },
+                |_, grant| {
+                    assert_eq!(grant.client_id, "oaiapp_fixture");
+                    if saved {
+                        Ok(())
+                    } else {
+                        Err("private failure".into())
+                    }
+                },
+            );
+            assert_eq!(result.is_ok(), saved);
+            let mut response = String::new();
+            client.unwrap().read_to_string(&mut response).unwrap();
+            assert_eq!(response.starts_with("HTTP/1.1 200 OK"), saved);
+            assert_eq!(response.contains("Signed in with ChatGPT"), saved);
+            assert_eq!(response.contains("Sign-in did not finish"), !saved);
+            assert!(response.contains("Cache-Control: no-store"));
+            assert!(!response.contains("private") && !response.contains("oaiapp_fixture"));
+        }
+    }
+    #[test]
     fn cancel_and_denial_close_the_callback_without_a_token_request() {
-        let account = Account {
-            host: uuid::Uuid::new_v4(),
-            registration: None,
-        };
         let stopped = AtomicBool::new(false);
-        let err=authorize(&account,&stopped,|url|{
-            let url=Url::parse(url).unwrap();
-            let pairs=url.query_pairs().collect::<std::collections::HashMap<_,_>>();
-            let uri=Url::parse(&pairs["redirect_uri"]).unwrap();
-            let port=uri.port().unwrap();
-            for (host,state) in [("wrong","wrong"),("127.0.0.1",pairs["state"].as_ref())] {
-                let mut client=TcpStream::connect((Ipv4Addr::LOCALHOST,port)).unwrap();
-                write!(client,"GET /auth/callback?error=access_denied&state={state} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n").unwrap();
-            }
-            Ok(())
-        }).err();
+        let err = with_callback(
+            uuid::Uuid::new_v4(),
+            None,
+            &stopped,
+            |url| {
+                redirect(url, "wrong", "code=x&client_id=oaiapp_fixture");
+                redirect(url, "127.0.0.1", "error=access_denied");
+                Ok(())
+            },
+            |_, _| panic!("unexpected exchange"),
+        )
+        .err();
         assert_eq!(err.as_deref(), Some(DENIED));
-        let err = authorize(&account, &stopped, |_| {
-            stopped.store(true, Ordering::Relaxed);
-            Ok(())
-        })
+        let err = with_callback(
+            uuid::Uuid::new_v4(),
+            None,
+            &stopped,
+            |_| {
+                stopped.store(true, Ordering::Relaxed);
+                Ok(())
+            },
+            |_, _| panic!("unexpected exchange"),
+        )
         .err();
         assert_eq!(err.as_deref(), Some("Stopped"));
     }
