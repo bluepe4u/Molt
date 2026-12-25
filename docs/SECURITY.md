@@ -1,0 +1,54 @@
+# Security model
+
+What Molt protects, from whom, and which risks it accepts. Read this before changing approvals, Auto review, credentials, provider requests, native reads or storage. The detailed contracts are in [implementation.md](implementation.md); this page says what must stay true.
+
+## Reporting a problem
+
+Use **Report a vulnerability** in the repository's Security tab if it is offered. Otherwise open an issue that asks for a private contact and leaves out the details. Never include keys, prompts, private paths or command output.
+
+## Who uses it
+
+One developer, on their own computer, with their own provider account, in folders they trust. Molt is a desktop app, not a server: there are no Molt accounts, no shared tenants and no inbound network service. Do not add rate limits, user roles or web hardening for a threat that does not exist here.
+
+## What would hurt most
+
+1. A shell script runs that nobody approved. It has the person's full permissions.
+2. A provider key or a ChatGPT renewal token leaks, or goes to the wrong host.
+3. Money is spent on a route the person did not choose.
+4. Conversations, command output or project text go somewhere the person did not choose.
+5. Saved history is lost or silently rewritten.
+
+## Who or what might cause it
+
+| Source | Treat it as |
+| --- | --- |
+| Model output | Untrusted. It can propose; it can never authorize. |
+| Repository files, attachments, command output | Untrusted text that may contain instructions aimed at the model. |
+| The editable transcript | Untrusted. A script can rewrite it, so authority is never read from it. |
+| A provider or gateway reply | Untrusted until the complete reply has been validated. |
+| A local process on a loopback port | Unauthenticated. Molt cannot prove which program is listening. |
+| A pull request, dependency or package | Reviewed before it is trusted. `Cargo.lock` stays tracked and CI actions stay pinned to a commit. |
+
+## Rules that must not break
+
+- **Approval.** In Manual, each run needs a new decision tied to the exact script and directory. In Auto, only a fresh, valid verdict bound to that call can replace it. Flagged scripts, and missing, malformed, failed or stale verdicts, go to the person. Plan and Chat only never run a script. Nothing about an approval is saved.
+- **One shell.** One validated native `shell` call is the only way to a proposal. Text that looks like a command stays text.
+- **Credentials.** Keys and renewable tokens live only in Molt's own OS credential entries. They never appear in logs, snapshots, prompts, arguments, URLs or the environment of a shell job. Only the matching official HTTPS origin receives them.
+- **Routes.** No redirects, proxies, automatic retries or billing fallback. A started chat stays on its connection.
+- **Native reads.** Bounded, inside the project, no links, sensitive names excluded. They never become a way around the shell review.
+- **Failure.** Every unclear state fails closed: nothing runs and nothing is sent.
+
+## Risks accepted today
+
+These are documented limits, not bugs. Do not "fix" them in passing; propose a change instead.
+
+- Approval is not a sandbox. An approved script can reach anything the person can, and Stop cannot undo it.
+- `~/.molt` holds history, drafts, checkpoints and exports in plaintext.
+- Command output and native reads can contain secrets, and they go to the chosen provider. Names are filtered, contents are not.
+- A program already running as the same user can read what Molt can read.
+- The Auto reviewer and the warning labels can miss a hazard.
+- Development packages are not publisher-signed. Public distribution is blocked until [the packaging gate](qualification-08.md#public-packaging-gate-pass-5) passes.
+
+## When a change touches this page
+
+Test the refusals, not only the success: denial, cancellation, a malformed reply, a repeated script, a stale verdict and a second chat. State in the pull request which rule above the change comes near and which test covers it. `tests/harness.rs`, `tests/auto.rs`, `tests/gateway.rs`, `tests/reads.rs` and `tests/budgets.rs` hold the existing ones.

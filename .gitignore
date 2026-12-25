@@ -9,7 +9,8 @@ Thumbs.db
 .env.*
 !.env.example
 
-# Local assistant state and Python measurement cache
-/.claude/
+# Local assistant state and Python measurement cache. Shared skills are tracked.
+/.claude/*
+!/.claude/skills/
 /.molt/
 __pycache__/
