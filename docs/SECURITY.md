@@ -12,7 +12,7 @@ One developer, on their own computer, with their own provider account, in folder
 
 ## What would hurt most
 
-1. A shell script runs that nobody approved. It has the person's full permissions.
+1. A shell script runs that neither an approval, an Auto verdict nor Full access allowed. It has the person's full permissions.
 2. A provider key or a ChatGPT renewal token leaks, or goes to the wrong host.
 3. Money is spent on a route the person did not choose.
 4. Conversations, command output or project text go somewhere the person did not choose.
@@ -31,7 +31,7 @@ One developer, on their own computer, with their own provider account, in folder
 
 ## Rules that must not break
 
-- **Approval.** In Manual, each run needs a new decision tied to the exact script and directory. In Auto, only a fresh, valid verdict bound to that call can replace it. The reviewer judges every script, including risky ones. Missing, malformed, failed or stale verdicts go to the person. Plan and Chat only never run a script. Nothing about an approval is saved.
+- **Approval.** In Manual, each run needs a new decision tied to the exact script and directory. In Auto, only a fresh, valid verdict bound to that call can replace it. The reviewer judges every script, including risky ones. Missing, malformed, failed or stale verdicts go to the person. In Full access, the person confirms once for one chat, and valid calls from its live turns then run without review. That grant ends on revocation, a model change or a restart, and never reaches a fork or new chat. Plan and Chat only never run a script. Nothing about an approval or grant is saved.
 - **One shell.** One validated native `shell` call is the only way to a proposal. Text that looks like a command stays text.
 - **Credentials.** Keys and renewable tokens live only in Molt's own OS credential entries. They never appear in logs, snapshots, prompts, arguments, URLs or the environment of a shell job. Only the matching official HTTPS origin receives them.
 - **Routes.** No redirects, proxies, automatic retries or billing fallback. A started chat stays on its connection.
@@ -43,6 +43,7 @@ One developer, on their own computer, with their own provider account, in folder
 These are documented limits, not bugs. Do not "fix" them in passing; propose a change instead.
 
 - Approval is not a sandbox. An approved script can reach anything the person can, and Stop cannot undo it.
+- Full access is intended to run unattended. It skips the reviewer, so risky commands run too, with the person's full permissions and network access.
 - `~/.molt` holds history, drafts, checkpoints and exports in plaintext.
 - Command output and native reads can contain secrets, and they go to the chosen provider. Names are filtered, contents are not.
 - A program already running as the same user can read what Molt can read.
@@ -52,4 +53,4 @@ These are documented limits, not bugs. Do not "fix" them in passing; propose a c
 
 ## When a change touches this page
 
-Test the refusals, not only the success: denial, cancellation, a malformed reply, a repeated script, a stale verdict and a second chat. State in the pull request which rule above the change comes near and which test covers it. `tests/harness.rs`, `tests/auto.rs`, `tests/gateway.rs`, `tests/reads.rs` and `tests/budgets.rs` hold the existing ones.
+Test the refusals, not only the success: denial, cancellation, a malformed reply, a repeated script, a stale verdict and a second chat. State in the pull request which rule above the change comes near and which test covers it. `tests/harness.rs`, `tests/auto.rs`, `tests/full_access.rs`, `tests/gateway.rs`, `tests/reads.rs` and `tests/budgets.rs` hold the existing ones.

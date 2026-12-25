@@ -194,7 +194,7 @@ Choose a mode with the shield button in the composer. The choice applies to this
 | **Manual** · default | Share supported native reads when **Settings → General → Share project reads automatically** is on. Otherwise review every proposal. Every actual shell invocation needs a fresh **Run once** decision, even for an identical repeat. |
 | **Auto** · opt-in | Run a proposed script without asking you only after a separate reviewer approves that exact call. Enables checkpoints. Resets to Manual on restart and fork. |
 | **Plan** | Explore files, search code and inspect Git without executing shell scripts or editing files. Native reads are shared regardless of the Manual setting. |
-| **Full access** · opt-in | Run commands directly as your user, including flagged scripts. No reviewer, personal prompts or Auto boundaries. Git is optional. |
+| **Full access** · opt-in | Run commands directly as your user, including risky ones. No reviewer, personal prompts or Auto boundaries. Git is optional. |
 
 **For unattended work**, choose **Shield → Full access → Enable full access**. Check the folder and model first. The grant covers this conversation, including queued and background work. The highlighted shield stays visible. Switch back to Manual to revoke it. Changing models, forking, starting a new chat or restarting does not carry the grant over. Billing confirmations and message budgets still apply.
 
