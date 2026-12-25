@@ -533,20 +533,33 @@ pub(super) fn preview(
                 show(ui, &view.text, size, c);
             }
         }
-        for (name, output) in [("stdout", &view.stdout), ("stderr", &view.stderr)] {
-            if !output.is_empty() {
-                ui.small(name);
-                ui.add(
-                    Label::new(RichText::new(output).monospace().size(12.))
-                        .selectable(true)
-                        .wrap(),
-                );
-            }
-        }
-        if view.clipped {
-            ui.small("Preview truncated");
-        }
+        output(ui, view);
     });
+}
+/// Literal process output, shared by the live command row and interrupted previews.
+fn output(ui: &mut Ui, view: &crate::live::Preview) {
+    for (name, output) in [("stdout", &view.stdout), ("stderr", &view.stderr)] {
+        if !output.is_empty() {
+            ui.small(name);
+            ui.add(
+                Label::new(RichText::new(output).monospace().size(12.))
+                    .selectable(true)
+                    .wrap(),
+            );
+        }
+    }
+    if view.clipped {
+        ui.small("Preview truncated");
+    }
+}
+/// Output of a script that is still running, inside its own command row.
+pub(super) fn live_output(ui: &mut Ui, view: &crate::live::Preview, c: Palette) {
+    ui.label(
+        RichText::new("Running · Live output")
+            .color(c.muted)
+            .size(12.),
+    );
+    output(ui, view);
 }
 
 #[cfg(test)]

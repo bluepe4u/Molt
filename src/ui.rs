@@ -864,6 +864,17 @@ impl Molt {
                 let compact = self.prefs.compact;
                 ui.spacing_mut().item_spacing.y = if compact { 2. } else { 4. };
                 let boundary = self.session().chat_only_boundary();
+                // A running script streams into its own closed row. Showing the
+                // output below it would flash by and vanish when the script ends.
+                let running = self
+                    .workers
+                    .get(&self.active)
+                    .filter(|w| w.shell)
+                    .and_then(|w| {
+                        let last = self.session().history.len().checked_sub(1)?;
+                        (self.session().history[last].role == Role::Command)
+                            .then_some((last, &w.preview))
+                    });
                 for (idx, entry) in self.session().history.iter().enumerate() {
                     if boundary == Some(idx) {
                         ui.separator();
@@ -932,9 +943,12 @@ impl Molt {
                                         .selectable(true),
                                     );
                                 }
+                                let live =
+                                    running.and_then(|(last, view)| (last == idx).then_some(view));
                                 if reply::command_row(ui, title, elapsed, c) {
                                     ScrollArea::vertical()
                                         .id_salt("command-detail")
+                                        .stick_to_bottom(live.is_some())
                                         .max_height((r.height() * 0.5).min(320.))
                                         .show_named(ui, "command details", |ui| {
                                             if let Some(reason) = approval {
@@ -963,6 +977,9 @@ impl Molt {
                                             if let Some(output) = output {
                                                 ui.separator();
                                                 reply::literal(ui, "Output", &output.text, c);
+                                            } else if let Some(view) = live {
+                                                ui.separator();
+                                                reply::live_output(ui, view, c);
                                             }
                                         });
                                 }
@@ -1031,7 +1048,9 @@ impl Molt {
                         .on_hover_text("Copy only your message, without history or attachments. Nothing is sent.")
                         .clicked();
                 }
-                if let Some(worker) = self.workers.get(&self.active) {
+                if running.is_some() {
+                    // Already shown in the command row above.
+                } else if let Some(worker) = self.workers.get(&self.active) {
                     reply::preview(ui, &worker.preview, worker.shell, false, size, c);
                 } else if let Some(preview) = self.interrupted.get(&self.active) {
                     reply::preview(
