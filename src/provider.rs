@@ -272,17 +272,15 @@ impl Model {
         if let Some(profile) = self.profile() {
             return &profile.efforts;
         }
+        let unlisted: &[&str] = match (self.provider, self.id.as_str()) {
+            (Provider::Claude, "opus" | "sonnet" | "haiku" | "fable") => FULL,
+            _ => &[],
+        };
         self.provider
             .models()
             .iter()
             .find(|m| m.0 == self.id)
-            .map_or_else(
-                || match (self.provider, self.id.as_str()) {
-                    (Provider::Claude, "opus" | "sonnet" | "haiku" | "fable") => FULL,
-                    _ => &[] as &[&str],
-                },
-                |m| m.2,
-            )
+            .map_or(unlisted, |m| m.2)
     }
     pub fn same_route_model(&self, other: &Self) -> bool {
         self.provider == other.provider && self.id == other.id
