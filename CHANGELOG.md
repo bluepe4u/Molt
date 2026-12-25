@@ -4,6 +4,8 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+- **Auto** asks you far less often. The separate reviewer now decides every script, including commits, installs, deletions and pushes that used to go straight to you. It is told to block risky steps unless your messages clearly ask for them. No second check stands behind it, so a wrong verdict can do damage. Failed reviews and folders that aren’t a Git root still ask you.
+- Commands approved in **Auto** no longer add a line to the chat. Expand a command to see the reviewer’s reason. Blocked commands still show **Not run** and why.
 - **macOS · ChatGPT plan:** Molt no longer rereads the saved password for every model list, turn or follow-up. Existing connections move to one Keychain item on first access. macOS may ask for the old items during that upgrade or for a new build.
 - ChatGPT plan inference now stops waiting on a stalled OS credential dialog after at most 60 seconds, or sooner on Stop or a shorter turn deadline. Claude Code reports model, isolation and incomplete-answer problems without showing raw CLI output. An assistant error cannot be overridden by a later success record.
 - Reject contradictory Responses frames: a refusal cannot be replaced by a later shell proposal, even with Full access.

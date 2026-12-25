@@ -42,7 +42,7 @@ Look at it at 810 × 580 and a larger size, in both themes, with long text and r
 
 - **Should the theme follow the system?** Today it does not. The specification records this as a fact, without a reason.
 - **What accessibility standard is the target?** Contrast, focus and screen-reader checks are required, but no level such as WCAG AA is named.
-- **Is Full access visible enough?** A highlighted shield is the only lasting sign described for a mode that runs flagged commands without asking.
+- **Is Full access visible enough?** A highlighted shield is the only lasting sign described for a mode that runs risky commands without asking.
 - **Should image input be supported?** The roadmap calls the first harness text-only and claims no parity with Freehand's images. No later decision is recorded.
 - **Will the interface be translated?** Japanese fallback fonts cover typed and displayed text. No source mentions a translated interface.
 - **When should Molt stop following Freehand's layout?** The sources describe matching its references, not when to depart from them.
