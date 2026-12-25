@@ -12,6 +12,35 @@ def xdo(*args):
     return sp.check_output(['xdotool', *args], text=True, timeout=5).strip()
 
 
+def visible_window(client, seconds=30):
+    """Wait for the first visible window. If none appears, say what the client was doing."""
+    start = time.monotonic()
+    search = ['xdotool', 'search', '--onlyvisible']
+    while time.monotonic() - start < seconds:
+        if client.poll() is not None:
+            raise RuntimeError(f'Molt exited with code {client.returncode} before showing a window')
+        found = sp.run([*search, '--pid', str(client.pid)], text=True, capture_output=True, timeout=5)
+        if found.stdout.strip():
+            (wid,) = found.stdout.split()
+            print(f'Window visible after {time.monotonic() - start:.1f}s', flush=True)
+            return wid
+        time.sleep(0.2)
+    threads = []
+    for task in sorted(Path(f'/proc/{client.pid}/task').iterdir()):
+        try:
+            state = (task / 'stat').read_text().rsplit(')', 1)[1].split()[0]
+            threads.append(f"{(task / 'comm').read_text().strip()} {state} {(task / 'wchan').read_text()}")
+        except OSError:  # The thread ended while being read.
+            continue
+    hidden = sp.run(['xdotool', 'search', '--pid', str(client.pid)], text=True, capture_output=True, timeout=5)
+    others = sp.run([*search, '--name', '.'], text=True, capture_output=True, timeout=5)
+    raise RuntimeError(
+        f'No visible window after {seconds}s, Molt still running\n'
+        f'Threads (name, state, kernel wait): {threads}\n'
+        f'Molt windows including hidden: {hidden.stdout.split()} {hidden.stderr.strip()}\n'
+        f'Named visible windows: {others.stdout.split()} {others.stderr.strip()}')
+
+
 def accessible(pid):
     # Signed-candidate runs have their own session bus, display and AT-SPI registry.
     import gi
@@ -61,10 +90,10 @@ with tempfile.TemporaryDirectory() as tmp:
                 'org.a11y.Status', 'IsEnabled', '<true>'], check=True, timeout=10)
     client = sp.Popen([binary, project], cwd=project, env=env)
     try:
-        time.sleep(4)
+        wid = visible_window(client)
+        time.sleep(3)  # Let the first frames settle before typing.
         if check_access:
             accessible(client.pid)
-        (wid,) = xdo('search', '--onlyvisible', '--pid', str(client.pid)).split()
         xdo('windowfocus', '--sync', wid)
         assert xdo('getwindowfocus') == wid
         xdo('type', '--delay', '90', 'draftmarker')
