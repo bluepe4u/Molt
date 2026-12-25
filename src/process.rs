@@ -25,9 +25,25 @@ pub(crate) struct Watch {
     pub stderr: Option<Observer>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum CaptureLimit {
+    // Protocols and Git require a contiguous prefix. Never splice frames.
+    Prefix(usize),
+    // The end of a build log often contains the only actionable diagnostic.
+    Shell,
+}
+
 // Accumulate complete UTF-8 lines directly in the bounded final capture. Drain
 // overflow without forwarding it or letting the child block on a full pipe.
-fn drain(reader: impl Read, limit: usize, mut observe: Option<Observer>) -> io::Result<String> {
+fn drain(
+    reader: impl Read,
+    mode: CaptureLimit,
+    mut observe: Option<Observer>,
+) -> io::Result<String> {
+    let limit = match mode {
+        CaptureLimit::Prefix(n) => n,
+        CaptureLimit::Shell => 32768,
+    };
     let mut reader = BufReader::new(reader);
     let mut bytes = Vec::new();
     let mut bounded = reader.by_ref().take(limit as u64);
@@ -43,6 +59,26 @@ fn drain(reader: impl Read, limit: usize, mut observe: Option<Observer>) -> io::
         }
     } else {
         bounded.read_to_end(&mut bytes)?;
+    }
+    if matches!(mode, CaptureLimit::Shell) && !reader.fill_buf()?.is_empty() {
+        // Keep the first half and a fixed-size ring of the most recent bytes.
+        let (head, tail) = bytes.split_at_mut(limit / 2);
+        let mut start = 0;
+        let mut omitted = 0u64;
+        loop {
+            let n = reader.read(&mut tail[start..])?;
+            if n == 0 {
+                break;
+            }
+            omitted += n as u64;
+            start = (start + n) % tail.len();
+        }
+        tail.rotate_left(start);
+        return Ok(format!(
+            "{}\n[output truncated: {omitted} bytes omitted]\n{}",
+            String::from_utf8_lossy(head),
+            String::from_utf8_lossy(tail)
+        ));
     }
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if io::copy(&mut reader, &mut io::sink())? > 0 {
@@ -85,13 +121,21 @@ pub fn capture(
     timeout: Duration,
     stop: &AtomicBool,
 ) -> io::Result<Output> {
-    capture_live(cmd, input, limit, timeout, None, stop, Watch::default())
+    capture_live(
+        cmd,
+        input,
+        CaptureLimit::Prefix(limit),
+        timeout,
+        None,
+        stop,
+        Watch::default(),
+    )
 }
 
 pub(crate) fn capture_live(
     mut cmd: Command,
     input: Option<Vec<u8>>,
-    limit: usize,
+    limit: CaptureLimit,
     timeout: Duration,
     idle: Option<Duration>,
     stop: &AtomicBool,
@@ -183,7 +227,7 @@ mod tests {
         let reader = input[..2].chain(&input[2..]);
         let out = drain(
             reader,
-            7,
+            CaptureLimit::Prefix(7),
             Some(Box::new(move |s| tx.send(s.to_string()).unwrap())),
         )
         .unwrap();
@@ -206,9 +250,17 @@ mod tests {
         let mut cmd = Command::new("/bin/bash");
         cmd.env_remove("BASH_ENV")
             .args(["--noprofile", "--norc", "-c", "echo preview; sleep 10"]);
-        let err = capture_live(cmd, None, 1024, Duration::from_secs(3), None, &stop, watch)
-            .err()
-            .unwrap();
+        let err = capture_live(
+            cmd,
+            None,
+            CaptureLimit::Prefix(1024),
+            Duration::from_secs(3),
+            None,
+            &stop,
+            watch,
+        )
+        .err()
+        .unwrap();
         assert_eq!(err.to_string(), "Stopped");
         assert!(stop.load(Ordering::Relaxed));
     }
@@ -222,7 +274,7 @@ mod tests {
             capture_live(
                 cmd,
                 None,
-                1024,
+                CaptureLimit::Prefix(1024),
                 Duration::from_millis(total),
                 Some(Duration::from_millis(500)),
                 &AtomicBool::new(false),
@@ -244,12 +296,37 @@ mod tests {
         assert!(err.to_string().contains("Idle"));
     }
     #[test]
+    fn only_shell_logs_keep_the_tail_and_report_the_gap() {
+        let full = "x".repeat(32768);
+        assert_eq!(
+            drain(full.as_bytes(), CaptureLimit::Shell, None).unwrap(),
+            full
+        );
+        for n in [1, 8191, 16384, 16385, 1_000_000] {
+            let log = format!("START{}FINAL ERROR", "y".repeat(32768 - 16 + n));
+            let text = drain(log.as_bytes(), CaptureLimit::Shell, None).unwrap();
+            assert_eq!(
+                text,
+                format!(
+                    "{}\n[output truncated: {n} bytes omitted]\n{}",
+                    &log[..16384],
+                    &log[log.len() - 16384..]
+                )
+            );
+            let protocol = drain(log.as_bytes(), CaptureLimit::Prefix(32768), None).unwrap();
+            assert_eq!(protocol, format!("{}\n[output truncated]", &log[..32768]));
+        }
+    }
+    #[test]
     fn truncation_is_visible() {
         assert_eq!(
-            drain(&b"12345"[..], 4, None).unwrap(),
+            drain(&b"12345"[..], CaptureLimit::Prefix(4), None).unwrap(),
             "1234\n[output truncated]"
         );
-        assert_eq!(drain(&b"1234"[..], 4, None).unwrap(), "1234");
+        assert_eq!(
+            drain(&b"1234"[..], CaptureLimit::Prefix(4), None).unwrap(),
+            "1234"
+        );
     }
     #[test]
     fn deadline_and_stop_end_a_running_command() {

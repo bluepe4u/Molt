@@ -68,11 +68,17 @@ fn checkpoint_exclusions_restore_stale_delete_and_forget() {
         "account.pem",
         "credentials.json",
         "private_key.txt",
+        "Service-Account.json",
         "untracked.txt",
     ] {
         fs::write(r.join(name), "excluded").unwrap();
     }
     fs::write(r.join("binary.dat"), [0, 3, 4]).unwrap();
+    fs::write(
+        r.join("fixture.txt"),
+        "  -----BEGIN PRIVATE KEY-----\nsynthetic",
+    )
+    .unwrap();
     fs::write(r.join("big.txt"), vec![b'x'; 128 * 1024 + 1]).unwrap();
     run(
         r,
@@ -87,6 +93,8 @@ fn checkpoint_exclusions_restore_stale_delete_and_forget() {
             "account.pem",
             "credentials.json",
             "private_key.txt",
+            "Service-Account.json",
+            "fixture.txt",
         ],
     )
     .unwrap();
@@ -101,7 +109,7 @@ fn checkpoint_exclusions_restore_stale_delete_and_forget() {
     let points = checkpoints::load(r, &f.vault).unwrap();
     let point = &points[0];
     assert_eq!(point.files.len(), 2);
-    assert_eq!(point.skipped, 7);
+    assert_eq!(point.skipped, 9);
     let edit = &point.files[1];
     assert!(edit.preview().contains("- one\n+ two"));
     let deletion = &point.files[0];

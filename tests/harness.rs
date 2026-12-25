@@ -6,7 +6,7 @@ use molt::{
 use std::sync::atomic::{AtomicBool, Ordering};
 
 fn session(root: &std::path::Path) -> Session {
-    let mut session = Session::new(root.to_owned());
+    let mut session = Session::new(root.canonicalize().unwrap());
     session.model = Model::new(Provider::Ollama);
     session
 }
@@ -542,4 +542,53 @@ fn legacy_or_invalid_chat_only_metadata_never_replays_project_messages() {
     assert_eq!(loaded.chat_only_boundary(), Some(6));
     let preview = loaded.preview("after a project turn").unwrap();
     assert!(!preview.contains("chat answer") && !preview.contains("project result"));
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_the_reviewed_folder_or_parent_with_a_link_blocks_launch() {
+    use std::{fs, os::unix::fs::symlink};
+    for parent in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let project = base.join("parent/project");
+        fs::create_dir_all(&project).unwrap();
+        let mut s = session(&project);
+        proposed(&mut s, "write marker", "echo fixture > marker");
+        let job = s.approve(s.review().unwrap().call).unwrap();
+        let replaced = if parent {
+            base.join("parent")
+        } else {
+            project.clone()
+        };
+        let moved = base.join("moved");
+        fs::rename(&replaced, &moved).unwrap();
+        symlink(&moved, &replaced).unwrap();
+        let result = job.run(&AtomicBool::new(false));
+        assert!(!project.join("marker").exists());
+        assert!(result.is_err_and(|e| e.contains("Reopen")));
+        assert!(s.approve(1).is_none());
+    }
+}
+
+#[test]
+fn no_redraft_after_a_command_or_after_switching_to_chat_only() {
+    use molt::agent::Policy;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = session(tmp.path());
+    s.submit("private".into(), None);
+    s.receive(Err("offline".into()));
+    assert_eq!(s.unanswered_message(), Some("private"));
+    s.policy = Policy::ChatOnly;
+    assert_eq!(s.unanswered_message(), None);
+    let question = "What does this mean?\nFile: demo.txt";
+    s.submit(question.into(), None);
+    s.receive(Err("offline".into()));
+    assert_eq!(s.unanswered_message(), Some(question));
+    s.policy = Policy::Manual;
+    assert_eq!(s.unanswered_message(), None);
+    proposed(&mut s, "task", "echo fixture");
+    s.approve(s.review().unwrap().call).unwrap();
+    s.receive(Err("Stopped".into()));
+    assert_eq!(s.unanswered_message(), None);
 }

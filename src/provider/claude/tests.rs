@@ -148,7 +148,7 @@ fn sonnet_follow_up_after_approved_write_never_repeats_the_write() {
         let script = "printf APPROVED-TEST >> approved.txt";
         fs::write(root.join("reply"), FRAMES.replace("echo offline", script)).unwrap();
         let stop = AtomicBool::new(false);
-        let mut s = Session::new(root.into());
+        let mut s = Session::new(root.canonicalize().unwrap());
         s.model = Model::new(Provider::ClaudeCode);
         let job = s.submit("offline task".into(), Some(Consent::ClaudePlan));
         let run = |j: crate::agent::Job| j.run_with(&stop, |req, stop| ask_with(&cli, req, stop));
@@ -219,5 +219,32 @@ fn restart_chat_only_claude_stdin_contains_the_same_exchange_in_parent_and_fork(
         );
         assert!(input["memory"].is_null() && input["cwd"] == "" && input["native_reads"] == false);
         assert!(result.is_ok());
+    }
+}
+
+#[test]
+fn assistant_error_cannot_be_overridden_by_success_or_leak_diagnostics() {
+    for (code, known) in [
+        ("rate_limit", "usage limit"),
+        ("billing_error", "billing error"),
+        ("private-marker", FAILED),
+    ] {
+        let raw = FRAMES.replace(
+            "\"type\":\"assistant\"",
+            &format!("\"type\":\"assistant\",\"error\":\"{code}\""),
+        );
+        let err = parse(&raw, MODEL, true).err().unwrap();
+        assert!(err.contains(known) && !err.contains("private-marker"));
+    }
+    for (raw, expected) in [
+        (FRAMES.replace(MODEL, "private-marker"), "missing model"),
+        (FRAMES.replace("none", "private-marker"), "isolated tools"),
+        (
+            FRAMES.lines().take(2).collect::<Vec<_>>().join("\n"),
+            "without a final result",
+        ),
+    ] {
+        let err = parse(&raw, MODEL, true).err().unwrap();
+        assert!(err.contains(expected) && !err.contains("private-marker"));
     }
 }

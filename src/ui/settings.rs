@@ -146,6 +146,7 @@ fn count(n: usize, singular: &str, plural: &str) -> String {
 }
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum DataAction {
+    Messages,
     Export,
     Backup,
     Recover,
@@ -156,6 +157,7 @@ pub(super) enum DataAction {
 impl DataAction {
     fn confirmation(self, count: usize) -> String {
         match self {
+            Self::Messages => "Save all sent messages and replies in this chat as plaintext (.txt)? Excludes drafts, attachments and command records. Replies can quote private data. Review the file before sharing.".into(),
             Self::Export => "Export the open chat as plaintext JSON, including its draft, working context, project path and command output?".into(),
             Self::Backup => "Replace sessions.manual.json with all current chats (including Trash), drafts and preferences?".into(),
             Self::Recover => "Add all manual backup chats to Trash as new copies? Current chats and preferences stay intact. Duplicate usage totals are excluded.".into(),
@@ -196,6 +198,7 @@ impl Molt {
         ui.add_enabled_ui(enabled, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (action, label) in [
+                    (Messages, "Save messages…"),
                     (Export, "Export chat…"),
                     (Backup, "Save backup…"),
                     (Recover, "Recover…"),
@@ -206,7 +209,14 @@ impl Molt {
                         continue;
                     }
                     if ui
-                        .add_enabled(action != Empty || count > 0, Button::new(label))
+                        .add_enabled(
+                            match action {
+                                Empty => count > 0,
+                                Messages => self.session().messages().next().is_some(),
+                                _ => true,
+                            },
+                            Button::new(label),
+                        )
                         .clicked()
                     {
                         self.overlay.data = Some(action);
@@ -227,6 +237,7 @@ impl Molt {
                     if ui.button(yes).clicked() && enabled {
                         self.overlay.data = None;
                         let task = match action {
+                            Messages => Task::Messages(Box::new(self.chats[&self.active].clone())),
                             Export => Task::Export(Box::new(self.chats[&self.active].clone())),
                             Backup => Task::Backup(self.snapshot()),
                             Recover => Task::Recover,

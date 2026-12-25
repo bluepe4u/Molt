@@ -57,7 +57,7 @@ fn defaults_follow_exact_catalog_ids_and_routes() {
 #[test]
 fn invalid_or_oversized_inputs_never_reach_inference() {
     let dir = tempfile::tempdir().unwrap();
-    let mut session = Session::new(dir.path().into());
+    let mut session = Session::new(dir.path().canonicalize().unwrap());
     for limits in [
         Limits {
             max_calls: 0,
@@ -110,7 +110,7 @@ fn invalid_or_oversized_inputs_never_reach_inference() {
 #[test]
 fn estimate_and_remaining_meter_are_per_message_and_frozen() {
     let dir = tempfile::tempdir().unwrap();
-    let mut s = Session::new(dir.path().into());
+    let mut s = Session::new(dir.path().canonicalize().unwrap());
     s.model = Protocol::Anthropic.direct("claude-sonnet-5-5").unwrap();
     let consent = Some(Consent::Direct(Protocol::Anthropic));
     let mut caps = Limits {
@@ -159,7 +159,7 @@ fn estimate_and_remaining_meter_are_per_message_and_frozen() {
 fn a_review_cannot_spend_past_the_limit_or_run_with_unknown_cost() {
     for cost in [Some(0.4), None] {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = Session::new(dir.path().into());
+        let mut s = Session::new(dir.path().canonicalize().unwrap());
         s.policy = Policy::Auto;
         let stop = AtomicBool::new(false);
         let caps = Limits {
@@ -190,7 +190,7 @@ fn a_review_cannot_spend_past_the_limit_or_run_with_unknown_cost() {
 #[test]
 fn stop_interrupts_an_approved_day_long_timeout() {
     let dir = tempfile::tempdir().unwrap();
-    let mut s = Session::new(dir.path().into());
+    let mut s = Session::new(dir.path().canonicalize().unwrap());
     let job = s.submit("task".into(), None);
     #[cfg(unix)]
     let script = "echo ready; sleep 10 & wait";
@@ -221,7 +221,7 @@ fn the_last_call_can_answer_but_cannot_launch_a_review_or_read() {
     let dir = tempfile::tempdir().unwrap();
     let stop = AtomicBool::new(false);
     for policy in [Policy::Auto, Policy::Plan, Policy::Manual] {
-        let mut s = Session::new(dir.path().into());
+        let mut s = Session::new(dir.path().canonicalize().unwrap());
         s.policy = policy;
         let limits = Limits {
             max_calls: 1,

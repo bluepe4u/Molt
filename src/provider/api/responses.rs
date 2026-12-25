@@ -30,6 +30,7 @@ struct Frame {
     output: Vec<Item>,
     usage: Option<Counts>,
     error: Option<Value>,
+    refusal: Option<Value>,
     incomplete_details: Option<Value>,
 }
 #[derive(Deserialize)]
@@ -76,7 +77,11 @@ struct Part {
 }
 pub(super) fn parse(model: &Model, text: &str) -> Result<Completion, String> {
     let data: Frame = serde_json::from_str(text).map_err(|_| INVALID)?;
-    if data.status != "completed" || data.error.is_some() || data.incomplete_details.is_some() {
+    if data.status != "completed"
+        || data.error.is_some()
+        || data.refusal.is_some()
+        || data.incomplete_details.is_some()
+    {
         return Err(INVALID.into());
     }
     let mut reasoning = vec![];

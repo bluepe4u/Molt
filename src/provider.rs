@@ -670,7 +670,7 @@ impl CliInput {
         capture_live(
             cmd,
             Some(self.bytes),
-            1_048_576,
+            crate::process::CaptureLimit::Prefix(1_048_576),
             Duration::from_secs(self.limits.inference_total_s),
             Some(Duration::from_secs(self.limits.inference_idle_s)),
             stop,

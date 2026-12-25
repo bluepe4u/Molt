@@ -284,21 +284,29 @@ fn parse(raw: &str, model: &str, structured: bool) -> Result<Completion, String>
                 } else {
                     json!([])
                 };
+                if event["model"] != model {
+                    return Err(
+                        "Claude Code started with a different or missing model. Reply discarded."
+                            .into(),
+                    );
+                }
                 if init
                     || event["tools"] != tools
                     || event["mcp_servers"] != json!([])
-                    || event["model"] != model
                     || event["apiKeySource"] != "none"
                 {
-                    return Err(INVALID.into());
+                    return Err("Claude Code did not confirm isolated tools, MCP and key settings. Reply discarded.".into());
                 }
                 init = true;
             }
             "system" => (),
             "assistant" if init => {
+                if !event["error"].is_null() {
+                    return Err(failure(raw).into());
+                }
                 let message = &event["message"];
                 if message["role"] != "assistant" || message["model"] != model {
-                    return Err(INVALID.into());
+                    return Err("Claude Code returned an unexpected assistant role or model. Reply discarded.".into());
                 }
                 for block in message["content"].as_array().ok_or(INVALID)? {
                     match block["type"].as_str() {
@@ -373,14 +381,16 @@ fn parse(raw: &str, model: &str, structured: bool) -> Result<Completion, String>
                     || c.result.trim().is_empty()
                     || event.get("structured_output").is_some()
                 {
-                    return Err(INVALID.into());
+                    return Err(
+                        "Claude Code did not complete a plain text answer. No retry made.".into(),
+                    );
                 }
                 reply = Some(c);
             }
             _ => return Err(INVALID.into()),
         }
     }
-    let mut c = reply.ok_or(INVALID)?;
+    let mut c = reply.ok_or("Claude Code ended without a final result. No retry made.")?;
     c.limits = limits;
     Ok(c)
 }

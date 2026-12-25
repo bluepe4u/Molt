@@ -9,19 +9,41 @@ use std::{
 struct Memory {
     items: RefCell<HashMap<String, Vec<u8>>>,
     fail: Cell<bool>,
+    single: bool,
+    reads: Cell<usize>,
+    cache: std::sync::Mutex<Option<vault::Cached>>,
+    revision: Cell<Option<uuid::Uuid>>,
+    deny_revision: Cell<bool>,
+    deny_delete: Cell<bool>,
 }
 impl vault::Vault for Memory {
+    fn single_item_cache(&self) -> Option<&std::sync::Mutex<Option<vault::Cached>>> {
+        self.single.then_some(&self.cache)
+    }
+    fn revision(&self) -> Result<Option<uuid::Uuid>, String> {
+        if self.deny_revision.get() {
+            return Err("denied".into());
+        }
+        Ok(self.revision.get())
+    }
     fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        self.reads.set(self.reads.get() + 1);
         Ok(self.items.borrow().get(name).cloned().map(Zeroizing::new))
     }
     fn put(&self, name: &str, data: &[u8]) -> Result<(), String> {
         if name == "current" && self.fail.get() {
             return Err("failed".into());
         }
+        if name == "current" {
+            self.revision.set(Some(uuid::Uuid::new_v4()));
+        }
         self.items.borrow_mut().insert(name.into(), data.to_vec());
         Ok(())
     }
     fn delete(&self, name: &str) -> Result<(), String> {
+        if self.deny_delete.get() {
+            return Err("denied".into());
+        }
         self.items.borrow_mut().remove(name);
         Ok(())
     }
@@ -36,6 +58,155 @@ fn fixture(suffix: &str) -> Exchange {
         expires_in: 3600,
     }
 }
+fn connected(suffix: &str) -> Account {
+    Account {
+        host: uuid::Uuid::new_v4(),
+        registration: Some(Registration {
+            client_id: "oaiapp_fixture".into(),
+            subject: "fixture".into(),
+            tokens: Some(fixture(suffix).tokens().unwrap()),
+        }),
+    }
+}
+
+#[test]
+fn mac_upgrade_reads_each_legacy_secret_once_and_reuses_only_the_bearer() {
+    let mut store = Memory::default();
+    let a = connected("existing");
+    vault::save(&store, &a).unwrap();
+    let old_items = store.items.borrow().len();
+    assert!(old_items > 3);
+    store.single = true;
+    store.reads.set(0);
+    let stop = AtomicBool::new(false);
+    let access = || access_locked(&store, &stop, |_| panic!("unexpected renewal")).unwrap();
+    for _ in 0..100 {
+        assert!(access().ends_with("-existing"));
+    }
+    assert_eq!(store.reads.get(), old_items);
+    assert_eq!(store.items.borrow().len(), 1);
+    // A restarted client makes one secret read, then none per model or turn.
+    store.cache.lock().unwrap().take();
+    for _ in 0..10 {
+        assert!(access().ends_with("-existing"));
+    }
+    assert_eq!(store.reads.get(), old_items + 1);
+    let loaded = vault::load(&store, &stop).unwrap().unwrap();
+    assert_eq!(loaded.host, a.host);
+    assert_eq!(
+        loaded.registration.unwrap().tokens.unwrap().refresh,
+        "fixture-refresh-existing"
+    );
+}
+
+#[test]
+fn mac_upgrade_never_overwrites_a_broken_account_or_discards_a_denied_write() {
+    let mut store = Memory::default();
+    vault::save(&store, &connected("existing")).unwrap();
+    store.single = true;
+    let stop = AtomicBool::new(false);
+    let before = store.items.borrow().clone();
+    store.fail.set(true);
+    assert!(vault::load(&store, &stop).is_err());
+    assert!(*store.items.borrow() == before);
+    store.fail.set(false);
+    let part = before.keys().find(|k| k.ends_with("-1")).unwrap();
+    store.items.borrow_mut().remove(part);
+    let broken = store.items.borrow().clone();
+    assert!(vault::load(&store, &stop).is_err());
+    assert!(*store.items.borrow() == broken);
+    assert!(vault::cached(&store).unwrap().is_none());
+}
+
+#[test]
+fn mac_interrupted_cleanup_resumes_without_rereading_old_secrets() {
+    let mut store = Memory::default();
+    vault::save(&store, &connected("old")).unwrap();
+    let stop = AtomicBool::new(false);
+    store.single = true;
+    store.deny_delete.set(true);
+    assert!(vault::load(&store, &stop).is_err());
+    assert!(store.items.borrow().len() > 1);
+    store.deny_delete.set(false);
+    store.reads.set(0);
+    assert!(
+        access_locked(&store, &stop, |_| panic!())
+            .unwrap()
+            .ends_with("-old")
+    );
+    assert_eq!(store.items.borrow().len(), 1);
+    assert_eq!(store.reads.get(), 1);
+}
+
+#[test]
+fn mac_other_process_rotation_sign_out_and_denied_metadata_invalidate_access() {
+    let store = Memory {
+        single: true,
+        ..Default::default()
+    };
+    let stop = AtomicBool::new(false);
+    let access = || access_locked(&store, &stop, |_| panic!("unexpected renewal"));
+    let mut a = connected("old");
+    vault::save(&store, &a).unwrap();
+    vault::remember(&store, &a); // Settings check or sign-in
+    assert!(access().unwrap().ends_with("-old"));
+    assert_eq!(store.reads.get(), 0);
+    store.deny_revision.set(true);
+    assert!(access().is_err());
+    assert!(store.cache.lock().unwrap().is_none());
+    store.deny_revision.set(false);
+    assert!(access().unwrap().ends_with("-old"));
+    // Keep this process's cache alive while a second client replaces the item.
+    let other_write = |a: &Account| {
+        let cached = store.cache.lock().unwrap().take();
+        vault::save(&store, a).unwrap();
+        *store.cache.lock().unwrap() = cached;
+    };
+    a.registration.as_mut().unwrap().tokens = Some(fixture("new").tokens().unwrap());
+    other_write(&a);
+    assert!(access().unwrap().ends_with("-new"));
+    a.registration.as_mut().unwrap().tokens = None;
+    other_write(&a);
+    assert!(access().is_err_and(|e| e == SIGN_IN));
+    assert!(vault::cached(&store).unwrap().is_none());
+}
+
+#[test]
+fn mac_expiry_renews_once_and_local_sign_out_clears_access() {
+    let store = Memory {
+        single: true,
+        ..Default::default()
+    };
+    let stop = AtomicBool::new(false);
+    let mut a = connected("old");
+    a.registration
+        .as_mut()
+        .unwrap()
+        .tokens
+        .as_mut()
+        .unwrap()
+        .expires = crate::now() + REFRESH_MARGIN;
+    vault::save(&store, &a).unwrap();
+    vault::remember(&store, &a);
+    assert!(vault::cached(&store).unwrap().is_none());
+    assert!(
+        access_locked(&store, &stop, |_| Ok(fixture("fresh")))
+            .unwrap()
+            .ends_with("-fresh")
+    );
+    assert!(
+        access_locked(&store, &stop, |_| panic!())
+            .unwrap()
+            .ends_with("-fresh")
+    );
+    assert_eq!(store.reads.get(), 1);
+    assert_eq!(store.items.borrow().len(), 1);
+    a.registration.as_mut().unwrap().tokens = None;
+    vault::save(&store, &a).unwrap();
+    assert!(vault::cached(&store).unwrap().is_none());
+    assert!(access_locked(&store, &stop, |_| panic!()).is_err_and(|e| e == SIGN_IN));
+}
+
 #[test]
 fn rotation_is_atomic_and_cancellation_never_discards_the_new_refresh_token() {
     let store = Memory::default();
@@ -71,7 +242,7 @@ fn rotation_is_atomic_and_cancellation_never_discards_the_new_refresh_token() {
     stop.store(false, Ordering::Relaxed);
     let token = access_locked(&store, &stop, |_| panic!("unnecessary refresh")).unwrap();
     assert!(token.ends_with("-new"));
-    let mut account = vault::load(&store).unwrap().unwrap();
+    let mut account = vault::load(&store, &stop).unwrap().unwrap();
     let t = account
         .registration
         .as_mut()
@@ -84,7 +255,7 @@ fn rotation_is_atomic_and_cancellation_never_discards_the_new_refresh_token() {
     vault::save(&store, &account).unwrap();
     assert!(access_locked(&store, &stop, |_| Err(SIGN_IN)).is_err());
     assert!(
-        vault::load(&store)
+        vault::load(&store, &stop)
             .unwrap()
             .unwrap()
             .registration
@@ -315,7 +486,7 @@ fn plan_transport_exposes_only_classified_stream_errors_and_validated_calls() {
 #[test]
 fn plan_http_tool_review_and_follow_up_keep_the_original_call_id() {
     let dir = tempfile::tempdir().unwrap();
-    let mut session = Session::new(dir.path().into());
+    let mut session = Session::new(dir.path().canonicalize().unwrap());
     let stop = AtomicBool::new(false);
     let job = session.submit("offline test".into(), None);
     let infer = |job: crate::agent::Job, item: Value, follow_up: bool| {
@@ -422,6 +593,11 @@ fn compact_tool_results_require_complete_unambiguous_correlated_items() {
     };
     let result = run(&[added.clone(), done.clone(), terminal.clone()]).unwrap();
     assert!(matches!(result.intent, Intent::Shell { timeout_s: 3, .. }));
+    let mut refused = terminal.clone();
+    refused["response"]["refusal"] = json!({"reason":"private refusal"});
+    assert!(run(&[done.clone(), refused]).is_err());
+    let part = json!({"type":"response.content_part.added","part":{"type":"refusal","refusal":"private refusal"}});
+    assert!(run(&[part, done.clone(), terminal.clone()]).is_err());
     let mut wrong = done.clone();
     wrong["item"]["id"] = "other".into();
     let mut gap = done.clone();
@@ -469,4 +645,74 @@ fn restart_chat_only_chatgpt_body_contains_the_same_exchange_in_parent_and_fork(
             Completion::answer("FIRST-42".into())
         }).unwrap();
     }
+}
+
+#[test]
+fn stalled_os_dialog_does_not_prevent_cancellation_or_allow_a_late_dispatch() {
+    use std::sync::mpsc;
+    for cancel in [true, false] {
+        let stop = Arc::new(AtomicBool::new(false));
+        let trigger = stop.clone();
+        let (release, wait) = mpsc::channel();
+        let (observed, done) = mpsc::channel();
+        let result = credential_wait(
+            &stop,
+            if cancel {
+                Duration::from_secs(3)
+            } else {
+                Duration::from_millis(60)
+            },
+            move |worker_stop| {
+                if cancel {
+                    trigger.store(true, Ordering::Relaxed);
+                }
+                wait.recv_timeout(Duration::from_secs(4)).unwrap();
+                observed.send(worker_stop.load(Ordering::Relaxed)).unwrap();
+                Ok(Zeroizing::new("late fixture".into()))
+            },
+        );
+        release.send(()).unwrap();
+        assert!(done.recv_timeout(Duration::from_secs(2)).unwrap());
+        assert!(result.is_err_and(|e| if cancel {
+            e == "Stopped"
+        } else {
+            e.contains("No prompt sent")
+        }));
+    }
+    let stop = AtomicBool::new(false);
+    assert!(
+        credential_wait(&stop, Duration::from_secs(2), |_| Ok(Zeroizing::new(
+            String::from("fixture")
+        )))
+        .is_ok()
+    );
+    stop.store(true, Ordering::Relaxed);
+    assert!(credential_wait(&stop, Duration::from_secs(1), |_| panic!("pre-cancelled")).is_err());
+}
+
+#[test]
+fn expired_plan_budget_cannot_reach_the_listener() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let req = transport::client_builder()
+        .https_only(false)
+        .build()
+        .unwrap()
+        .post(format!("http://{}", listener.local_addr().unwrap()));
+    let limits = Limits::default();
+    let err = transport::execute_remaining(
+        req,
+        transport::Route::ChatGPT,
+        &AtomicBool::new(false),
+        None,
+        None,
+        limits,
+        Duration::from_secs(limits.inference_total_s),
+    )
+    .unwrap_err();
+    assert!(err.contains("total time limit"));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }

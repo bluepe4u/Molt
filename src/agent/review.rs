@@ -75,6 +75,8 @@ fn risks(script: &str) -> Option<&'static str> {
         Some("Repository, history or remote change")
     } else if contains(
         ".ssh .aws .gnupg .env .molt .netrc .npmrc .git/ credential password secret token api_key private_key id_rsa keychain",
+    ) || contains(
+        "passwd api-key apikey private-key privatekey service-account service_account serviceaccount .pem .key .p12 .pfx .keystore .jks .der id_ed25519 id_ecdsa id_dsa",
     ) || has("printenv env security cmdkey")
     {
         Some("Sensitive data or application settings")
@@ -115,6 +117,48 @@ fn person_text(text: &str) -> &str {
 }
 
 impl Session {
+    fn typed_message<'a>(&self, i: usize, text: &'a str) -> &'a str {
+        let typed = match self.attachment_starts.get(&i) {
+            Some(&len) => text.get(..len).unwrap_or_default(),
+            None => text,
+        };
+        person_text(typed)
+    }
+    /// Visible conversation only, independent of the editable working context.
+    /// Omit separate attachments and legacy inline file previews. Replies may
+    /// still quote files or other private data and should be reviewed by hand.
+    pub fn messages(&self) -> impl Iterator<Item = (Role, &str)> {
+        self.history
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| match e.role {
+                Role::User => Some((e.role, self.typed_message(i, &e.text))),
+                Role::Assistant => Some((e.role, e.text.as_str())),
+                _ => None,
+            })
+    }
+    /// Recover only a person's unanswered message. Never suggest retrying a
+    /// command after a partial run, or carry project text into Chat only.
+    pub fn unanswered_message(&self) -> Option<&str> {
+        let [.., user, notice] = self.history.as_slice() else {
+            return None;
+        };
+        if self.turn.is_some() || user.role != Role::User || notice.role != Role::Notice {
+            return None;
+        }
+        let i = self.history.len() - 2;
+        if self.chat_only_entries.last() == Some(&i) {
+            return (self.policy == Policy::ChatOnly
+                && self.valid_chat_exchange()
+                && !user.text.trim().is_empty())
+            .then_some(user.text.as_str());
+        }
+        if self.policy == Policy::ChatOnly {
+            return None;
+        }
+        let text = self.typed_message(i, &user.text);
+        (!text.trim().is_empty()).then_some(text)
+    }
     pub fn judging(&self) -> bool {
         self.judging.is_some()
     }
@@ -159,13 +203,7 @@ impl Session {
                 .iter()
                 .enumerate()
                 .filter(|(_, e)| e.role == Role::User)
-                .map(|(i, e)| {
-                    let typed = match self.attachment_starts.get(&i) {
-                        Some(&len) => e.text.get(..len).unwrap_or_default(),
-                        None => &e.text,
-                    };
-                    person_text(typed).to_owned()
-                })
+                .map(|(i, e)| self.typed_message(i, &e.text).to_owned())
                 .collect(),
             boundaries: self.boundaries.clone(),
             script: proposal.command.clone(),

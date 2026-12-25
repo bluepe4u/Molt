@@ -110,6 +110,26 @@ impl Policy {
     }
 }
 
+fn private_env(key: &str) -> bool {
+    let name = key.to_ascii_uppercase();
+    [
+        "KEY",
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "CREDENTIAL",
+        "AUTHORIZATION",
+    ]
+    .iter()
+    .any(|part| name.contains(part))
+        || matches!(
+            name.as_str(),
+            "DATABASE_URL" | "SSH_AUTH_SOCK" | "SSH_AGENT_PID"
+        )
+        || name.starts_with("BASH_FUNC_")
+}
+
 fn hidden(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{ad}'|'\u{61c}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}'|'\u{fffd}')
@@ -314,6 +334,7 @@ pub struct Session {
 }
 
 impl Session {
+    /// Pass a canonical absolute project directory, or an empty path for Chat only.
     pub fn new(cwd: PathBuf) -> Self {
         let mut session = Self {
             cwd,
@@ -1320,6 +1341,22 @@ impl Job {
                     ]);
                     c
                 };
+                // Keep common ambient credentials out of model-requested jobs. This
+                // limits accidental disclosure, not access by an unsandboxed script.
+                for (key, _) in std::env::vars_os() {
+                    if private_env(&key.to_string_lossy()) {
+                        cmd.env_remove(key);
+                    }
+                }
+                // A project (or a parent) may have become a link while waiting for
+                // review. Like the terminal, never follow it to a new destination.
+                if self.cwd.canonicalize().as_deref().ok() != Some(self.cwd.as_path())
+                    || !self.cwd.is_dir()
+                {
+                    return Err(
+                        "Command not run. Project moved or unavailable. Reopen the folder.".into(),
+                    );
+                }
                 cmd.current_dir(self.cwd)
                     .env("MOLT_TRANSCRIPT", &workspace.path);
                 let watch = sink
@@ -1334,7 +1371,7 @@ impl Job {
                 let out = capture_live(
                     cmd,
                     None,
-                    32768,
+                    crate::process::CaptureLimit::Shell,
                     Duration::from_secs(secs),
                     None,
                     stop,
@@ -1376,8 +1413,27 @@ mod tests {
     fn reply(text: &str) -> Result<Reply, String> {
         Completion::parse(&json!({"type":"result","subtype":"success","stop_reason":"end_turn","is_error":false,"result":text,"usage":{"input_tokens":42,"output_tokens":3}}).to_string()).map(Reply::Model)
     }
+    #[test]
+    fn shell_omits_common_ambient_credentials_but_preserves_build_settings() {
+        for name in [
+            "apiKey",
+            "GH_TOKEN",
+            "Secret",
+            "Db_Password",
+            "PGPASSWD",
+            "aws_shared_credentials_file",
+            "DATABASE_URL",
+            "SSH_AUTH_SOCK",
+            "BASH_FUNC_helper%%",
+        ] {
+            assert!(private_env(name), "{name}");
+        }
+        for name in ["HOME", "PATH", "SystemRoot", "LANG", "CARGO_HOME", "TMPDIR"] {
+            assert!(!private_env(name), "{name}");
+        }
+    }
     fn pending() -> Session {
-        let mut s = Session::new(std::env::temp_dir());
+        let mut s = Session::new(std::env::temp_dir().canonicalize().unwrap());
         s.submit("earlier task".into(), None);
         s.receive(reply("earlier result"));
         s.submit("current task".into(), None);

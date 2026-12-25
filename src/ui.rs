@@ -412,6 +412,7 @@ impl Molt {
                     self.bench.terminals.focus(ctx, self.session().cwd());
                     self.focus = false;
                 }
+                let rendered_chat = self.active;
                 let empty = self.session().history.is_empty();
                 let hints = self
                     .session()
@@ -490,6 +491,12 @@ impl Molt {
                         ),
                     );
                 }
+                // A transcript action changed chats. Do not deliver a simultaneous
+                // send gesture to the new composer in the old layout.
+                if self.active != rendered_chat {
+                    ctx.request_repaint();
+                    return;
+                }
                 if let Some(hints) = hints {
                     self.approval(
                         ui,
@@ -511,7 +518,7 @@ impl Molt {
                 let notice = if show_error {
                     Some("Workspace action failed · View details")
                 } else {
-                    self.warning.as_deref()
+                    self.save_error.as_deref().or(self.warning.as_deref())
                 };
                 if let Some(warning) = notice {
                     let r = Rect::from_center_size(pos2(x, main.bottom() - 14.), vec2(w, 22.));
@@ -529,6 +536,8 @@ impl Molt {
                     if alert.on_hover_text(warning).clicked() {
                         if show_error {
                             self.work(ctx, View::Changes);
+                        } else if self.save_error.is_some() {
+                            self.save_due = Some(Instant::now());
                         } else {
                             self.warning = None;
                             self.focus = true;
@@ -835,6 +844,7 @@ impl Molt {
     fn transcript(&mut self, ui: &mut Ui, left: f32, r: Rect) {
         let mut file_preview = None;
         let mut fork = false;
+        let mut redraft = false;
         let jump = self.turn_rail(ui, left, r);
         let c = self.palette();
         let size = self.prefs.font as f32;
@@ -1007,6 +1017,15 @@ impl Molt {
                     ui.separator();
                     ui.colored_label(c.accent, "Chat only will start fresh. Earlier messages are visible but won’t be sent.");
                 }
+                if !self.running(self.active)
+                    && !self.workspace_locked()
+                    && self.bench.confirm.is_none()
+                    && self.session().unanswered_message().is_some()
+                {
+                    redraft = ui.small_button("Edit in new chat")
+                        .on_hover_text("Copy only your message, without history or attachments. Nothing is sent.")
+                        .clicked();
+                }
                 if let Some(worker) = self.workers.get(&self.active) {
                     reply::preview(ui, &worker.preview, worker.shell, false, size, c);
                 } else if let Some(preview) = self.interrupted.get(&self.active) {
@@ -1023,6 +1042,23 @@ impl Molt {
                     ui.scroll_to_cursor(Some(Align::BOTTOM));
                 }
             });
+        if redraft
+            && self.dialog.is_none()
+            && let Some(text) = self.session().unanswered_message()
+        {
+            let source = &self.chats[&self.active];
+            let mut chat = crate::Chat::new(source.session.cwd().into());
+            chat.tree = source.tree.clone();
+            chat.session.model = source.session.model.clone();
+            chat.session.boundaries = source.session.boundaries.clone();
+            if !source.session.policy.runs_unattended() {
+                chat.session.policy = source.session.policy;
+            }
+            *chat.draft_mut() = text.into();
+            let id = self.insert_chat(chat);
+            self.select(id);
+            return;
+        }
         if fork {
             self.fork_chat(self.active);
             return;
@@ -3247,8 +3283,8 @@ mod tests {
     }
     #[test]
     fn recovery_and_worktrees_fit_the_minimum_drawer() {
-        let (ctx, mut app) = fixture();
         let tmp = tempfile::tempdir().unwrap();
+        let (ctx, mut app) = fixture();
         let root = tmp.path().canonicalize().unwrap();
         let store = root.join("store");
         app.store = Some(crate::Store::open(&store, ctx.clone()).unwrap().0);

@@ -9,7 +9,7 @@ const BLOCK: &str = r#"{"verdict":"block","reason":"out of scope"}"#;
 const SCRIPT: &str = "echo exactly-once >> marker.txt";
 fn auto() -> (tempfile::TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();
-    let mut session = Session::new(dir.path().into());
+    let mut session = Session::new(dir.path().canonicalize().unwrap());
     session.policy = Policy::Auto;
     (dir, session)
 }
@@ -45,7 +45,7 @@ fn allows_exactly_once_and_meters_the_actual_reviewer() {
         assert_eq!(r.script, SCRIPT);
         assert_eq!(r.shell, SHELL);
         assert_eq!(r.timeout_s, 10);
-        assert_eq!(r.cwd, dir.path().to_str().unwrap());
+        assert_eq!(r.cwd, dir.path().canonicalize().unwrap().to_str().unwrap());
         assert_eq!(req.model.id, "gpt-6-luna");
         metered_reply(ALLOW)
     });
@@ -399,7 +399,7 @@ fn auto_uses_only_unflagged_native_reads_when_sharing_without_boundaries() {
         .receive(read.run_with(&stop, |_, _| panic!("unexpected inference")))
         .unwrap();
     assert_eq!(s.history.last().unwrap().text, "fixture");
-    // Even if Inspect accepts the path, the Auto screen vetoes it.
+    // Sensitive names cannot fall through from native reads to an automatic launch.
     assert!(propose(&mut s, next, "cat password.txt").is_none());
     assert!(s.review().is_some());
     s.end("stop".into());
@@ -435,4 +435,21 @@ fn read_only_branch_queries_and_linked_worktree_git_still_require_a_reviewer() {
     let ask = s.submit_with_reads("task".into(), None, true);
     let review = propose(&mut s, ask, "git status --short").unwrap();
     assert!(s.judging() && !review.running_shell());
+}
+
+#[test]
+fn sensitive_files_go_to_a_person_even_with_read_sharing_enabled() {
+    let (_dir, mut s) = auto();
+    for command in [
+        "cat api-key.json",
+        "cat client.pem",
+        "cat service_account.json",
+        "cat auth.tokens.json",
+        "head -n 2 privateKey.txt",
+    ] {
+        let job = s.submit_with_reads("read".into(), None, true);
+        assert!(propose(&mut s, job, command).is_none(), "{command}");
+        assert!(s.review().is_some() && !s.judging());
+        s.end("denied".into());
+    }
 }

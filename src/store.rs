@@ -6,7 +6,7 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     path::Path,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
 };
 
@@ -47,35 +47,66 @@ const MANUAL: &str = "sessions.manual.json";
 
 pub enum Task {
     Save(Snapshot),
+    Flush(Arc<Snapshot>, mpsc::Sender<io::Result<()>>),
     Backup(Snapshot),
     Export(Box<Chat>),
+    Messages(Box<Chat>),
     Recover,
     Forget,
 }
 pub enum Update {
     SaveFailed(String),
+    Recovered,
     Finished(Result<(String, Vec<Chat>), String>),
+}
+
+fn export(
+    root: &Path,
+    suffix: &str,
+    write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<String> {
+    let mut file = tempfile::Builder::new()
+        .prefix("conversation-")
+        .suffix(suffix)
+        .tempfile_in(root)?;
+    {
+        let mut writer = io::BufWriter::new(&mut file);
+        write(&mut writer)?;
+        writer.flush()?;
+    }
+    file.as_file().sync_all()?;
+    let (_, path) = file.keep()?;
+    Ok(format!("Exported to {}", path.display()))
 }
 
 fn manage(root: &Path, task: Task) -> Result<(String, Vec<Chat>), String> {
     let path = root.join(MANUAL);
     let message = match task {
-        Task::Save(_) => unreachable!(),
+        Task::Save(_) | Task::Flush(..) => unreachable!(),
         Task::Backup(snapshot) => {
             write_named(root, MANUAL, &snapshot).map_err(|e| e.to_string())?;
             "Manual backup saved.".into()
         }
-        Task::Export(chat) => {
-            let mut file = tempfile::Builder::new()
-                .prefix("conversation-")
-                .suffix(".json")
-                .tempfile_in(root)
-                .map_err(|e| e.to_string())?;
-            serde_json::to_writer_pretty(&mut file, &chat).map_err(|e| e.to_string())?;
-            file.as_file().sync_all().map_err(|e| e.to_string())?;
-            let (_, path) = file.keep().map_err(|e| e.error.to_string())?;
-            format!("Exported to {}", path.display())
-        }
+        Task::Export(chat) => export(root, ".json", |f| {
+            Ok(serde_json::to_writer_pretty(f, &chat)?)
+        })
+        .map_err(|e| e.to_string())?,
+        Task::Messages(chat) => export(root, ".txt", |f| {
+            writeln!(f, "Molt conversation · messages only")?;
+            for (role, text) in chat.session.messages() {
+                let who = if role == crate::agent::Role::User {
+                    "You"
+                } else {
+                    "Assistant"
+                };
+                writeln!(f, "\n{who}:")?;
+                for line in text.lines() {
+                    writeln!(f, "  {line}")?;
+                }
+            }
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?,
         Task::Recover => {
             let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
             if !meta.is_file() {
@@ -128,7 +159,18 @@ pub struct Store {
 fn write(root: &Path, saved: &Snapshot) -> io::Result<()> {
     write_named(root, "sessions.json", saved)
 }
+fn require_regular(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => Err(io::Error::other(format!(
+            "{} must be a regular file. Original left untouched.",
+            path.display()
+        ))),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
 fn write_named(root: &Path, name: &str, saved: &Snapshot) -> io::Result<()> {
+    require_regular(&root.join(name))?;
     let mut tmp = tempfile::NamedTempFile::new_in(root)?;
     serde_json::to_writer(
         &mut tmp,
@@ -143,8 +185,9 @@ fn write_named(root: &Path, name: &str, saved: &Snapshot) -> io::Result<()> {
 }
 fn load(root: &Path) -> Result<Snapshot, String> {
     let path = root.join("sessions.json");
-    let bytes = match fs::read(path) {
-        Ok(b) => b,
+    require_regular(&path).map_err(|e| e.to_string())?;
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Snapshot::default()),
         Err(e) => return Err(e.to_string()),
     };
@@ -228,7 +271,15 @@ impl Store {
             .recursive(true)
             .create(root)
             .map_err(|e| e.to_string())?;
-        let lock = File::create(root.join("session.lock")).map_err(|e| e.to_string())?;
+        // Opening a second window must not truncate anything before taking the lock.
+        let lock_path = root.join("session.lock");
+        require_regular(&lock_path).map_err(|e| e.to_string())?;
+        let lock = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)
+            .map_err(|e| e.to_string())?;
         lock.try_lock()
             .map_err(|_| "Another window owns Molt storage. This window is temporary.")?;
         let saved = load(root)?;
@@ -237,18 +288,32 @@ impl Store {
         let root = root.to_path_buf();
         let location = root.clone();
         let handle = thread::spawn(move || {
-            let _lock = lock;
+            let mut failed = false;
             for task in rx {
                 let update = match task {
+                    Task::Flush(snapshot, ack) => {
+                        let _ = ack.send(write(&root, &snapshot));
+                        continue;
+                    }
                     Task::Save(snapshot) => match write(&root, &snapshot) {
+                        Ok(()) if failed => {
+                            failed = false;
+                            Update::Recovered
+                        }
                         Ok(()) => continue,
-                        Err(e) => Update::SaveFailed(format!("Session save failed: {e}")),
+                        Err(e) => {
+                            failed = true;
+                            Update::SaveFailed(format!("Save failed, retrying: {e}"))
+                        }
                     },
                     action => Update::Finished(manage(&root, action)),
                 };
                 let _ = report.send(update);
                 ctx.request_repaint();
             }
+            // A concurrent fork may briefly hold a duplicate until exec. Release
+            // explicitly so a clean restart doesn't wait for its last close.
+            let _ = lock.unlock();
         });
         Ok((
             Self {
@@ -269,8 +334,23 @@ impl Store {
     pub fn update(&self) -> Option<Update> {
         self.updates.try_recv().ok()
     }
-    pub fn finish(self, snapshot: Snapshot) {
-        let _ = self.tx.send(Task::Save(snapshot));
+    // Only during native shutdown. Acknowledge this exact save, not a previous
+    // autosave, and keep the single-writer lock while the user frees disk space.
+    pub fn finish(self, snapshot: Snapshot, mut retry: impl FnMut(&str) -> bool) {
+        let snapshot = Arc::new(snapshot);
+        loop {
+            let (reply, result) = mpsc::channel();
+            let _ = self.tx.send(Task::Flush(snapshot.clone(), reply));
+            match result.recv() {
+                Ok(Ok(())) => break,
+                Ok(Err(e)) if retry(&e.to_string()) => continue,
+                Ok(Err(_)) => break,
+                Err(_) => {
+                    retry("The storage worker stopped. Retry is unavailable.");
+                    break;
+                }
+            }
+        }
         drop(self.tx);
         let _ = self.handle.join();
     }
@@ -590,7 +670,7 @@ mod tests {
             assert!(before[1].contains("FORK-47"));
             for _ in 0..2 {
                 let (store, _) = Store::open(&dir, ctx.clone()).unwrap();
-                store.finish(saved);
+                store.finish(saved, |e| panic!("{e}"));
                 saved = load(&dir).unwrap();
                 for (c, expected) in saved.chats.iter().zip(&before) {
                     assert_eq!(c.session.preview("first marker?").unwrap(), *expected);
@@ -600,6 +680,52 @@ mod tests {
         }
     }
 
+    #[test]
+    fn final_write_failure_can_be_retried_without_releasing_the_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let ctx = Context::default();
+        let (store, _) = Store::open(root, ctx.clone()).unwrap();
+        let path = root.join("sessions.json");
+        fs::create_dir(&path).unwrap();
+        let mut chat = Chat::new(root.into());
+        chat.draft = "last keystroke".into();
+        let mut retries = 0;
+        store.finish(
+            Snapshot {
+                chats: vec![chat],
+                ..Default::default()
+            },
+            |error| {
+                assert!(!error.is_empty());
+                retries += 1;
+                fs::remove_dir(&path).unwrap();
+                assert!(Store::open(root, ctx.clone()).is_err());
+                true
+            },
+        );
+        assert_eq!(retries, 1);
+        assert_eq!(load(root).unwrap().chats[0].draft, "last keystroke");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn linked_or_special_session_files_are_never_loaded_or_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let path = root.join("sessions.json");
+        std::os::unix::fs::symlink(root.join("missing"), &path).unwrap();
+        assert!(Store::open(root, Context::default()).is_err());
+        assert!(write(root, &Snapshot::default()).is_err());
+        assert!(path.is_symlink());
+        fs::remove_file(&path).unwrap();
+        let lock = root.join("session.lock");
+        fs::remove_file(&lock).unwrap();
+        std::os::unix::fs::symlink(root.join("missing"), &lock).unwrap();
+        assert!(Store::open(root, Context::default()).is_err());
+        assert!(!root.join("missing").exists());
+        let _socket = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        assert!(load(root).is_err_and(|e| e.contains("regular file")));
+    }
     #[test]
     fn restore_drafts_not_authority() {
         let tmp = tempfile::tempdir().unwrap();
@@ -616,10 +742,13 @@ mod tests {
             10,
         ))));
         assert!(chat.session.review().is_some());
-        store.finish(Snapshot {
-            chats: vec![chat],
-            ..Default::default()
-        });
+        store.finish(
+            Snapshot {
+                chats: vec![chat],
+                ..Default::default()
+            },
+            |e| panic!("{e}"),
+        );
         let mut saved = load(&dir).unwrap();
         let c = &mut saved.chats[0];
         assert!(c.pinned);

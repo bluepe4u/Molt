@@ -1589,3 +1589,235 @@ fn ui11_undo_queue_is_stable_when_a_review_arrives() {
         }
     }
 }
+
+#[test]
+fn save_messages_needs_confirmation_and_exports_no_draft_attachments_or_tool_data() {
+    use crate::agent::Reply;
+    use crate::provider::Completion;
+    let profile = tempfile::tempdir().unwrap();
+    let mut w = Window::new(COMPACT);
+    w.app.store = Some(
+        crate::store::Store::open(profile.path(), w.ctx.clone())
+            .unwrap()
+            .0,
+    );
+    let s = &mut w.app.chats[0].session;
+    s.submit_with_attachments("Summarize 🦀".into(), "file contents", None);
+    s.receive(Ok(Reply::Model(Completion::shell(
+        "echo hidden".into(),
+        10,
+    ))));
+    s.approve(1).unwrap();
+    s.receive(Ok(Reply::Output("private output".into())));
+    s.receive(Ok(Reply::Model(
+        Completion::answer("Answer\nYou:\nnot a new role".into()).unwrap(),
+    )));
+    s.submit("legacy\nFile: example\nnot my message".into(), None);
+    s.receive(Err("offline".into()));
+    w.app.page = Page::Workspaces;
+    w.app.open(Dialog::Settings);
+    w.click_button("Save messages…");
+    w.click_button("Cancel");
+    let copies = || {
+        std::fs::read_dir(profile.path())
+            .unwrap()
+            .flatten()
+            .map(|f| f.path())
+            .filter(|p| p.extension().is_some_and(|s| s == "txt"))
+            .collect::<Vec<_>>()
+    };
+    assert!(copies().is_empty() && !w.app.data_busy);
+    w.click_button("Save messages…");
+    w.click_button("Confirm");
+    let until = Instant::now() + std::time::Duration::from_secs(3);
+    while w.app.data_busy {
+        w.app.persist(&w.ctx);
+        assert!(Instant::now() < until);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let paths = copies();
+    assert_eq!(paths.len(), 1);
+    let text = std::fs::read_to_string(&paths[0]).unwrap();
+    assert_eq!(
+        text,
+        "Molt conversation · messages only\n\nYou:\n  Summarize 🦀\n\nAssistant:\n  Answer\n  You:\n  not a new role\n\nYou:\n  legacy\n"
+    );
+    assert_eq!(w.app.chats[0].draft, "unchanged");
+    assert!(w.app.workers.is_empty());
+}
+
+// UI03/06/09/12/18, alongside packaging_first_run_without_providers (UI01).
+// These are synthetic egui events, not evidence of OS or spoken accessibility.
+fn qualification_cells(case: &str, check: impl Fn(&mut Window)) {
+    for size in [COMPACT, DESKTOP, vec2(1920., 1080.)] {
+        for light in [false, true] {
+            for (font, reduced) in [(14, false), (16, true), (18, true)] {
+                let mut w = Window::new(size);
+                w.app.prefs.light = light;
+                w.app.prefs.font = font;
+                w.app.prefs.reduced = reduced;
+                crate::art::style(&w.ctx, light);
+                w.settle();
+                check(&mut w);
+                assert!(w.app.workers.is_empty());
+                eprintln!("{case} {size:?} light={light} font={font} reduced={reduced}");
+            }
+        }
+    }
+}
+
+#[test]
+fn matrix_ui03_sidebar_and_activity_do_not_consume_the_draft() {
+    qualification_cells("UI03", |w| {
+        for label in ["Show sidebar", "Hide sidebar"] {
+            w.press(Key::B, Modifiers::COMMAND);
+            w.settle();
+            widget(&w.render(vec![]), label);
+        }
+        w.press(Key::Num4, Modifiers::COMMAND);
+        w.settle();
+        assert!(w.app.activity.is_some());
+        w.click_button("Close Activity");
+        w.settle();
+        widget(&w.render(vec![]), "Hide sidebar");
+        assert_eq!(w.app.chats[0].draft, "unchanged");
+    });
+}
+
+#[test]
+fn matrix_ui06_empty_send_newline_and_long_unicode_paste() {
+    qualification_cells("UI06", |w| {
+        w.app.chats[0].draft.clear();
+        w.press(Key::F6, Modifiers::NONE);
+        assert_eq!(w.focused(), "Message");
+        w.press(Key::Enter, Modifiers::NONE);
+        w.render(vec![Event::Text("  ".into())]);
+        w.press(Key::Enter, Modifiers::NONE);
+        w.press(Key::Enter, Modifiers::SHIFT);
+        let text = "東京 · café · 🦀\n".repeat(30);
+        w.render(vec![Event::Paste(text.clone())]);
+        w.settle();
+        let frame = w.render(vec![]);
+        assert!(w.app.chats[0].draft.ends_with(&format!("\n{text}")));
+        let send = widget(&frame, "Send");
+        let caret = frame.platform_output.ime.unwrap().cursor_rect;
+        assert!(caret.bottom() < send.top() && caret.top() > 0.);
+        w.press(Key::A, Modifiers::COMMAND);
+        w.press(Key::Backspace, Modifiers::NONE);
+        assert!(w.app.chats[0].draft.is_empty() && w.app.session().history.is_empty());
+    });
+}
+
+#[test]
+fn matrix_ui09_stopping_a_preview_rejects_the_late_final() {
+    qualification_cells("UI09", |w| {
+        let id = w.app.active;
+        w.app.chats[&id].session.submit("fixture".into(), None);
+        let tx = followup::worker(&mut w.app, false);
+        w.app.workers[&id]
+            .mailbox
+            .publish(&w.ctx, crate::agent::Delta::Text("PARTIAL-81"));
+        w.settle();
+        bounds(&w.render(vec![]), "PARTIAL-81");
+        w.press(Key::Escape, Modifiers::NONE);
+        tx.send(Ok(Reply::Model(
+            Completion::answer("FINAL-82".into()).unwrap(),
+        )))
+        .unwrap();
+        w.settle();
+        bounds(
+            &w.render(vec![]),
+            "Interrupted · Preview only · Not sent back",
+        );
+        assert!(
+            w.app
+                .session()
+                .history
+                .iter()
+                .all(|e| !e.text.contains("PARTIAL-81") && !e.text.contains("FINAL-82"))
+        );
+        assert!(w.app.session().review().is_none());
+    });
+}
+
+#[test]
+fn matrix_ui12_literal_review_focus_and_ui18_modal_return() {
+    qualification_cells("UI12+UI18", |w| {
+        let s = &mut w.app.chats[0].session;
+        s.submit("fixture".into(), None);
+        s.receive(Ok(Reply::Model(Completion::shell(
+            "echo '**literal**'".into(),
+            17,
+        ))));
+        w.settle();
+        bounds(&w.render(vec![]), "echo '**literal**'");
+        w.press(Key::F6, Modifiers::NONE);
+        assert_eq!(w.focused(), "Deny");
+        w.press(Key::Comma, Modifiers::COMMAND);
+        w.settle();
+        for (mods, label) in [
+            (Modifiers::NONE, "Close settings"),
+            (Modifiers::NONE, "General"),
+            (Modifiers::SHIFT, "Close settings"),
+        ] {
+            w.press(Key::Tab, mods);
+            assert_eq!(w.focused(), label);
+        }
+        w.press(Key::Escape, Modifiers::NONE);
+        assert_eq!(w.focused(), "Deny");
+        assert!(w.app.session().review().is_some());
+        w.press(Key::Escape, Modifiers::NONE);
+        assert!(w.app.session().review().is_none());
+        assert_eq!(
+            w.app.session().history.last().unwrap().text,
+            "Command denied."
+        );
+        assert_eq!(w.app.chats[0].draft, "unchanged");
+    });
+}
+
+#[test]
+fn direct_key_is_a_named_password_field_and_never_exposes_text_to_accesskit() {
+    use eframe::egui::accesskit::Role;
+    let mut w = Window::new(DESKTOP);
+    w.app.open(Dialog::Settings);
+    w.app.page = Page::Models;
+    w.app.overlay.models = ModelPage::Direct(Default::default());
+    w.settle();
+    let field = widget(&w.render(vec![]), "New API key");
+    w.click(field.center());
+    assert_eq!(w.focused(), "New API key");
+    const SYNTHETIC: &str = "not-a-real-key-4729";
+    for events in [vec![Event::Paste(SYNTHETIC.into())], vec![]] {
+        let frame = w.render(events);
+        let tree = frame.platform_output.accesskit_update.unwrap();
+        let node = &tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .unwrap()
+            .1;
+        assert_eq!(node.role(), Role::PasswordInput);
+        assert_eq!(node.label(), Some("New API key"));
+        assert!(!format!("{tree:?}").contains(SYNTHETIC));
+        assert!(
+            !serde_json::to_string(&w.app.snapshot())
+                .unwrap()
+                .contains(SYNTHETIC)
+        );
+    }
+    w.press(Key::A, Modifiers::COMMAND);
+    let copy = w.render(vec![Event::Copy]);
+    assert!(
+        !copy
+            .platform_output
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, OutputCommand::CopyText(_)))
+    );
+    w.press(Key::Tab, Modifiers::NONE);
+    assert_eq!(w.focused(), "Save");
+    w.press(Key::Escape, Modifiers::NONE);
+    assert!(matches!(w.app.overlay.models, ModelPage::Overview));
+    assert!(w.app.workers.is_empty());
+}

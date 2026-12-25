@@ -213,14 +213,7 @@ impl Query {
         }
         if paths {
             // Exclude before diffing, including cached/deleted files and parents.
-            for pattern in [
-                ".*", // Also excludes .env* and all hidden parents.
-                "*.pem",
-                "*.key",
-                "id_*",
-                "*credentials*",
-                "*secret*",
-            ] {
+            for pattern in std::iter::once(".*").chain(super::SENSITIVE.iter().copied()) {
                 let exclude = format!(":(exclude,glob,icase)**/{pattern}");
                 cmd.arg(&exclude).arg(format!("{exclude}/**"));
             }

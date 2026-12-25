@@ -361,6 +361,7 @@ struct Molt {
     data_busy: bool,
     data_note: Option<Result<String, String>>,
     save_due: Option<Instant>,
+    save_error: Option<String>,
     warning: Option<String>,
     dialog: Option<Dialog>,
     page: ui::Page,
@@ -396,6 +397,7 @@ impl Molt {
             data_busy: false,
             data_note: None,
             save_due: None,
+            save_error: None,
             warning: None,
             dialog: None,
             page: Default::default(),
@@ -571,7 +573,9 @@ impl Molt {
     }
     fn dirty(&mut self) {
         if self.store.is_some() {
-            self.save_due = Some(Instant::now() + Duration::from_millis(350));
+            // Continuous typing must not postpone saving indefinitely.
+            self.save_due
+                .get_or_insert_with(|| Instant::now() + Duration::from_millis(350));
         }
     }
     fn snapshot(&self) -> Snapshot {
@@ -581,10 +585,31 @@ impl Molt {
             prefs: self.prefs.clone(),
         }
     }
+    // Save held text as ordinary unsent drafts in the crash-recovery copy only.
+    // Never serialize a queue, steering intent, preview, approval or worker.
+    fn autosave(&self) -> Snapshot {
+        let mut copy = self.snapshot();
+        for chat in &mut copy.chats {
+            chat.cancel_steer();
+            chat.cancel_queue();
+            if self.workers.contains_key(&chat.id) {
+                chat.session.end(
+                    "Interrupted before completion. Check the last result before repeating work."
+                        .into(),
+                );
+            }
+        }
+        copy
+    }
     fn persist(&mut self, ctx: &Context) {
         while let Some(update) = self.store.as_ref().and_then(Store::update) {
             match update {
-                store::Update::SaveFailed(e) => self.warning = Some(e),
+                store::Update::SaveFailed(e) => {
+                    self.save_error = Some(e);
+                    self.save_due
+                        .get_or_insert_with(|| Instant::now() + Duration::from_secs(5));
+                }
+                store::Update::Recovered => self.save_error = None,
                 store::Update::Finished(result) => {
                     self.data_busy = false;
                     self.data_note = Some(result.map(|(note, chats)| {
@@ -600,7 +625,7 @@ impl Molt {
             }
         }
         if let (Some(store), Some(due)) = (&self.store, self.save_due) {
-            if due <= Instant::now() && store.save(self.snapshot()) {
+            if due <= Instant::now() && store.save(self.autosave()) {
                 self.save_due = None;
             } else {
                 ctx.request_repaint_after(
@@ -1065,7 +1090,15 @@ impl Drop for Molt {
             }
         }
         if let Some(store) = self.store.take() {
-            store.finish(self.snapshot());
+            store.finish(self.snapshot(), |error| {
+                if cfg!(test) { panic!("{error}"); }
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("Molt couldn’t save before quitting")
+                    .set_description(format!("{error}\n\nFix the storage problem and retry saving? Choosing No loses changes since the last successful save."))
+                    .set_buttons(rfd::MessageButtons::YesNo)
+                    .show() == rfd::MessageDialogResult::Yes
+            });
         }
     }
 }
@@ -1154,7 +1187,7 @@ mod tests {
         ));
         app.select(first);
         let (store, _) = Store::open(&profile, ctx.clone()).unwrap();
-        store.finish(app.snapshot());
+        store.finish(app.snapshot(), |e| panic!("{e}"));
         let (_store, saved) = Store::open(&profile, ctx).unwrap();
         let chat = &saved.chats[saved.active];
         assert_eq!(chat.id, first);

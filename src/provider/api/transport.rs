@@ -77,6 +77,23 @@ pub(super) fn execute(
     key: Option<&str>,
     limits: Limits,
 ) -> Result<String, String> {
+    execute_remaining(request, route, stop, sink, key, limits, Duration::ZERO)
+}
+
+pub(super) fn execute_remaining(
+    request: RequestBuilder,
+    route: Route,
+    stop: &AtomicBool,
+    sink: Option<Sink>,
+    key: Option<&str>,
+    limits: Limits,
+    elapsed: Duration,
+) -> Result<String, String> {
+    const EXPIRED: &str = "API total time limit reached. No retry made.";
+    let remaining = Duration::from_secs(limits.inference_total_s).saturating_sub(elapsed);
+    if remaining.is_zero() {
+        return Err(EXPIRED.into());
+    }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -92,7 +109,7 @@ pub(super) fn execute(
         tokio::select! {
             biased;
             _ = cancel => Err("Stopped".into()),
-            _ = tokio::time::sleep(Duration::from_secs(limits.inference_total_s)) => Err("API total time limit reached. No retry made.".into()),
+            _ = tokio::time::sleep(remaining) => Err(EXPIRED.into()),
             text = post(request, route, sink, key, Duration::from_secs(limits.inference_idle_s)) => text,
         }
     });

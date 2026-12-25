@@ -2183,6 +2183,7 @@ name = "molt"
 version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
+ "core-foundation 0.10.1",
  "eframe",
  "futures-lite",
  "getrandom 0.3.4",
@@ -2198,6 +2199,7 @@ dependencies = [
  "rfd",
  "rustix 1.1.6",
  "rustls",
+ "security-framework 3.7.0",
  "serde",
  "serde_json",
  "sha2",

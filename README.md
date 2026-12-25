@@ -206,7 +206,7 @@ Choose a mode with the shield button in the composer. The choice applies to this
 
 Automatic sharing is **on for new desktop profiles, off on upgrade**. It also applies to unflagged native reads in Auto when no **Auto boundaries** are set. Old Ask and Auto inspect chats open in Manual; old Plan chats and the old startup option become Chat only. Switch back to a project-enabled mode to access a previously attached draft. Forking or restarting keeps the current Chat only exchange. A project-enabled turn starts a new boundary. Older chats without saved Chat only markers show a fresh-start warning; the earlier transcript stays visible but is not sent. Check **Settings → Context → Inspect input** before sending.
 
-[Native reads](docs/implementation.md#native-project-reads) include `pwd`, `ls`, `cat`, `head`, `tail`, a single `sed` line range, literal `grep` search, and selected Git status, diff, log and show requests. Molt answers exact forms without evaluating a shell script. File names are filtered, **not** file contents or commit messages. Use Chat only for sensitive projects.
+[Native reads](docs/implementation.md#native-project-reads) include `pwd`, `ls`, `cat`, `head`, `tail`, a single `sed` line range, literal `grep` search, and selected Git status, diff, log and show requests. Molt answers exact forms without evaluating a shell script. Molt excludes common credential filenames and withholds detected private-key blocks. This is **not a secret scanner**: ordinary files, patches and commit messages can still reveal sensitive data. Use Chat only for sensitive projects.
 
 ### How Plan explores a project
 
@@ -236,7 +236,7 @@ Choose a reviewer for each connection in **Settings → Models → Auto reviewer
 
 If a proposed push goes to **Needs you**, type “Show me the diff instead” and choose **Deny and continue** to keep the change local. Choose **Deny** to end the turn without sending feedback.
 
-Reviewers can make mistakes. Use **Manual** for sensitive work. A completed script’s status and output go back to the selected provider, capped at 32 KiB per stream. **Stop** or **Esc** cancels the active task or denies a pending review. Editing working context cannot grant approval or rewrite the visible transcript.
+Reviewers can make mistakes. Use **Manual** for sensitive work. A completed script’s status and output go back to the selected provider, retaining up to 32 KiB per stream. Longer logs keep the first and last 16 KiB with an omitted-byte count. Before launch, Molt checks the reviewed path again and removes common credential variables (including names containing `KEY`, `TOKEN` or `SECRET`) and SSH agent variables from model-requested shells. Commands that rely on them may fail. This does not isolate your account, files or network. **Stop** or **Esc** cancels the active task or denies a pending review. Editing working context cannot grant approval or rewrite the visible transcript.
 
 ### Live conversations
 
@@ -253,6 +253,7 @@ Under **Settings → Workspaces**, when all jobs and reviews are idle:
 
 | Action | Result |
 | --- | --- |
+| Save messages | Writes only user messages and replies from the entire visible chat to a new `~/.molt/conversation-*.txt` file. Excludes drafts, attachment blocks and command records. Check for quoted private data before sharing. |
 | Export chat | Writes the current conversation, draft, path and working context to a new `~/.molt/conversation-*.json` file. |
 | Save backup | Replaces one `~/.molt/sessions.manual.json` snapshot of chats, including Trash, and preferences. |
 | Recover | Adds copies of backed-up chats to **Trash**. Open a copy to restore it. Current chats and settings are not replaced. No live jobs, approvals, duplicate usage totals or rate windows are imported. |
@@ -269,7 +270,7 @@ Under **Settings → Workspaces**, when all jobs and reviews are idle:
 - **Direct API keys:** macOS Keychain, Windows Credential Manager or Linux Secret Service (requires an unlocked session keyring). Molt does not put API keys into chat snapshots, CLI arguments or gateway requests. [Credential storage and limitations](docs/direct-api.md#credential-storage).
 - **Model requests:** outside Chat only, the chosen provider receives the task, working directory, shell type, relevant conversation context, usage meter and any text you attach. Command results and native reads can include secrets. Check local servers’ upstream routing and retention settings, too.
 - **Workbench:** previewing a file or browsing a Git diff doesn't add it to the conversation. Choose **Add text to draft** to include a UTF-8 file up to 64 KiB. Review the draft before sending.
-- **Local history:** Molt stores drafts, settings, conversations and command output as **plaintext** in `~/.molt/sessions.json`. Upgrading from 0.2 also keeps a plaintext `sessions.pre-schema-1.json` backup. Neither settling nor moving to Trash deletes the underlying data. Only one window writes at a time. Neither running tasks nor approvals resume after restart.
+- **Local history:** Molt stores drafts, settings, conversations and command output as **plaintext** in `~/.molt/sessions.json`. Upgrading from 0.2 also keeps a plaintext `sessions.pre-schema-1.json` backup. Neither settling nor moving to Trash deletes the underlying data. Only one window writes at a time. Neither running tasks nor approvals resume after restart. The latest autosave keeps queued and pending steering text as unsent drafts. Check the working tree before repeating interrupted work. A save error triggers automatic retries; if quitting fails to save, free space or fix permissions before choosing **Yes** to retry.
 
 ## Around the desktop
 
@@ -282,6 +283,7 @@ Molt is named for the way a crab sheds its old shell. **Pip** splits the shell a
 - **Select several:** click a chat, then Shift-click the other end of the range. Settle, snooze or rename the selection from the sidebar. A group name like `Tests` becomes `Tests 1`, `Tests 2`, … in sidebar order. Finish running tasks and reviews and unpin chats before settling or snoozing them.
 - **Auto-settle:** quiet chats settle after three idle days. Change the number in **Settings → General → Inbox**, or use `0` to turn off idle settlement. The open chat, drafts, pins, running tasks and chats that need you are protected.
 - **Background send:** in a new chat, press **⌘ Enter** / **Ctrl Enter** to send and open an empty composer in the same project. If the model requires confirmation, the chat stays open until you confirm. Find pending commands under **Needs you**.
+- **Edit in new chat:** if a request ends with a notice before a reply or command, open just your message as a new draft. The original conversation and any newer draft are untouched. Reattach files if needed. Nothing is sent, and Auto and Full access revert to Manual.
 - **Queue:** while the chat is busy, type a message and press **Enter** in the composer or click **Queue**. It starts a new turn in that chat only after the final answer. You can hold one message per chat. **Undo queue**, Stop, denial or an error returns it to the draft. If the next turn requires consent, choose **Confirm queued…** under the message before it can start.
 - **Steer:** change direction in the current turn. While a command runs, **Steer** sends your message after its output, before the next model call. **Undo steer** takes it back before then. During review, **Steer** marks the proposal **Not run** and sends your message instead. Steering never grants approval.
 - **Conversation:** use the dots along the left edge to jump between turns. Assistant replies support headings, lists, inline emphasis, simple tables and copyable code fences. Proposals and shell output stay literal.
@@ -337,6 +339,7 @@ A failed workspace action stays in its folder’s drawer. Read or select the ful
 | --- | --- |
 | Executable not found | Molt searches absolute directories on `PATH` and `~/.local/bin`. Choose **Rescan tools** after installing `git` or `curl`. Restart if PATH changed. |
 | Auto keeps asking me to review | Check the reason above the script, the reviewer selected in **Settings → Models**, and whether another task is writing to the folder. For trusted tasks that need no command review, choose **Full access**. |
+| Repeated macOS Keychain prompts for ChatGPT | Quit older copies and use the same installed Molt app. Run **Settings → Models → ChatGPT plan → Check sign-in** once to upgrade an existing connection. macOS may ask about several old items during this step. No browser sign-in is needed for a valid saved connection. A one-time “Allow” does not authorize future launches or renewal. Only consider “Always Allow” for the specific trusted, installed app, never a temporary test binary. Rebuilt or separately signed copies may be treated as different apps. |
 | ChatGPT plan unavailable | In **Settings → Models → ChatGPT plan**, check the connection and plan model list. Unlock your OS credential store. Sign in again if requested. No API fallback. |
 | Local model list is empty | Check the server port, loaded model and `curl --version`. Check `ollama list` and select **List models** again. |
 | Direct HTTPS fails | Check the OS credential store, API account and model ID. [Run an isolated check](docs/direct-api.md#verify-live) only if you accept potential charges. |

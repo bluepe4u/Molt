@@ -232,7 +232,7 @@ fn native_results_keep_original_arguments_and_ids_after_feedback_or_editing() {
         for edited in [false, true] {
             let tmp = tempfile::tempdir().unwrap();
             let (listener, g) = fixture(protocol);
-            let mut session = Session::new(tmp.path().into());
+            let mut session = Session::new(tmp.path().canonicalize().unwrap());
             session.model = g.model(MODEL).unwrap();
             let job = session.submit("task".into(), Some(Consent::Api(g)));
             let (reply, _) = send(
@@ -279,7 +279,7 @@ fn native_round_trip_repeat_denial_and_restore() {
     for protocol in Protocol::ALL {
         let tmp = tempfile::tempdir().unwrap();
         let (listener, g) = fixture(protocol);
-        let mut session = Session::new(tmp.path().into());
+        let mut session = Session::new(tmp.path().canonicalize().unwrap());
         session.model = g.model(MODEL).unwrap();
         let job = session.submit("task".into(), Some(Consent::Api(g)));
         let (reply, request) = send(
@@ -364,7 +364,7 @@ fn http_errors_redirects_cancellation_and_bad_frames_stop_the_turn() {
     for protocol in Protocol::ALL {
         let tmp = tempfile::tempdir().unwrap();
         let (listener, g) = fixture(protocol);
-        let mut s = Session::new(tmp.path().into());
+        let mut s = Session::new(tmp.path().canonicalize().unwrap());
         s.model = g.model(MODEL).unwrap();
         let valid = call(protocol, "call-1").to_string();
         for (status, body) in [
@@ -389,7 +389,7 @@ fn http_errors_redirects_cancellation_and_bad_frames_stop_the_turn() {
 #[test]
 fn changing_provider_or_port_never_reuses_authority() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut s = Session::new(tmp.path().into());
+    let mut s = Session::new(tmp.path().canonicalize().unwrap());
     let (listener, g) = fixture(Protocol::Anthropic);
     let (_second_listener, other) = fixture(Protocol::OpenAI);
     s.model = g.model(MODEL).unwrap();
@@ -422,7 +422,7 @@ fn malformed_or_ambiguous_tool_calls_cannot_reach_review() {
     for protocol in Protocol::ALL {
         let tmp = tempfile::tempdir().unwrap();
         let (listener, g) = fixture(protocol);
-        let mut s = Session::new(tmp.path().into());
+        let mut s = Session::new(tmp.path().canonicalize().unwrap());
         s.model = g.model(MODEL).unwrap();
         let valid = call(protocol, "call-1");
         let (stop, usage, parts, args) = match protocol {
@@ -478,7 +478,7 @@ fn plan_returns_native_results_but_reusing_the_same_id_fails() {
     for protocol in Protocol::ALL {
         let tmp = tempfile::tempdir().unwrap();
         let (listener, g) = fixture(protocol);
-        let mut s = Session::new(tmp.path().into());
+        let mut s = Session::new(tmp.path().canonicalize().unwrap());
         s.model = g.model(MODEL).unwrap();
         s.policy = Policy::Plan;
         let job = s.submit("inspect".into(), Some(Consent::Api(g)));
@@ -517,7 +517,7 @@ fn invalid_profile_or_changed_model_never_dispatches() {
             assert!(g.model(invalid).is_err());
         }
         assert!(Gateway { port: 0, ..g }.model(MODEL).is_err());
-        let mut s = Session::new(tmp.path().into());
+        let mut s = Session::new(tmp.path().canonicalize().unwrap());
         s.model = g.model(MODEL).unwrap();
         let job = s.submit("unconfirmed".into(), None);
         assert!(
@@ -600,7 +600,7 @@ fn live_api_previews_precede_eof_and_cancellation_wins() {
         let (listener, g) = fixture(p);
         let (first, tail) = streamed(p, false);
         for cancel in [false, true] {
-            let mut s = Session::new(tmp.path().into());
+            let mut s = Session::new(tmp.path().canonicalize().unwrap());
             s.model = g.model(MODEL).unwrap();
             let job = s.submit("test".into(), Some(Consent::Api(g)));
             let (reply, body) = exchange(
@@ -646,7 +646,7 @@ fn streamed_tools_require_clean_eof_usage_and_fresh_review() {
             (false, format!("{first}{tail}data: {{")),
             (true, format!("{first}{tail}")),
         ] {
-            let mut s = Session::new(tmp.path().into());
+            let mut s = Session::new(tmp.path().canonicalize().unwrap());
             s.model = g.model(MODEL).unwrap();
             let job = s.submit("test".into(), Some(Consent::Api(g)));
             let (reply, _) = exchange(&listener, g, job, 200, &body, Some(("", Tail::Complete)));
@@ -669,7 +669,7 @@ fn tool_free_auto_review_and_blocked_replay_stay_on_one_gateway() {
     for protocol in Protocol::ALL {
         let tmp = tempfile::tempdir().unwrap();
         let (listener, g) = fixture(protocol);
-        let mut s = Session::new(tmp.path().into());
+        let mut s = Session::new(tmp.path().canonicalize().unwrap());
         s.model = g.model(MODEL).unwrap();
         s.reviewer_id = Some(MODEL.into());
         s.boundaries.push("private boundary".into());
@@ -756,7 +756,7 @@ fn text_before_a_call_is_never_a_command_or_saved() {
     for p in Protocol::ALL {
         let tmp = tempfile::tempdir().unwrap();
         let (listener, g) = fixture(p);
-        let mut s = Session::new(tmp.path().into());
+        let mut s = Session::new(tmp.path().canonicalize().unwrap());
         s.model = g.model(MODEL).unwrap();
         let job = s.submit("task".into(), Some(Consent::Api(g)));
         let late = with_text(p, "call-1", true).to_string();
@@ -764,7 +764,7 @@ fn text_before_a_call_is_never_a_command_or_saved() {
         assert!(reply.is_err(), "{p:?} accepted text after a call");
         assert!(s.receive(reply).is_none() && s.review().is_none());
 
-        let mut s = Session::new(tmp.path().into());
+        let mut s = Session::new(tmp.path().canonicalize().unwrap());
         s.model = g.model(MODEL).unwrap();
         let job = s.submit("task".into(), Some(Consent::Api(g)));
         let frame = with_text(p, "call-1", false).to_string();
@@ -805,7 +805,7 @@ fn claude_stream(text: &str, partial: &str, stop: &str) -> String {
 fn stream_once(p: Protocol, first: &str, body: &str) -> (Result<Reply, String>, Session) {
     let tmp = tempfile::tempdir().unwrap();
     let (listener, g) = fixture(p);
-    let mut s = Session::new(tmp.path().into());
+    let mut s = Session::new(tmp.path().canonicalize().unwrap());
     s.model = g.model(MODEL).unwrap();
     let job = s.submit("task".into(), Some(Consent::Api(g)));
     let live = Some((first, Tail::Complete));
@@ -873,7 +873,7 @@ fn cut_replies_say_so_and_never_reach_review() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let (listener, g) = fixture(Protocol::Anthropic);
-    let mut s = Session::new(tmp.path().into());
+    let mut s = Session::new(tmp.path().canonicalize().unwrap());
     s.model = g.model(MODEL).unwrap();
     let mut frame = answer(Protocol::Anthropic, "half an ans");
     frame["stop_reason"] = "max_tokens".into();
@@ -897,7 +897,7 @@ fn claude_cache_markers_cover_only_the_stable_prefix() {
     for p in Protocol::ALL {
         let tmp = tempfile::tempdir().unwrap();
         let (listener, g) = fixture(p);
-        let mut s = Session::new(tmp.path().into());
+        let mut s = Session::new(tmp.path().canonicalize().unwrap());
         s.model = g.model(MODEL).unwrap();
         let mut job = s.submit("task".into(), Some(Consent::Api(g)));
         let mut requests = vec![];
@@ -956,7 +956,7 @@ fn claude_thinking_returns_only_after_the_messages_it_followed() {
     let p = Protocol::Anthropic;
     let tmp = tempfile::tempdir().unwrap();
     let (listener, g) = fixture(p);
-    let mut s = Session::new(tmp.path().into());
+    let mut s = Session::new(tmp.path().canonicalize().unwrap());
     s.model = g.model(MODEL).unwrap();
     let mut produced = std::collections::BTreeMap::new();
     let mut ask = |job: Job, id: &str, command: Option<&str>| {
@@ -1073,7 +1073,7 @@ fn idle_tracks_bytes_not_whole_events_and_total_is_absolute() {
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let (listener, g) = fixture(p);
-        let mut s = Session::new(tmp.path().into());
+        let mut s = Session::new(tmp.path().canonicalize().unwrap());
         s.model = g.model(MODEL).unwrap();
         let limits = Limits {
             inference_idle_s: idle,
@@ -1100,7 +1100,7 @@ fn idle_tracks_bytes_not_whole_events_and_total_is_absolute() {
 fn encoded_wrapper_counts_toward_the_cap_before_posting() {
     let tmp = tempfile::tempdir().unwrap();
     let (listener, g) = fixture(Protocol::Anthropic);
-    let mut s = Session::new(tmp.path().into());
+    let mut s = Session::new(tmp.path().canonicalize().unwrap());
     s.model = g.model(MODEL).unwrap();
     let limits = Limits {
         max_input_bytes: 1500,
@@ -1118,7 +1118,7 @@ fn full_access_preserves_turn_consent_and_native_replay_without_reviewer_calls()
     for protocol in Protocol::ALL {
         let tmp = tempfile::tempdir().unwrap();
         let (listener, g) = fixture(protocol);
-        let mut s = Session::new(tmp.path().into());
+        let mut s = Session::new(tmp.path().canonicalize().unwrap());
         s.model = g.model(MODEL).unwrap();
         s.policy = Policy::FullAccess;
         let stop = AtomicBool::new(false);
@@ -1163,7 +1163,7 @@ fn plan_replays_unsupported_requests_as_read_only_feedback() {
     for protocol in Protocol::ALL {
         let tmp = tempfile::tempdir().unwrap();
         let (listener, g) = fixture(protocol);
-        let mut s = Session::new(tmp.path().into());
+        let mut s = Session::new(tmp.path().canonicalize().unwrap());
         s.model = g.model(MODEL).unwrap();
         s.policy = Policy::Plan;
         let job = s.submit("plan".into(), Some(Consent::Api(g)));
@@ -1187,4 +1187,64 @@ fn plan_replays_unsupported_requests_as_read_only_feedback() {
         assert!(s.receive(reply).is_none());
         assert_eq!(s.meter.calls, 2);
     }
+}
+
+#[test]
+fn responses_refusal_cannot_be_overridden_by_a_completed_tool_call() {
+    let p = Protocol::OpenAI;
+    let tmp = tempfile::tempdir().unwrap();
+    let (listener, gateway) = fixture(p);
+    let mut response = call(p, "refused");
+    response["refusal"] = json!({"message":"private refusal"});
+    let refusal = json!({"type":"refusal","refusal":"private refusal"});
+    let (_, tail) = streamed(p, true);
+    let mut accepted = vec![];
+    for (name, body, streaming) in [
+        ("terminal", response.to_string(), false),
+        (
+            "completed",
+            event(json!({"type":"response.completed", "response": response})),
+            true,
+        ),
+        (
+            "part",
+            event(json!({"type":"response.content_part.done","part":refusal})) + &tail,
+            true,
+        ),
+        (
+            "item",
+            event(
+                json!({"type":"response.output_item.done","item":{"type":"message","phase":"commentary","content":[refusal]}}),
+            ) + &tail,
+            true,
+        ),
+    ] {
+        let mut session = Session::new(tmp.path().canonicalize().unwrap());
+        session.model = gateway.model(MODEL).unwrap();
+        session.policy = Policy::FullAccess;
+        let job = session.submit("offline".into(), Some(Consent::Api(gateway)));
+        let (reply, _) = exchange(
+            &listener,
+            gateway,
+            job,
+            200,
+            &body,
+            streaming.then_some(("", Tail::Complete)),
+        );
+        if reply.is_ok() {
+            accepted.push(name);
+            continue;
+        }
+        assert!(session.receive(reply).is_none());
+        assert!(session.review().is_none() && session.approve(1).is_none());
+        assert!(
+            !session
+                .history
+                .last()
+                .unwrap()
+                .text
+                .contains("private refusal")
+        );
+    }
+    assert!(accepted.is_empty(), "accepted refused frames: {accepted:?}");
 }

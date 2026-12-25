@@ -10,7 +10,9 @@ mod vault;
 const RESOURCE: &str = "https://api.openai.com/v1";
 const TOKEN: &str = "https://auth.openai.com/api/accounts/oauth/token";
 const REVOKE: &str = "https://auth.openai.com/api/accounts/oauth/revoke";
+const REFRESH_MARGIN: u64 = 120;
 const PLAN: &str = "chatgpt.tokens.use.direct";
+const SAVED: &str = "ChatGPT credentials saved · access not checked online";
 const SIGN_IN: &str =
     "Sign in through Settings → Models → ChatGPT plan. A Codex login or API key is not used.";
 const FAILED: &str = "ChatGPT connection failed. No retry or billing fallback.";
@@ -177,17 +179,66 @@ fn access(stop: &AtomicBool) -> Result<Zeroizing<String>, String> {
     let _lock = vault::lock(stop)?;
     access_locked(&vault::System, stop, exchange)
 }
+// Keychain can leave the calling thread inside an OS authorization dialog
+// indefinitely. Give the lookup worker no request body or dispatch capability.
+// A canceled caller drops the receiver. A refresh already underway must still
+// finish saving its rotated token under the existing interprocess lock.
+fn credential_wait(
+    stop: &AtomicBool,
+    timeout: Duration,
+    lookup: impl FnOnce(&AtomicBool) -> Result<Zeroizing<String>, String> + Send + 'static,
+) -> Result<Zeroizing<String>, String> {
+    use std::sync::mpsc;
+    const TIMED_OUT: &str = "ChatGPT credential lookup timed out. Check for a pending OS permission dialog. No prompt sent.";
+    check(stop)?;
+    let deadline = std::time::Instant::now() + timeout;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker_stop = cancel.clone();
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("plan-access".into())
+        .spawn(move || {
+            let _ = tx.send(lookup(&worker_stop));
+        })
+        .map_err(|_| FAILED)?;
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if stop.load(Ordering::Relaxed) || remaining.is_zero() {
+            cancel.store(true, Ordering::Relaxed);
+            check(stop)?;
+            return Err(TIMED_OUT.into());
+        }
+        match rx.recv_timeout(remaining.min(Duration::from_millis(50))) {
+            Ok(result) => {
+                check(stop)?;
+                if std::time::Instant::now() >= deadline {
+                    return Err(TIMED_OUT.into());
+                }
+                return result;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(FAILED.into()),
+            Err(mpsc::RecvTimeoutError::Timeout) => (),
+        }
+    }
+}
 fn access_locked(
     store: &impl vault::Vault,
     stop: &AtomicBool,
     exchange: impl FnOnce(&[(&str, &str)]) -> Result<Exchange, &'static str>,
 ) -> Result<Zeroizing<String>, String> {
     check(stop)?;
-    let mut a = vault::load(store)?.ok_or(SIGN_IN)?;
+    if let Some(key) = vault::cached(store)? {
+        check(stop)?;
+        return Ok(key);
+    }
+    let mut a = vault::load(store, stop)?.ok_or(SIGN_IN)?;
+    check(stop)?;
     let r = a.registration.as_mut().ok_or(SIGN_IN)?;
     let t = r.tokens.as_ref().ok_or(SIGN_IN)?;
-    if t.expires > crate::now() + 120 {
-        return Ok(Zeroizing::new(t.access.clone()));
+    if t.expires > crate::now() + REFRESH_MARGIN {
+        let key = Zeroizing::new(t.access.clone());
+        vault::remember(store, &a);
+        return Ok(key);
     }
     check(stop)?;
     // Rotation is one operation under the lock. Even cancellation must not lose
@@ -214,6 +265,7 @@ fn access_locked(
     let access = Zeroizing::new(r.tokens.as_ref().ok_or(SIGN_IN)?.access.clone());
     vault::save(store, &a)?;
     check(stop)?;
+    vault::remember(store, &a);
     Ok(access)
 }
 
@@ -237,7 +289,7 @@ pub fn plan_connection(
     open: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<PlanStatus, String> {
     if action == PlanAction::Models {
-        let key = access(stop)?;
+        let key = credential_wait(stop, Duration::from_secs(60), access)?;
         check(stop)?;
         let body = get("https://api.openai.com/v1/models", Some(&key))?;
         let models = catalog(&body, &key)?;
@@ -248,7 +300,15 @@ pub fn plan_connection(
         });
     }
     let _lock = vault::lock(stop)?;
-    let existing = vault::load(&vault::System)?;
+    if action == PlanAction::Check && vault::cached(&vault::System)?.is_some() {
+        return Ok(PlanStatus {
+            connected: true,
+            notice: SAVED,
+            models: None,
+        });
+    }
+    let existing = vault::load(&vault::System, stop)?;
+    check(stop)?;
     let new = existing.is_none();
     let mut account = existing.unwrap_or_else(|| Account {
         host: uuid::Uuid::new_v4(),
@@ -261,7 +321,8 @@ pub fn plan_connection(
     let notice = match action {
         PlanAction::Check => {
             if connected {
-                "ChatGPT credentials saved · access not checked online"
+                vault::remember(&vault::System, &account);
+                SAVED
             } else {
                 "Not signed in to ChatGPT in Molt"
             }
@@ -274,6 +335,7 @@ pub fn plan_connection(
                 vault::save(&vault::System, &account)?;
             }
             login::authorize(&mut account, stop, open, &vault::System)?;
+            vault::remember(&vault::System, &account);
             "Signed in with ChatGPT · list models to check access"
         }
         PlanAction::SignOut => {
@@ -353,17 +415,25 @@ pub(super) fn send(
     sink: Option<Sink>,
     limits: Limits,
 ) -> Result<String, String> {
-    let key = access(stop)?;
+    let started = std::time::Instant::now();
+    let wait = Duration::from_secs(
+        limits
+            .inference_idle_s
+            .min(limits.inference_total_s)
+            .min(60),
+    );
+    let key = credential_wait(stop, wait, access)?;
     check(stop)?;
     let request = request(body, &key)?;
     let sink = sink.unwrap_or_else(|| Arc::new(|_| {}));
-    transport::execute(
+    transport::execute_remaining(
         request,
         transport::Route::ChatGPT,
         stop,
         Some(sink),
         Some(&key),
         limits,
+        started.elapsed(),
     )
 }
 

@@ -61,38 +61,9 @@ fn eligible(path: &Path) -> bool {
         if part.starts_with('.')
             || matches!(
                 part.as_str(),
-                "build"
-                    | "target"
-                    | "dist"
-                    | "node_modules"
-                    | "vendor"
-                    | "__pycache__"
-                    | "env"
-                    | "id_rsa"
-                    | "id_ed25519"
+                "build" | "target" | "dist" | "node_modules" | "vendor" | "__pycache__" | "env"
             )
-            || [
-                "secret",
-                "credential",
-                "password",
-                "token",
-                "private_key",
-                "api_key",
-            ]
-            .iter()
-            .any(|word| part.contains(word))
-            || [
-                ".pem",
-                ".env",
-                ".key",
-                ".p12",
-                ".pfx",
-                ".keystore",
-                ".der",
-                ".jks",
-            ]
-            .iter()
-            .any(|ext| part.ends_with(ext))
+            || crate::files::sensitive_name(&part)
         {
             return false;
         }
@@ -159,12 +130,7 @@ fn image(full: &Path) -> Result<Option<Image>, String> {
         .take(FILE + 1)
         .read_to_string(&mut text)
         .map_err(fail)?;
-    if text.len() as u64 > FILE
-        || text.contains('\0')
-        || text
-            .lines()
-            .any(|line| line.starts_with("-----BEGIN ") && line.ends_with("PRIVATE KEY-----"))
-    {
+    if text.len() as u64 > FILE || text.contains('\0') || crate::files::private_key_marker(&text) {
         return Err("Not UTF-8 text.".into());
     }
     Ok(Some(Image { text, mode }))

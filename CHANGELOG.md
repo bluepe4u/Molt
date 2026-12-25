@@ -4,6 +4,12 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+- **macOS · ChatGPT plan:** Molt no longer rereads the saved password for every model list, turn or follow-up. Existing connections move to one Keychain item on first access. macOS may ask for the old items during that upgrade or for a new build.
+- ChatGPT plan inference now stops waiting on a stalled OS credential dialog after at most 60 seconds, or sooner on Stop or a shorter turn deadline. Claude Code reports model, isolation and incomplete-answer problems without showing raw CLI output. An assistant error cannot be overridden by a later success record.
+- Reject contradictory Responses frames: a refusal cannot be replaced by a later shell proposal, even with Full access.
+- **Settings → Workspaces → Save messages…** writes a readable text copy without drafts, attachment blocks, working context or command records. Review the messages themselves for sensitive data before sharing.
+- Recover queued messages and pending steering as unsent drafts after an interrupted session. Autosaves retry on failure and quitting offers a last save retry. Use **Edit in new chat** after an unanswered request to revise just your text without repeating work or copying attachments.
+- Recheck the reviewed project path before launching a script, omit common credential variables from model-requested shells and retain the beginning and end of long command logs. Native reads, Git and checkpoints exclude more sensitive names and withhold detected private-key blocks.
 - **Plan** can now discover files with `find` or `rg --files`, search literal text with `rg`, inspect branches and recent Git history, and read selected lines from larger files. Unsupported requests and failed reads return guidance so the model can continue planning without running shell scripts.
 - **Full access** runs commands without individual approvals or reviewer calls after one explicit confirmation per chat. It includes flagged commands and works without Git. Checkpoints are optional. Model changes, forks and restarts reset access. API billing confirmations still apply.
 - The shield offers Plan, Manual, Auto and Full access. **Chat only** moved to the conversation menu for questions without project context or tools.

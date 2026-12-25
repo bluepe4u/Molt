@@ -142,6 +142,18 @@ pub(super) struct Responses {
 }
 impl Responses {
     fn event(&mut self, mut v: Value, out: &mut Preview<'_>) -> Event {
+        // A terminal frame cannot undo an earlier refusal, even if its output
+        // omits the message and contains a well-formed shell call instead.
+        let refused = |part: &Value| part["type"] == "refusal" || !part["refusal"].is_null();
+        if !v["response"]["refusal"].is_null()
+            || refused(&v["part"])
+            || refused(&v["item"])
+            || v["item"]["content"]
+                .as_array()
+                .is_some_and(|parts| parts.iter().any(refused))
+        {
+            return Err(INVALID.into());
+        }
         // Sent during long reasoning. It carries no content and counts separately.
         if v["type"] == "keepalive" {
             return Ok(None);

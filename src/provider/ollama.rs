@@ -267,7 +267,8 @@ mod tests {
     }
     #[test]
     fn only_native_history_can_produce_native_tool_messages() {
-        let mut session = Session::new(std::env::temp_dir());
+        let tmp = tempfile::tempdir().unwrap();
+        let mut session = Session::new(tmp.path().canonicalize().unwrap());
         session.model = Model::new(Provider::Ollama);
         session.submit("task".into(), None);
         session.receive(parse(&frame().to_string()).map(Reply::Model));
@@ -304,7 +305,7 @@ mod tests {
     fn original_ollama_call_and_optional_id_survive_both_review_paths() {
         for edited in [false, true] {
             let tmp = tempfile::tempdir().unwrap();
-            let mut session = Session::new(tmp.path().into());
+            let mut session = Session::new(tmp.path().canonicalize().unwrap());
             session.model = Model::new(Provider::Ollama);
             session.submit("task".into(), None);
             let mut data = frame();

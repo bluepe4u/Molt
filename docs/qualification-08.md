@@ -6,6 +6,17 @@ This is not a release sign-off. A source build, a CI artifact and a publisher-si
 
 **Required before distribution.** Record the reviewed commit, native CI run, platform and architecture, installed package digest, signature verification, screen-reader results and reviewer for each candidate. A skipped, failed or untested platform blocks distribution. Recheck replaced bytes; do not carry a pass across builds.
 
+See the [follow-up development checks and Freehand comparison](manual-tests/local-evidence.md) for additional test coverage and outstanding native/manual requirements.
+
+### 20 December · local development check only
+
+macOS 26.3.1 arm64, Rust 1.96.0, modified tree based on `2b82aa8a19d66aefff8638caec6aac14b09a3f68`. Local optimized **pre-packaging** executable SHA-256 `eef626a13947703e62f88250f2167c81ff12ee40d0bdd4143400222e9cf733b9`. Not a clean candidate, publisher signature or provenance record.
+
+- Format, strict all-target Clippy, locked tests (297 including 152 desktop tests), locked optimized build, and locked headless exit (145 tests) passed locally. This includes six visual comparisons, not physical-display tests. AppKit literal review and native Deny passed at 2× on the separate fixture build. Nine offline package-policy tests passed with stubs.
+- Local ad-hoc app staged twice in a disposable directory: verified payload and notices, signature consistency, visible desktop window, normal close and removal. Not the hosted-only installer job. No publisher identity, Gatekeeper or OS upgrade qualification.
+- Separate interactive headless example during development: disposable loopback gateway, synthetic credential variable, temporary folders. Denial left the marker absent and ended after one inference. A new approved run wrote the expected marker and sent the end of a 50 kB log on the one follow-up. This is not an installed desktop or a hosted provider result.
+- Targeted comparison with Freehand `42950cb`: checked runtime shell environment and log handling, refusal handling, session exports, draft recovery and retry. Not an exhaustive line-by-line parity audit. No live accounts, full manual matrix, physical keyboard/screen reader runs, Windows or Linux trials. **Distribution remains blocked** on the gates below.
+
 ### 19 December re-audit · distribution blocked
 
 Local evidence only: uncommitted working tree based on `d533ba4`, macOS 26.3.1 arm64. The four local manifests under `dist` describe ad-hoc macOS builds of other revisions, not distribution candidates. No staged final artifacts, independent digests or publisher pins were provided. No installation, signing or release was performed.

@@ -46,21 +46,67 @@ fn number(s: &str) -> Option<usize> {
     s.parse::<u32>().ok().map(|n| n as usize)
 }
 
-fn blocked(name: &str) -> bool {
+// One source for native listings, reads, searches and Git path exclusions.
+// Patterns have at most one leading/trailing wildcard; no path separators.
+const SENSITIVE: &[&str] = &[
+    "*.env*",
+    "id_*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "*.keystore",
+    "*.der",
+    "*.jks",
+    "*credential*",
+    "*secret*",
+    "*password*",
+    "*passwd*",
+    "*token*",
+    "*private_key*",
+    "*private-key*",
+    "*privatekey*",
+    "*api_key*",
+    "*api-key*",
+    "*apikey*",
+    "*service_account*",
+    "*service-account*",
+    "*serviceaccount*",
+];
+/// Exclude common credential names from unattended reads and local checkpoints.
+pub fn sensitive_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.starts_with(".env")
-        || lower.starts_with("id_")
-        || lower.ends_with(".pem")
-        || lower.ends_with(".key")
-        || lower.contains("credentials")
-        || lower.contains("secret")
+    SENSITIVE.iter().any(|pattern| {
+        let word = pattern.trim_matches('*');
+        match (pattern.starts_with('*'), pattern.ends_with('*')) {
+            (true, true) => lower.contains(word),
+            (true, false) => lower.ends_with(word),
+            (false, true) => lower.starts_with(word),
+            (false, false) => lower == word,
+        }
+    })
+}
+
+// Check the full source before selecting lines. Never return the marker or
+// surrounding content as part of an error. This is not a secret scanner.
+pub fn private_key_marker(text: &str) -> bool {
+    text.lines().any(|line| {
+        line.split_once("-----BEGIN ")
+            .is_some_and(|(_, rest)| rest.contains("PRIVATE KEY-----"))
+    })
+}
+fn shareable(text: String) -> Result<String, String> {
+    if private_key_marker(&text) {
+        return Err("Automatic sharing withheld: private key marker.".into());
+    }
+    Ok(text)
 }
 
 fn component(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with(['.', '-'])
         && !s.ends_with('.')
-        && !blocked(s)
+        && !sensitive_name(s)
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
@@ -218,13 +264,13 @@ impl Inspect {
             Self::Directory => root.display().to_string(),
             Self::List(path) => list(root, &path)?
                 .into_iter()
-                .filter(|(n, _)| !n.starts_with('.') && !blocked(n))
+                .filter(|(n, _)| !n.starts_with('.') && !sensitive_name(n))
                 .map(|(n, dir)| if dir { format!("{n}/") } else { n })
                 .collect::<Vec<_>>()
                 .join("\n"),
-            Self::Read(path) => read(root, &path, LIMIT)?,
+            Self::Read(path) => shareable(read(root, &path, LIMIT)?)?,
             Self::Lines(path, selection) => {
-                let text = read(root, &path, source_limit)?;
+                let text = shareable(read(root, &path, source_limit)?)?;
                 let lines = text.split_inclusive('\n');
                 match selection {
                     Lines::Range(a, b) => lines.take(b).skip(a.saturating_sub(1)).collect(),
@@ -252,7 +298,7 @@ impl Inspect {
                 )?
             }
             Self::Find(path, glob) => walk(root, path, Query::Files(glob), stop)?,
-            Self::Git(query) => query.run(root, stop)?,
+            Self::Git(query) => shareable(query.run(root, stop)?)?,
         };
         if output.len() > LIMIT {
             output.truncate(output.floor_char_boundary(LIMIT - TRUNCATED.len()));
@@ -349,7 +395,7 @@ fn walk(root: &Path, start: PathBuf, query: Query, stop: &AtomicBool) -> Result<
                     break;
                 };
                 bytes_left = left;
-                let Ok(text) = read(root, &path, size as usize) else {
+                let Ok(text) = read(root, &path, size as usize).and_then(shareable) else {
                     continue;
                 };
                 for (i, line) in text.lines().enumerate() {

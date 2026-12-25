@@ -326,3 +326,144 @@ fn plain_folder_requires_run_once_even_in_auto_and_rechecks_before_launch() {
         }
     }
 }
+
+#[test]
+fn crash_recovery_keeps_unsent_text_in_the_right_draft_without_authority() {
+    let (ctx, mut app) = fixture();
+    let id = app.active;
+    let s = &mut app.chats[&id].session;
+    s.submit("first".into(), None);
+    s.receive(Ok(Reply::Model(Completion::shell(
+        "echo fixture".into(),
+        2,
+    ))));
+    s.approve(1).unwrap();
+    let _tx = worker(&mut app, true);
+    app.chats[&id].draft = "next turn".into();
+    click(&mut app, &ctx, "Queue");
+    app.chats[&id].draft = "change direction".into();
+    click(&mut app, &ctx, "Steer");
+    app.chats[&id].draft = "still typing".into();
+    app.new_chat(std::path::PathBuf::new());
+    let other = app.active;
+    app.chats[&other].session.submit("chat only".into(), None);
+    let _other_tx = worker(&mut app, false);
+    app.chats[&other].queued = Some("private question".into());
+    let tmp = tempfile::tempdir().unwrap();
+    let (store, _) = crate::store::Store::open(tmp.path(), ctx.clone()).unwrap();
+    app.store = Some(store);
+    app.dirty();
+    let due = app.save_due;
+    app.dirty();
+    assert_eq!(app.save_due, due);
+    app.store
+        .take()
+        .unwrap()
+        .finish(app.autosave(), |e| panic!("{e}"));
+    let (store, mut recovered) = crate::store::Store::open(tmp.path(), ctx).unwrap();
+    assert_eq!(recovered.chats[recovered.active].id, other);
+    let project = &mut recovered.chats[0];
+    assert_eq!(
+        project.draft,
+        "next turn\n\nchange direction\n\nstill typing"
+    );
+    assert!(project.chat_only_draft.is_empty());
+    assert!(project.queued.is_none() && project.session.steering().is_none());
+    assert!(project.session.approve(1).is_none());
+    assert!(
+        project
+            .session
+            .history
+            .last()
+            .unwrap()
+            .text
+            .contains("Interrupted")
+    );
+    assert!(
+        !project
+            .session
+            .preview("")
+            .unwrap()
+            .contains("change direction")
+    );
+    assert_eq!(recovered.chats[1].chat_only_draft, "private question");
+    assert!(recovered.chats[1].draft.is_empty() && recovered.chats[1].queued.is_none());
+    assert_eq!(app.chats[&id].queued.as_deref(), Some("next turn"));
+    assert_eq!(app.chats[&id].session.steering(), Some("change direction"));
+    store.finish(recovered, |e| panic!("{e}"));
+}
+
+#[test]
+fn failed_message_opens_as_an_unsent_draft_without_crossing_modes_or_reusing_access() {
+    use crate::Policy;
+    for mode in [
+        Policy::Manual,
+        Policy::Plan,
+        Policy::Auto,
+        Policy::FullAccess,
+        Policy::ChatOnly,
+    ] {
+        let (ctx, mut app) = fixture();
+        let id = app.active;
+        let source = &mut app.chats[&id];
+        source.session.policy = mode;
+        source.session.boundaries.push("fixture".into());
+        source
+            .session
+            .submit_with_attachments("try 🦀".into(), "attached bytes", None);
+        source.session.receive(Err(
+            "Context limit reached. Start a new conversation.".into()
+        ));
+        *source.draft_mut() = "unsent work".into();
+        click(&mut app, &ctx, "Edit in new chat");
+        assert_ne!(id, app.active);
+        let source = &app.chats[&id];
+        let new = &app.chats[&app.active];
+        assert_eq!(source.draft(), "unsent work");
+        assert_eq!(source.session.history.len(), 2);
+        assert_eq!(new.draft(), "try 🦀");
+        assert!(new.session.history.is_empty() && new.attachments.is_empty());
+        assert!(new.session.model == source.session.model);
+        assert!(
+            new.session.policy
+                == if mode.runs_unattended() {
+                    Policy::Manual
+                } else {
+                    mode
+                }
+        );
+        assert_eq!(new.draft.is_empty(), mode == Policy::ChatOnly);
+        assert_eq!(new.session.boundaries, source.session.boundaries);
+        assert!(app.workers.is_empty() && app.dialog.is_none());
+    }
+}
+
+#[test]
+fn transient_storage_error_retries_the_latest_draft_and_clears_only_its_warning() {
+    use std::time::Duration;
+    let tmp = tempfile::tempdir().unwrap();
+    let (ctx, mut app) = fixture();
+    let (store, _) = crate::store::Store::open(tmp.path(), ctx.clone()).unwrap();
+    app.store = Some(store);
+    app.warning = Some("Other warning".into());
+    let path = tmp.path().join("sessions.json");
+    std::fs::create_dir(&path).unwrap();
+    let id = app.active;
+    for fail in [true, false] {
+        app.chats[&id].draft = if fail { "old" } else { "latest" }.into();
+        app.save_due = Some(Instant::now());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.save_error.is_some() != fail {
+            app.persist(&ctx);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if fail {
+            assert!(app.save_due.is_some());
+            std::fs::remove_dir(&path).unwrap();
+        }
+    }
+    assert_eq!(app.warning.as_deref(), Some("Other warning"));
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["data"]["chats"][0]["draft"], "latest");
+}

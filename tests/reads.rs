@@ -148,6 +148,15 @@ fn search_scope_and_sensitive_names() {
         "cert.KEY",
         "id_ed25519.txt",
         "userCredentials.json",
+        "login.credential.json",
+        "client.API_KEY.yaml",
+        "private-key.txt",
+        "access-token.json",
+        "service-account.json",
+        "local.env",
+        "local.env.json",
+        "passwords.txt",
+        "Keys.pfx",
         "client.SECRET.yaml",
         ".profile",
     ] {
@@ -292,6 +301,14 @@ fn git_is_read_only_and_does_not_launch_helpers() {
         "nested/id_rsa",
         "nested/secret.txt",
         "nested/credentials.json",
+        "nested/credential.json",
+        "nested/private_key.txt",
+        "nested/API-key.yaml",
+        "nested/auth.tokens.json",
+        "nested/service_account.json",
+        "nested/passwords.txt",
+        "nested/dev.env",
+        "nested/deploy.p12",
         "nested/test.key",
         "sample.pem",
     ];
@@ -462,4 +479,34 @@ fn plan_never_interprets_extra_arguments_or_script_fragments() {
     ] {
         assert!(Inspect::parse_plan(script).is_none(), "{script}");
     }
+}
+
+#[test]
+fn automatic_reads_withhold_private_key_blocks_before_selection_or_search() {
+    let (_dir, root) = fixture();
+    git(&root, &["init", "-q"]);
+    let data =
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nsynthetic-only\n-----END OPENSSH PRIVATE KEY-----\n";
+    fs::write(root.join("fixture.txt"), data).unwrap();
+    fs::write(root.join("normal.txt"), "safe-only").unwrap();
+    git(&root, &["add", "."]);
+    for script in [
+        "cat fixture.txt",
+        "sed -n '2,2p' fixture.txt",
+        "tail -n 2 fixture.txt",
+        "git diff --cached",
+    ] {
+        let err = Inspect::parse_plan(script).unwrap().run(&root).unwrap_err();
+        assert!(!err.contains("synthetic-only"));
+    }
+    for script in ["rg only", "grep -rn only"] {
+        let results = Inspect::parse_plan(script).unwrap().run(&root).unwrap();
+        assert!(results.contains("safe-only"));
+        assert!(!results.contains("synthetic-only"));
+    }
+    // A person's explicit workbench read remains separate from automatic sharing.
+    assert_eq!(
+        molt::files::read(&root, Path::new("fixture.txt"), 1024).unwrap(),
+        data
+    );
 }
