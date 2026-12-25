@@ -589,8 +589,7 @@ impl Session {
     fn can_share_read(&self, proposal: &Proposal, request: &Inspect) -> bool {
         // Native Git cannot read linked task worktrees. Keep their Git queries
         // on the reviewer path instead of attempting a read and retrying.
-        !(self.task_worktree && matches!(request, Inspect::Git(_)))
-            && self.escalation(proposal).is_none()
+        !(self.task_worktree && matches!(request, Inspect::Git(_))) && !self.flagged(proposal)
     }
     fn input(&self, sharing: bool, budget: Budget) -> Input {
         let chat = self.policy == Policy::ChatOnly;

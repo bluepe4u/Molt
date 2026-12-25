@@ -39,7 +39,7 @@ Molt independently implements that approach. Instead of following a prescribed p
 | Keep working while a task runs | `⌘ Enter` / `Ctrl Enter` in a new chat | Send in the background and open a fresh composer in the same project. **Needs you** collects reviews, failures and unread replies. |
 | Change direction mid-task | **Steer** or **Queue** | Steer the current turn after command output, or queue a new turn for after the final answer. Neither button approves a command. |
 | Run a trusted task unattended | **Full access** in the composer | Confirm once for this chat. No per-command approvals or reviewer calls. |
-| Delegate routine command reviews | **Auto** in the composer | A separate reviewer can approve individual scripts. Flagged commands still come to you. [See an example](#how-auto-reviews-a-command). |
+| Delegate routine command reviews | **Auto** in the composer | A separate reviewer decides each script, including risky ones. You are asked if a review fails or the folder isn’t a Git root. [See an example](#how-auto-reviews-a-command). |
 | Compare two approaches | **Conversation menu → Fork conversation** | Start with the same accepted context and visible history. The fork shares the folder, not pending commands, billing consent or accumulated spend. |
 | Make changes in parallel | **Git → Worktrees** | Create a separate chat, branch and sibling checkout from a reviewed commit. Track approvals and running tasks across projects in **Activity**. |
 | Understand a proposed edit | **Changes → Working diff** | Compare a file with the index. Review one hunk and stage it without staging unrelated edits. **Staged** shows what would go into a commit. |
@@ -226,15 +226,15 @@ The model chooses **1–86,400 seconds** per proposed script. Review flags timeo
 
 Choose a reviewer for each connection in **Settings → Models → Auto reviewers**. In the conversation menu, use **Auto boundaries…** to describe limits such as “Keep changes local.” These are instructions to the reviewer, not a sandbox.
 
-1. **Molt checks the proposal first.** By default, a flagged operation, such as a force push, goes straight to **Needs you**. Read the literal script and folder. Warning labels are hints and can miss hazards.
-2. **A separate model reviews other proposals.** It receives your messages, boundaries, the exact script, shell, folder, timeout and worktree status. It does not receive file attachments, previous command output or the editable transcript. Reviews use the same connection and may cost extra.
+1. **A separate model reviews every script.** It receives your messages, boundaries, the exact script, shell, folder, timeout and worktree status. It does not receive file attachments, previous command output or the editable transcript. Reviews use the same connection and may cost extra.
+2. **Risky steps need your words.** The reviewer is told to allow ordinary development work, and to block steps such as pushing, publishing or discarding work unless your messages clearly ask for them. To allow one, say it plainly, such as “push this branch to origin”; it can’t see what a bare “yes” answers. Its verdict is the only check, and it can be wrong.
 3. **An approval is good for one call.** At a Git root, Molt takes a [checkpoint](#recover-a-file-or-isolate-a-task) before running the script. If checkpoint capture fails, nothing runs. Reviewer refusals show **Not run** and the reason directly in chat. By default the agent gets that reason and can continue with other steps. Missing or invalid verdicts require your decision. Three consecutive blocks or 20 total in a chat switch it to Manual.
 
 ![Auto mode in the dark theme, showing the reviewer’s reason, the offline test command and its expanded output](docs/auto-approved.png)
 
 *In this example, Auto approved one offline test run. Expand the command to inspect the script and output. A repeat needs a new decision.*
 
-If a proposed push goes to **Needs you**, type “Show me the diff instead” and choose **Deny and continue** to keep the change local. Choose **Deny** to end the turn without sending feedback.
+If a command goes to **Needs you**, you can redirect it: for a push, type “Show me the diff instead” and choose **Deny and continue** to keep the change local. Choose **Deny** to end the turn without sending feedback.
 
 Reviewers can make mistakes. Use **Manual** for sensitive work. A completed script’s status and output go back to the selected provider, retaining up to 32 KiB per stream. Longer logs keep the first and last 16 KiB with an omitted-byte count. Before launch, Molt checks the reviewed path again and removes common credential variables (including names containing `KEY`, `TOKEN` or `SECRET`) and SSH agent variables from model-requested shells. Commands that rely on them may fail. This does not isolate your account, files or network. **Stop** or **Esc** cancels the active task or denies a pending review. Editing working context cannot grant approval or rewrite the visible transcript.
 

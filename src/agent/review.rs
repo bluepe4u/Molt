@@ -41,8 +41,9 @@ impl Verdict {
     }
 }
 
-// Conservative escalation hints, not a parser, a sandbox or an allowlist. A miss
-// still requires independent approval. Match arguments as well as command names.
+// Conservative hints, not a parser, a sandbox or an allowlist. In Auto they only
+// keep a command off the native-read path; the reviewer decides every script.
+// Match arguments as well as command names.
 fn risks(script: &str) -> Option<&'static str> {
     let lower = script.to_ascii_lowercase();
     let plain = lower.replace(['\'', '"', '\\', '`'], "");
@@ -171,19 +172,13 @@ impl Session {
         self.review_reason = Some(reason);
         None
     }
-    pub(super) fn escalation(&self, proposal: &Proposal) -> Option<&'static str> {
-        risks(&proposal.command).or_else(|| {
-            super::risks(&proposal.command, self.cwd())
-                .first()
-                .map(|hint| hint.label)
-        })
+    pub(super) fn flagged(&self, proposal: &Proposal) -> bool {
+        risks(&proposal.command).is_some()
+            || !super::risks(&proposal.command, self.cwd()).is_empty()
     }
     pub(super) fn judge(&mut self, proposal: Proposal) -> Option<Job> {
         if proposal.without_checkpoint {
             return self.fallback(proposal, "No checkpoint outside a Git root");
-        }
-        if let Some(reason) = self.escalation(&proposal) {
-            return self.fallback(proposal, reason);
         }
         let Some(model) = self.model.provider.reviewer(self.reviewer_id.as_deref()) else {
             return self.fallback(proposal, "Reviewer model unavailable");

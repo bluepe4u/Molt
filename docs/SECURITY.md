@@ -31,7 +31,7 @@ One developer, on their own computer, with their own provider account, in folder
 
 ## Rules that must not break
 
-- **Approval.** In Manual, each run needs a new decision tied to the exact script and directory. In Auto, only a fresh, valid verdict bound to that call can replace it. Flagged scripts, and missing, malformed, failed or stale verdicts, go to the person. Plan and Chat only never run a script. Nothing about an approval is saved.
+- **Approval.** In Manual, each run needs a new decision tied to the exact script and directory. In Auto, only a fresh, valid verdict bound to that call can replace it. The reviewer judges every script, including risky ones. Missing, malformed, failed or stale verdicts go to the person. Plan and Chat only never run a script. Nothing about an approval is saved.
 - **One shell.** One validated native `shell` call is the only way to a proposal. Text that looks like a command stays text.
 - **Credentials.** Keys and renewable tokens live only in Molt's own OS credential entries. They never appear in logs, snapshots, prompts, arguments, URLs or the environment of a shell job. Only the matching official HTTPS origin receives them.
 - **Routes.** No redirects, proxies, automatic retries or billing fallback. A started chat stays on its connection.
@@ -46,7 +46,8 @@ These are documented limits, not bugs. Do not "fix" them in passing; propose a c
 - `~/.molt` holds history, drafts, checkpoints and exports in plaintext.
 - Command output and native reads can contain secrets, and they go to the chosen provider. Names are filtered, contents are not.
 - A program already running as the same user can read what Molt can read.
-- The Auto reviewer and the warning labels can miss a hazard.
+- In Auto the reviewer is the only check at a Git root. One wrong verdict can force-push, delete files or expose a key; no keyword screen or sandbox stands behind it. This is a deliberate choice, to ask the person less often.
+- The warning labels in a personal review can miss a hazard.
 - Development packages are not publisher-signed. Public distribution is blocked until [the packaging gate](qualification-08.md#public-packaging-gate-pass-5) passes.
 
 ## When a change touches this page

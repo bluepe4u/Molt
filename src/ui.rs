@@ -2264,12 +2264,14 @@ mod tests {
         s.submit("Auto fixture".into(), None);
         assert!(
             s.receive(Ok(Reply::Model(Completion::shell("sudo ls".into(), 5))))
-                .is_none()
+                .is_some()
         );
+        assert!(s.judging() && s.review().is_none());
+        assert!(s.receive(Err("Reviewer failed".into())).is_none());
         app.activity();
         click(&mut app, &ctx, "Needs you");
         let out = frame(&mut app, &ctx, vec![]);
-        bounds(&out, "Needs you · Privilege, permissions or system change");
+        bounds(&out, "Needs you · Auto review interrupted or unavailable");
         bounds(&out, "Waiting for your approval");
         click(&mut app, &ctx, "Blocked");
         assert_eq!(app.activity, Some(4));
