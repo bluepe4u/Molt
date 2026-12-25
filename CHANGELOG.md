@@ -4,6 +4,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+- Command output no longer flashes across the chat while a command runs and then collapses. It streams inside the command’s row, which stays closed until you open it.
 - **macOS · ChatGPT plan:** Molt no longer rereads the saved password for every model list, turn or follow-up. Existing connections move to one Keychain item on first access. macOS may ask for the old items during that upgrade or for a new build.
 - ChatGPT plan inference now stops waiting on a stalled OS credential dialog after at most 60 seconds, or sooner on Stop or a shorter turn deadline. Claude Code reports model, isolation and incomplete-answer problems without showing raw CLI output. An assistant error cannot be overridden by a later success record.
 - Reject contradictory Responses frames: a refusal cannot be replaced by a later shell proposal, even with Full access.

@@ -1741,6 +1741,82 @@ fn matrix_ui09_stopping_a_preview_rejects_the_late_final() {
 }
 
 #[test]
+fn running_output_stays_in_its_closed_command_row() {
+    use crate::agent::Delta;
+    let shows = |out: &FullOutput, text: &str| {
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text().contains(text)))
+    };
+    let start = |size| {
+        let mut w = Window::new(size);
+        let id = w.app.active;
+        let s = &mut w.app.chats[&id].session;
+        s.submit("fixture".into(), None);
+        s.receive(Ok(Reply::Model(Completion::shell(
+            "echo ROW-71".into(),
+            17,
+        ))));
+        let call = s.review().unwrap().call;
+        assert!(s.approve(call).unwrap().running_shell());
+        let tx = followup::worker(&mut w.app, true);
+        w.settle();
+        (w, id, tx)
+    };
+    let lines = "LIVE-72 東京 🦀\n".repeat(200);
+    let done = || {
+        Ok(Reply::Shell {
+            output: "DONE-73".into(),
+            edit: Ok(None),
+        })
+    };
+    for size in [COMPACT, DESKTOP] {
+        // Left closed, nothing but the row is ever painted and it never moves.
+        let (mut w, id, tx) = start(size);
+        let row = bounds(&w.render(vec![]), "echo ROW-71");
+        let mailbox = w.app.workers[&id].mailbox.clone();
+        for delta in [Delta::Stdout(&lines), Delta::Stderr("ERR-74")] {
+            mailbox.publish(&w.ctx, delta);
+            w.settle();
+            let out = w.render(vec![]);
+            assert_eq!(bounds(&out, "echo ROW-71"), row);
+            for text in ["LIVE-72", "ERR-74", "Live output"] {
+                assert!(!shows(&out, text), "{text} outside its row");
+            }
+        }
+        tx.send(done()).unwrap();
+        w.settle();
+        let out = w.render(vec![]);
+        assert_eq!(bounds(&out, "echo ROW-71"), row);
+        assert!(!shows(&out, "LIVE-72") && !shows(&out, "DONE-73"));
+
+        // Opened, it shows the live text and stays open for the result.
+        let (mut w, id, tx) = start(size);
+        w.click_button("echo ROW-71");
+        let mailbox = w.app.workers[&id].mailbox.clone();
+        mailbox.publish(&w.ctx, Delta::Stdout(&lines));
+        w.settle();
+        assert!(shows(&w.render(vec![]), "LIVE-72"));
+        tx.send(done()).unwrap();
+        w.settle();
+        let out = w.render(vec![]);
+        assert!(shows(&out, "DONE-73") && !shows(&out, "LIVE-72"));
+
+        // Stop still keeps the partial output, marked as interrupted.
+        let (mut w, id, tx) = start(size);
+        let mailbox = w.app.workers[&id].mailbox.clone();
+        mailbox.publish(&w.ctx, Delta::Stdout("PART-75"));
+        w.settle();
+        w.press(Key::Escape, Modifiers::NONE);
+        tx.send(done()).unwrap();
+        w.settle();
+        let out = w.render(vec![]);
+        bounds(&out, "Interrupted · Preview only · Not sent back");
+        assert!(shows(&out, "PART-75") && !shows(&out, "DONE-73"));
+    }
+}
+
+#[test]
 fn matrix_ui12_literal_review_focus_and_ui18_modal_return() {
     qualification_cells("UI12+UI18", |w| {
         let s = &mut w.app.chats[0].session;

@@ -61,7 +61,7 @@ Return a fixture answer containing headings, a list, inline backticks, a simple 
 
 ### UI08 · P1 · Scroll and live output
 
-Fill a conversation beyond two screens. Scroll up during `preview`. Finish the response, navigate via a turn dot and then use **Jump to latest** or `Mod+End`. Repeat while at the bottom. **Pass:** reading position stays stable when scrolled away, return affordance is reachable and following resumes only when requested. At bottom, new output is visible without obscuring the composer. Turn rail does not cover message selections.
+Fill a conversation beyond two screens. Scroll up during `preview`. Finish the response, navigate via a turn dot and then use **Jump to latest** or `Mod+End`. Repeat while at the bottom. **Pass:** reading position stays stable when scrolled away, return affordance is reachable and following resumes only when requested. At bottom, new output is visible without obscuring the composer. A running command keeps one closed row; its live output appears only when the row is opened, and the row stays open when the command ends. Turn rail does not cover message selections.
 
 ### UI09 · P0 · Preview versus completion and failure
 
