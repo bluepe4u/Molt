@@ -11,7 +11,7 @@ The bet comes from [Microsoft Freehand](https://github.com/microsoft/FreeHand): 
 ## Principles
 
 1. **One shell.** The model has a single tool, the shell. Built-in reads answer some of its shell requests without starting a process; they are not a second tool. The person's terminal, Git and recovery actions are not tools for the model.
-2. **The model decides how, the person decides what runs.** There is no built-in plan or automatic summarizer. Manual review is the default. Auto and Full access are opt-in for each chat and reset on restart.
+2. **The model decides how, the person decides what runs.** There is no built-in plan or automatic summarizer. Manual review is the default. Auto and Full access are opt-in for each chat and reset on restart. Full access is there on purpose, for work where approving each command gets in the way.
 3. **Nothing is switched silently.** A started chat keeps its provider. Molt never swaps the model, connection or billing route, and never retries a paid request by itself.
 4. **The person's record stays whole.** The model may edit its working context. The visible chat does not change.
 5. **Cheap to leave open.** No bundled browser engine, resident service or background model polling.
@@ -38,7 +38,6 @@ Open a repository, understand a proposed change, authorize it, inspect the resul
 
 ## Open questions
 
-- **Is Full access a standing grant?** The roadmap plans no "standing shell grants", yet Full access runs a chat's commands without review until it is revoked or reset. `AGENTS.md` and `SECURITY.md` do not mention the mode. Which wording should change?
 - **Are MCP and Skills out for good, or only for now?** The sources say they are unsupported, not why or for how long.
 - **Is the headless harness a product or an example?** It is a tested library and a terminal example, but nothing promises a stable interface.
 - **How far should Molt go for smaller local models?** The premise is about frontier models, and Freehand found that smaller ones sometimes need more guidance.

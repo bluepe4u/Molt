@@ -5,7 +5,7 @@ How Molt should look and behave, and why. This page summarizes the [README](../R
 ## Principles
 
 1. **One shell, one place to decide.** Every script the model proposes comes through one tool, so it can be shown in one kind of review: the exact script, shell, folder and timeout. The person's own terminal and Git actions have separate confirmations and never feed the model by themselves.
-2. **Approval is deliberate.** Review text is literal, selectable and never rendered as Markdown. Enter in the composer never approves, Escape stops or denies, and a repeat needs a new decision. Warning labels help reading; they are not a security boundary.
+2. **Approval is deliberate.** Review text is literal, selectable and never rendered as Markdown. Enter in the composer never approves, Escape stops or denies, and in Manual a repeat needs a new decision. Full access skips review, so turning it on takes its own confirmation. Warning labels help reading; they are not a security boundary.
 3. **Previews have no authority.** Streaming text can look like a command, but only a complete, validated reply can propose one.
 4. **Show the real state.** "Found", "configured" and "verified" are different words for different facts. Show only controls that work. Unknown usage is unknown, not zero.
 5. **Quiet by default.** Nothing repaints on a timer when idle. Motion is brief, can be skipped and respects reduced motion.
