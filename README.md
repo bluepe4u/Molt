@@ -232,7 +232,7 @@ Choose a reviewer for each connection in **Settings → Models → Auto reviewer
 
 ![Auto mode in the dark theme, showing the reviewer’s reason, the offline test command and its expanded output](docs/auto-approved.png)
 
-*In this example, Auto approved one offline test run. Expand the command to inspect the script and output. A repeat needs a new decision.*
+*In this example, Auto approved one offline test run. Expand the command to see the reviewer’s reason, the script and the output. A repeat needs a new decision.*
 
 If a command goes to **Needs you**, you can redirect it: for a push, type “Show me the diff instead” and choose **Deny and continue** to keep the change local. Choose **Deny** to end the turn without sending feedback.
 

@@ -869,6 +869,10 @@ impl Molt {
                         ui.separator();
                         ui.weak("Chat only starts here. Earlier messages are not sent.");
                     }
+                    // Approvals take no space. Expanding the command shows the reason.
+                    if entry.auto_approval().is_some() {
+                        continue;
+                    }
                     ui.push_id((self.active, idx), |ui| {
                         if jump == Some(idx) {
                             ui.scroll_to_cursor(Some(Align::TOP));
@@ -916,19 +920,8 @@ impl Molt {
                                 } else {
                                     "Command output"
                                 };
-                                if let Some(reason) =
-                                    idx.checked_sub(1).and_then(|i| history[i].auto_approval())
-                                {
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(format!("Auto-approved · {reason}"))
-                                                .size(12.)
-                                                .color(c.muted),
-                                        )
-                                        .wrap()
-                                        .selectable(true),
-                                    );
-                                }
+                                let approval =
+                                    idx.checked_sub(1).and_then(|i| history[i].auto_approval());
                                 if let Some(reason) = output.and_then(|e| e.auto_block()) {
                                     ui.add(
                                         Label::new(
@@ -944,6 +937,19 @@ impl Molt {
                                         .id_salt("command-detail")
                                         .max_height((r.height() * 0.5).min(320.))
                                         .show_named(ui, "command details", |ui| {
+                                            if let Some(reason) = approval {
+                                                ui.add(
+                                                    Label::new(
+                                                        RichText::new(format!(
+                                                            "Auto-approved · {reason}"
+                                                        ))
+                                                        .size(12.)
+                                                        .color(c.muted),
+                                                    )
+                                                    .wrap()
+                                                    .selectable(true),
+                                                );
+                                            }
                                             reply::literal(
                                                 ui,
                                                 if entry.role == Role::Command {
@@ -961,7 +967,6 @@ impl Molt {
                                         });
                                 }
                             }
-                            Role::Notice if entry.auto_approval().is_some() => (),
                             Role::Notice => {
                                 ui.add(
                                     Label::new(
@@ -3103,6 +3108,55 @@ mod tests {
         let out = frame(&mut app, &ctx, vec![]);
         bounds(&out, "**not markdown**");
         assert!(app.workers.is_empty());
+    }
+    #[test]
+    fn auto_approvals_stay_inside_the_command_and_blocks_stay_visible() {
+        let shows = |out: &FullOutput, label: &str| {
+            out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == label))
+        };
+        let (ctx, mut app) = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        app.new_chat(dir.path().canonicalize().unwrap());
+        let s = &mut app.chats[&app.active].session;
+        s.policy = crate::Policy::Auto;
+        s.submit("Auto fixture".into(), None);
+        for (script, verdict) in [
+            (
+                "echo first",
+                r#"{"verdict":"allow","reason":"first is fine"}"#,
+            ),
+            (
+                "echo second",
+                r#"{"verdict":"allow","reason":"second is fine"}"#,
+            ),
+            (
+                "echo third",
+                r#"{"verdict":"block","reason":"third is not"}"#,
+            ),
+        ] {
+            let review = s
+                .receive(Ok(Reply::Model(Completion::shell(script.into(), 5))))
+                .unwrap();
+            let reply = review.run_with(&std::sync::atomic::AtomicBool::new(false), |_, _| {
+                Completion::answer(verdict.into())
+            });
+            if s.receive(reply).unwrap().running_shell() {
+                s.receive(Ok(Reply::Output("done".into())));
+            }
+        }
+        let out = frame(&mut app, &ctx, vec![]);
+        assert!(!shows(&out, "Auto-approved · first is fine"));
+        assert!(!shows(&out, "Auto-approved · second is fine"));
+        // Adjacent rows, with no gap left by the hidden approval.
+        let gap = bounds(&out, "echo second").top() - bounds(&out, "echo first").bottom();
+        assert!(gap < 20., "{gap}");
+        bounds(&out, "Not run · third is not");
+        click(&mut app, &ctx, "echo second");
+        let out = frame(&mut app, &ctx, vec![]);
+        bounds(&out, "Auto-approved · second is fine");
+        assert!(!shows(&out, "Auto-approved · first is fine"));
     }
     #[test]
     fn terminal_shortcut_moves_typing_out_of_the_chat_draft() {
