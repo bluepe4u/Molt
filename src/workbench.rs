@@ -882,17 +882,14 @@ mod tests {
         )
         .unwrap();
         let mut bench = Workbench::default();
-        bench.branch_hint(&Context::default(), &root);
-        assert_eq!(
-            bench
-                .branch_rx
-                .take()
-                .unwrap()
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap()
-                .as_deref(),
-            Some("ui/picker")
-        );
+        // The reader may answer within the first call or a later one, as in the window.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while bench.branch.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "no branch hint");
+            bench.branch_hint(&Context::default(), &root);
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(bench.branch, "ui/picker");
         let nested = root.join("nested");
         std::fs::create_dir(&nested).unwrap();
         assert!(query(&nested, &View::Branches).is_err());
