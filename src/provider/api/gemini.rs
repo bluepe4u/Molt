@@ -29,7 +29,8 @@ pub(super) fn replay(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Frame {
-    candidates: Vec<Candidate>,
+    candidates: Vec<Object<Candidate>>,
+    #[serde(deserialize_with = "object")]
     usage_metadata: Counts,
     error: Option<Value>,
     prompt_feedback: Option<Value>,
@@ -49,18 +50,19 @@ struct Counts {
 #[serde(rename_all = "camelCase")]
 struct Candidate {
     finish_reason: String,
+    #[serde(deserialize_with = "object")]
     content: Content,
 }
 #[derive(Deserialize)]
 struct Content {
     role: String,
-    parts: Vec<Part>,
+    parts: Vec<Object<Part>>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Part {
     text: Option<String>,
-    function_call: Option<Function>,
+    function_call: Option<Object<Function>>,
     thought_signature: Option<String>,
     #[serde(default)]
     thought: bool,
@@ -82,21 +84,24 @@ pub(super) fn parse(model: &Model, text: &str) -> Result<Completion, String> {
     {
         return Err(INVALID.into());
     }
-    let candidate = frame.candidates.pop().ok_or(INVALID)?;
+    let Object(candidate) = frame.candidates.pop().ok_or(INVALID)?;
     if candidate.finish_reason != "STOP" || candidate.content.role != "model" {
         return Err(INVALID.into());
     }
     let mut parts = candidate.content.parts;
-    let mut reply = if parts.last().is_some_and(|p| p.function_call.is_some()) {
-        let part = parts.pop().ok_or(INVALID)?;
+    let mut reply = if parts
+        .last()
+        .is_some_and(|Object(p)| p.function_call.is_some())
+    {
+        let Object(part) = parts.pop().ok_or(INVALID)?;
         // Text or thoughts may come before the only call.
         if parts
             .iter()
-            .any(|p| p.function_call.is_some() || p.text.is_none())
+            .any(|Object(p)| p.function_call.is_some() || p.text.is_none())
         {
             return Err(INVALID.into());
         }
-        let call = part.function_call.ok_or(INVALID)?;
+        let Object(call) = part.function_call.ok_or(INVALID)?;
         if call.name != "shell" || part.text.is_some() || part.thought {
             return Err(INVALID.into());
         }
@@ -113,7 +118,7 @@ pub(super) fn parse(model: &Model, text: &str) -> Result<Completion, String> {
         )
     } else {
         let mut texts = vec![];
-        for part in parts {
+        for Object(part) in parts {
             if part.function_call.is_some() {
                 return Err(INVALID.into());
             }

@@ -310,6 +310,31 @@ impl Model {
     }
 }
 
+// Derived structs and tagged enums also accept positional arrays. Require
+// named fields on the wire, passing the original map through so duplicate
+// fields are still visible to the inner deserializer.
+fn object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    struct Named<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Named<T> {
+        type Value = T;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a JSON object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+    d.deserialize_map(Named(std::marker::PhantomData))
+}
+
+// Apply the same check to a top-level value or an element of Vec or Option.
+struct Object<T>(T);
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        object(d).map(Self)
+    }
+}
+
 #[derive(Deserialize, Default, Debug)]
 #[serde(default)]
 pub struct Usage {
@@ -427,7 +452,7 @@ pub struct Completion {
     is_error: bool,
     stop_reason: Option<String>,
     pub result: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "object")]
     pub usage: Usage,
     pub total_cost_usd: Option<f64>,
     #[serde(rename = "modelUsage")]
