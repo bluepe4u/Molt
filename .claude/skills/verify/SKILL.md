@@ -24,6 +24,7 @@ cargo fmt --check
 cargo test --locked --no-default-features     # the harness without a desktop
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked                           # desktop, interactions, six visual baselines
+cargo build --release --locked                # the optimized build that ships
 ```
 
 If a visual baseline differs, look at the frame in `target/visual/` beside `tests/visual/` before deciding anything. Update a baseline only when the change was meant to alter it, and say so in the report.
@@ -45,7 +46,15 @@ cargo build --locked
 .claude/skills/verify/window.sh target/debug/molt target/verify shot:start type:draftmarker shot:draft key:ctrl+3 shot:terminal
 ```
 
-It opens a private display, a throwaway home and an empty project, runs the steps, closes the window and fails if the app exits early, exits with an error or writes into the project. Look at every screenshot. Take click coordinates from one. The saved state lands in `target/verify/sessions.json`.
+It opens a private display, a throwaway home and an empty project, runs the steps, closes the window and fails if the app exits early, exits with an error or writes into the project. Look at every screenshot. Take click coordinates from one. To check the build that ships, pass `target/release/molt` instead.
+
+`resize:810x580` sets the window size and fails if the window does not take it. `restart` closes Molt, requires a clean exit and opens it again with the same home, so you can see what survives:
+
+```sh
+.claude/skills/verify/window.sh target/debug/molt target/verify type:draftmarker resize:810x580 shot:small restart shot:restarted
+```
+
+The saved state lands in `target/verify/sessions.json`.
 
 On macOS, run `cargo run --locked -- <a temporary folder>` with `HOME` set to a temporary directory.
 
@@ -58,8 +67,8 @@ Choose at least three that fit, and run them, not just think about them:
 - Empty input, a very long line, multi-byte text, a path with spaces.
 - A malformed, truncated or late provider reply (copy a fixture in `tests/gateway.rs`).
 - Two chats at once: does the result land in the right one?
-- The minimum window, 810 x 580, and the other theme.
-- Restart: is anything resumed or approved that should not be?
+- The minimum window, 810 x 580 (`resize:810x580`), and the other theme.
+- Restart (`restart`): is anything resumed or approved that should not be?
 
 If the change comes near a rule in `docs/SECURITY.md`, test that the rule still refuses.
 
