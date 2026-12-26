@@ -637,3 +637,25 @@ fn restart_never_marks_a_command_that_ran_as_blocked() {
     );
     assert_eq!(restored.context_len(), s.context_len());
 }
+
+#[test]
+fn a_refused_call_never_reaches_the_reviewer_or_counts_as_a_block() {
+    let (dir, mut s) = auto();
+    let mut job = s.submit("task".into(), None);
+    for _ in 0..2 {
+        job = propose(&mut s, job, &format!("{SCRIPT}\r")).unwrap();
+        assert!(!job.running_shell() && !s.judging() && s.review().is_none());
+        assert!(s.history.last().unwrap().auto_block().is_none());
+    }
+    assert!(!s.blocked() && s.policy == Policy::Auto);
+    assert_eq!(s.meter.details.review_calls, 0);
+    // The corrected script still needs its own verdict.
+    let judge = propose(&mut s, job, SCRIPT).unwrap();
+    assert!(s.judging() && !judge.running_shell());
+    assert!(!dir.path().join("marker.txt").exists());
+    // A restart keeps the row and its reason, as plain text.
+    let mut saved: Session = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+    saved.restored().unwrap();
+    assert!(saved.history[2].text.contains("U+000D"));
+    assert!(saved.history[2].auto_block().is_none());
+}

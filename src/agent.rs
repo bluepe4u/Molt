@@ -30,7 +30,6 @@ pub const SHELL: &str = "Windows PowerShell";
 #[derive(Clone, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Proposal {
-    molt: String,
     /// Bind every decision to this review, including after saving an edit.
     #[serde(skip)]
     pub call: usize,
@@ -135,24 +134,71 @@ fn hidden(c: char) -> bool {
         || matches!(c, '\u{ad}'|'\u{61c}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}'|'\u{fffd}')
 }
 
+const MAX_SCRIPT: usize = 8192;
+/// Refused calls in a row before the turn ends.
+const MAX_REFUSALS: usize = 3;
+
+fn unreviewable(c: char) -> bool {
+    !matches!(c, '\n' | '\t') && hidden(c)
+}
 /// A literal shell script must be safe to display for a one-time decision.
 pub fn reviewable_script(script: &str) -> bool {
-    !script.trim().is_empty()
-        && script.len() <= 8192
-        && !script
-            .chars()
-            .any(|c| !matches!(c, '\n' | '\t') && hidden(c))
-}
-
-fn validate(p: Proposal, max_s: u64) -> Result<Option<Proposal>, String> {
-    if p.molt != "shell" || !valid_command(&p.command, p.timeout_s, max_s) {
-        return Err("Rejected invalid command, invisible controls or timeout.".into());
-    }
-    Ok(Some(p))
+    !script.trim().is_empty() && script.len() <= MAX_SCRIPT && !script.chars().any(unreviewable)
 }
 
 fn valid_command(script: &str, timeout_s: u64, max_s: u64) -> bool {
     (1..=max_s).contains(&timeout_s) && reviewable_script(script)
+}
+
+/// Every reason a complete call cannot become a proposal, for the model to act on.
+/// All at once, because it only gets a few attempts. `None` means the call is valid.
+fn refusal(script: &str, timeout_s: u64, max_s: u64) -> Option<String> {
+    if valid_command(script, timeout_s, max_s) {
+        return None;
+    }
+    let mut text = String::from("Not run.");
+    if script.trim().is_empty() {
+        text += " The script is blank.";
+    }
+    if script.len() > MAX_SCRIPT {
+        text += &format!(
+            " The script is {} bytes and the limit is {MAX_SCRIPT}. Split it, for example by writing a long file in several smaller scripts.",
+            script.len()
+        );
+    }
+    let unseen: std::collections::BTreeSet<char> =
+        script.chars().filter(|c| unreviewable(*c)).collect();
+    if !unseen.is_empty() {
+        let names: Vec<_> = unseen
+            .iter()
+            .take(5)
+            .map(|c| format!("U+{:04X}", u32::from(*c)))
+            .collect();
+        text += &format!(
+            " The script contains control or invisible characters that cannot be reviewed: {}. Use plain line feeds, and write any other as a visible escape.",
+            names.join(", ")
+        );
+    }
+    if !(1..=max_s).contains(&timeout_s) {
+        text += &format!(" timeout_s is {timeout_s}. Use 1 to {max_s}.");
+    }
+    Some(text)
+}
+/// A refused script for the chat and the saved history: bounded, with nothing hidden.
+fn refused_script(script: &str) -> String {
+    let shown = &script[..script.floor_char_boundary(MAX_SCRIPT)];
+    let mut text = String::with_capacity(shown.len());
+    for c in shown.chars() {
+        if unreviewable(c) {
+            text.extend(c.escape_default());
+        } else {
+            text.push(c);
+        }
+    }
+    if shown.len() < script.len() {
+        text += &format!("\n[{} more bytes not shown]", script.len() - shown.len());
+    }
+    text
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -321,6 +367,9 @@ pub struct Session {
     consecutive_blocks: usize,
     #[serde(default)]
     blocks: usize,
+    /// Complete calls refused in a row in this turn, before any review.
+    #[serde(skip)]
+    refusals: usize,
     pub usage: BTreeMap<String, Meter>,
     pub limits: Vec<Limit>,
     // Empty only for a folderless Chat only session. Never resolve it as a path.
@@ -560,6 +609,7 @@ impl Session {
         self.turn = Some((self.model.clone(), self.policy));
         self.consent = consent;
         self.budget = Budget::new(limits);
+        self.refusals = 0;
         if self.policy != Policy::ChatOnly || !self.valid_chat_exchange() {
             self.chat_only_entries.clear();
         }
@@ -955,22 +1005,21 @@ impl Session {
                 self.record(&mut c, &self.model.clone(), false);
                 let max_s = self.budget.limits.command_timeout_max_s;
                 let next = match c.intent {
-                    Intent::Answer => Ok(None),
-                    Intent::Shell { command, timeout_s } => validate(
-                        Proposal {
-                            molt: "shell".into(),
-                            call: 0,
-                            edited: false,
-                            without_checkpoint,
-                            native_call: c.native_call,
-                            command,
-                            timeout_s,
-                            memory: None,
-                        },
-                        max_s,
-                    ),
+                    Intent::Answer => None,
+                    Intent::Shell { command, timeout_s } => Some(Proposal {
+                        call: 0,
+                        edited: false,
+                        without_checkpoint,
+                        native_call: c.native_call,
+                        command,
+                        timeout_s,
+                        memory: None,
+                    }),
                 };
-                if next.is_ok()
+                let refused = next
+                    .as_ref()
+                    .and_then(|p| refusal(&p.command, p.timeout_s, max_s));
+                if refused.is_none()
                     && let Some((prefix, from)) = self.candidate.take()
                 {
                     self.prefix = prefix;
@@ -981,16 +1030,18 @@ impl Session {
                     self.end(reason);
                     // Preserve a complete final answer (and normal queue semantics)
                     // even when the last permitted inference supplied it.
-                    if matches!(next, Ok(None)) {
+                    if next.is_none() {
                         self.push(Role::Assistant, c.result);
                     }
                     return None;
                 }
-                match next {
-                    Ok(Some(_)) if self.policy == Policy::ChatOnly => {
+                match (next, refused) {
+                    (Some(_), _) if self.policy == Policy::ChatOnly => {
                         self.end("Chat only blocked a command. Nothing ran.".into())
                     }
-                    Ok(Some(mut p)) => {
+                    (Some(p), Some(reason)) => return self.refuse(p, reason),
+                    (Some(mut p), None) => {
+                        self.refusals = 0;
                         if self.cwd.to_str().is_some_and(|s| !s.chars().any(hidden)) {
                             if let Some(request) = self.inspection(&p) {
                                 self.remember(p.memory);
@@ -1054,12 +1105,11 @@ impl Session {
                             self.end("Cannot display the working directory exactly. Choose another project.".into());
                         }
                     }
-                    Ok(None) => {
+                    (None, _) => {
                         self.consent = None;
                         self.turn = None;
                         self.push(Role::Assistant, c.result)
                     }
-                    Err(e) => self.end(e),
                 }
             }
             Ok(Reply::Shell { output, edit }) => {
@@ -1095,6 +1145,23 @@ impl Session {
             Err(e) => self.end(e),
         }
         None
+    }
+    /// A complete call that breaks a stated limit. It never becomes a proposal, so
+    /// there is nothing to approve, review or run. The model gets the reason instead.
+    fn refuse(&mut self, p: Proposal, reason: String) -> Option<Job> {
+        self.history.push(Entry {
+            transient: false,
+            role: Role::Command,
+            text: format!("Not run: {}", refused_script(&p.command)),
+            native_call: p.native_call,
+        });
+        self.push(Role::Output, reason);
+        self.refusals += 1;
+        if self.refusals >= MAX_REFUSALS {
+            self.end("Stopped after three refused commands in a row.".into());
+            return None;
+        }
+        self.after_output()
     }
     fn after_output(&mut self) -> Option<Job> {
         if let Some(reason) = self.budget.reached() {

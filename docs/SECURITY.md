@@ -36,7 +36,7 @@ One developer, on their own computer, with their own provider account, in folder
 - **Credentials.** Keys and renewable tokens live only in Molt's own OS credential entries. They never appear in logs, snapshots, prompts, arguments, URLs or the environment of a shell job. Only the matching official HTTPS origin receives them.
 - **Routes.** No redirects, proxies, automatic retries or billing fallback. A started chat stays on its connection.
 - **Native reads.** Bounded, inside the project, no links, sensitive names excluded. They never become a way around the shell review.
-- **Failure.** Every unclear state fails closed: nothing runs and nothing is sent.
+- **Failure.** Every unclear state fails closed: nothing runs and nothing is sent. One case is clear rather than unclear: a complete, valid reply whose script or timeout breaks a stated limit. That script never becomes a proposal, so it cannot be approved, reviewed or run, but the model is told which limit it broke and may try again within the same turn budget. Three such refusals in a row end the turn.
 
 ## Risks accepted today
 
