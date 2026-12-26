@@ -588,15 +588,23 @@ impl Molt {
     // Save held text as ordinary unsent drafts in the crash-recovery copy only.
     // Never serialize a queue, steering intent, preview, approval or worker.
     fn autosave(&self) -> Snapshot {
+        self.recovery_snapshot(None)
+    }
+    fn recovery_snapshot(&self, starting: Option<ChatId>) -> Snapshot {
         let mut copy = self.snapshot();
         for chat in &mut copy.chats {
             chat.cancel_steer();
             chat.cancel_queue();
-            if self.workers.contains_key(&chat.id) {
+            if starting == Some(chat.id) || self.workers.contains_key(&chat.id) {
                 chat.session.end(
                     "Interrupted before completion. Check the last result before repeating work."
                         .into(),
                 );
+            } else if chat.session.review().is_some() {
+                // end records "Not run: <script>" before its closing message.
+                // Keep just that notice so Edit in new chat can find the user message.
+                chat.session.end(String::new());
+                chat.session.history.pop_if(|entry| entry.text.is_empty());
             }
         }
         copy
@@ -703,6 +711,18 @@ impl Molt {
         true
     }
     fn launch(&mut self, ctx: &Context, id: ChatId, job: Job) {
+        // Run once is the only UI action that launches a shell. Replace the
+        // waiting card's "Not run" notice before that shell can start.
+        let saved = if job.running_shell() {
+            self.store
+                .as_ref()
+                .map(|store| store.save_before_run(self.recovery_snapshot(Some(id))))
+        } else {
+            None
+        };
+        self.start_worker(ctx, id, job, saved);
+    }
+    fn start_worker(&mut self, ctx: &Context, id: ChatId, job: Job, saved: Option<store::SaveAck>) {
         assert!(!self.workers.contains_key(&id));
         self.chats[&id].updated = now();
         self.dirty();
@@ -734,6 +754,15 @@ impl Molt {
         );
         let handle = thread::spawn(move || {
             let result = (|| {
+                if let Some(saved) = saved {
+                    saved
+                        .recv()
+                        .map_err(|_| "Command not run. Storage is busy or unavailable.")?
+                        .map_err(|e| format!("Command not run. Could not save chat: {e}"))?;
+                    if flag.load(Ordering::Relaxed) {
+                        return Err("Stopped".into());
+                    }
+                }
                 let checkpoint = if job.reviewed_without_checkpoint() {
                     if chat_worktree || !files::plain_folder(&root) {
                         return Err("Command not run. Folder changed since review.".into());
@@ -833,7 +862,9 @@ impl Molt {
                 chat.cancel_steer();
             }
             if let Some(job) = chat.session.receive_with_writer(result, writer_busy) {
-                self.launch(ctx, id, job)
+                // Auto and Full access go straight from one worker to the next.
+                // Neither has a waiting card to replace on disk.
+                self.start_worker(ctx, id, job, None)
             } else {
                 if chat.session.review().is_none() && chat.queued.is_some() {
                     // Only a terminal assistant entry can release the queue.
