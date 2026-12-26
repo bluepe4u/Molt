@@ -60,7 +60,7 @@ MODELS = {
 def rates(model, inputs):
     if "over" in model:
         threshold, higher = model["over"]
-        if inputs > threshold:
+        if inputs >= threshold:
             return higher
     return model["rates"]
 
