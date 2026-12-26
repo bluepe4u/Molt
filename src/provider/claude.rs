@@ -273,7 +273,7 @@ fn parse(raw: &str, model: &str, structured: bool) -> Result<Completion, String>
         }
         match event["type"].as_str().ok_or(INVALID)? {
             "rate_limit_event" => {
-                if let Some(limit) = Limit::from_event(&event).map_err(|_| INVALID)? {
+                if let Some(limit) = Limit::from_event(&event) {
                     limits.push(limit);
                 }
             }

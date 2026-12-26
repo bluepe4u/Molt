@@ -112,7 +112,8 @@ impl Messages {
                 self.content.push(b);
             }
             "message_delta" if self.block.is_none() && !self.content.is_empty() => {
-                self.message["stop_reason"] = v["delta"]["stop_reason"].take();
+                self.message["stop_reason"] =
+                    v["delta"].get_mut("stop_reason").ok_or(INVALID)?.take();
                 if self.cut && self.message["stop_reason"] != "max_tokens" {
                     return Err(INVALID.into());
                 }
@@ -275,6 +276,12 @@ pub(super) struct Gemini {
 }
 impl Gemini {
     fn event(&mut self, mut v: Value, out: &mut Preview<'_>) -> Event {
+        // Only the final event reaches the full reply decoder.
+        for metadata in [&v["promptFeedback"], &v["usageMetadata"]] {
+            if !metadata.is_null() && !metadata.is_object() {
+                return Err(INVALID.into());
+            }
+        }
         if !v["promptFeedback"]["blockReason"].is_null() || v.get("type").is_some() {
             return Err(INVALID.into());
         }
