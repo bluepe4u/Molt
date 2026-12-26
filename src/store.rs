@@ -36,8 +36,11 @@ struct Versioned<T> {
 fn backup(root: &Path, bytes: &[u8]) -> io::Result<()> {
     let path = root.join(BACKUP);
     let mut tmp = tempfile::NamedTempFile::new_in(root)?;
-    tmp.write_all(bytes)?;
-    tmp.as_file().sync_all()?;
+    let file = tmp.as_file_mut();
+    #[cfg(test)]
+    let file = &mut tests::Staged::new(root, file);
+    file.write_all(bytes)?;
+    file.sync_all()?;
     match tmp.persist_noclobber(&path) {
         Ok(_) => Ok(()),
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists && fs::read(&path)? == bytes => {
@@ -189,14 +192,17 @@ fn require_regular(path: &Path) -> io::Result<()> {
 fn write_named(root: &Path, name: &str, saved: &Snapshot) -> io::Result<()> {
     require_regular(&root.join(name))?;
     let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+    let file = tmp.as_file_mut();
+    #[cfg(test)]
+    let file = &mut tests::Staged::new(root, file);
     serde_json::to_writer(
-        &mut tmp,
+        &mut *file,
         &Versioned {
             schema: SCHEMA,
             data: saved,
         },
     )?;
-    tmp.as_file().sync_all()?;
+    file.sync_all()?;
     tmp.persist(root.join(name))?;
     Ok(())
 }
@@ -405,6 +411,65 @@ mod tests {
         agent::{Completion, Policy, Reply},
         provider::Provider,
     };
+    use std::{collections::BTreeMap, path::PathBuf, sync::Mutex, time::Duration};
+
+    // One shot per disposable profile. The test and its storage worker share
+    // this map, but no lock is held during I/O or while a child is paused.
+    #[derive(Clone, Copy, Debug)]
+    enum Point {
+        Byte(usize),
+        Sync,
+    }
+    type Fault = (Point, fn() -> io::Result<()>);
+    static FAULTS: Mutex<BTreeMap<PathBuf, Fault>> = Mutex::new(BTreeMap::new());
+
+    fn inject(root: &Path, point: Point, action: fn() -> io::Result<()>) {
+        let previous = FAULTS.lock().unwrap().insert(root.into(), (point, action));
+        assert!(
+            previous.is_none(),
+            "previous fault never reached the writer"
+        );
+    }
+
+    pub(super) struct Staged<'a> {
+        file: &'a mut File,
+        fault: Option<Fault>,
+    }
+
+    impl<'a> Staged<'a> {
+        pub(super) fn new(root: &Path, file: &'a mut File) -> Self {
+            Self {
+                file,
+                fault: FAULTS.lock().unwrap().remove(root),
+            }
+        }
+
+        pub(super) fn sync_all(&self) -> io::Result<()> {
+            if let Some((Point::Sync, action)) = self.fault {
+                action()?;
+            }
+            self.file.sync_all()
+        }
+    }
+
+    impl Write for Staged<'_> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if let Some((Point::Byte(left), action)) = &mut self.fault {
+                if *left == 0 {
+                    action()?;
+                }
+                let n = self.file.write(&buf[..buf.len().min(*left)])?;
+                *left -= n;
+                return Ok(n);
+            }
+            self.file.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.file.flush()
+        }
+    }
+
     fn snapshot(root: &Path, draft: &str) -> Snapshot {
         let mut chat = Chat::new(root.into());
         chat.draft = draft.into();
@@ -488,6 +553,65 @@ mod tests {
         assert!(manual.is_err_and(|e| e.contains(&denied)));
         assert!(failure.is_some_and(|e| e.contains(&denied)));
         assert!(reopen.is_err_and(|e| e.contains(&denied)));
+    }
+
+    #[test]
+    fn full_disk_preserves_snapshots_and_reports_failure_then_recovery() {
+        fn full() -> io::Result<()> {
+            Err(io::Error::new(io::ErrorKind::StorageFull, "disk full"))
+        }
+        for point in [Point::Byte(37), Point::Sync] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let path = root.join("sessions.json");
+            let old = snapshot(root, "last good");
+            let legacy = serde_json::to_vec(&old).unwrap();
+            fs::write(&path, &legacy).unwrap();
+
+            // No partial migration backup, even on the very first upgrade.
+            inject(root, point, full);
+            assert!(
+                Store::open(root, Context::default())
+                    .is_err_and(|e| e.contains(BACKUP) && e.contains("disk full"))
+            );
+            assert_eq!(fs::read(&path).unwrap(), legacy);
+            assert!(!root.join(BACKUP).exists());
+            let (store, saved) = Store::open(root, Context::default()).unwrap();
+            assert_eq!(saved.chats[0].draft, "last good");
+            store.save_before_run(saved).recv().unwrap().unwrap();
+            manage(root, Task::Backup(old)).unwrap();
+            let original = fs::read(&path).unwrap();
+            let new = snapshot(root, "after retry");
+
+            inject(root, point, full);
+            assert!(store.save(new.clone()));
+            let update = || store.updates.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert!(matches!(update(), Update::SaveFailed(e) if e.contains("disk full")));
+            assert_eq!(fs::read(&path).unwrap(), original);
+
+            inject(root, point, full);
+            let ack = store.save_before_run(new.clone()).recv().unwrap();
+            assert_eq!(ack.unwrap_err().kind(), io::ErrorKind::StorageFull);
+            assert_eq!(fs::read(&path).unwrap(), original);
+
+            inject(root, point, full);
+            assert!(store.queue(Task::Backup(new.clone())));
+            assert!(matches!(update(), Update::Finished(Err(e)) if e.contains("disk full")));
+            assert_eq!(fs::read(root.join(MANUAL)).unwrap(), original);
+            assert_eq!(fs::read(&path).unwrap(), original);
+
+            assert!(store.save(new.clone()));
+            assert!(matches!(update(), Update::Recovered));
+            assert_eq!(load(root).unwrap().chats[0].draft, "after retry");
+            assert!(store.queue(Task::Backup(new.clone())));
+            assert!(matches!(update(), Update::Finished(Ok(_))));
+            assert_eq!(
+                fs::read(root.join(MANUAL)).unwrap(),
+                fs::read(&path).unwrap()
+            );
+            store.finish(new, |e| panic!("{e}"));
+            assert_eq!(fs::read(root.join(BACKUP)).unwrap(), legacy);
+        }
     }
 
     #[test]
