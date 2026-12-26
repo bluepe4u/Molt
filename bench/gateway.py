@@ -245,8 +245,12 @@ def check_input(item):
             raise Refusal(400, "Only inline text input can be metered")
         if "id" in item and item.keys() <= {"id", "type"}:
             raise Refusal(400, "Stored items cannot be metered")
-        for value in item.values():
-            if isinstance(value, (list, dict)):
+        # Codex can send additional_tools and tool_search_output items.
+        # A tool's parameter schema describes data, not inline attachments.
+        if "tools" in item:
+            check_tools(item["tools"])
+        for field, value in item.items():
+            if field != "tools" and isinstance(value, (list, dict)):
                 check_input(value)
 
 
@@ -271,6 +275,8 @@ def validate(body):
     for field in ("previous_response_id", "conversation", "prompt", "prompt_id"):
         if field in data:
             raise Refusal(400, f"Stored context ({field}) cannot be metered")
+    if "context_management" in data:
+        raise Refusal(400, "Extra context_management passes cannot be metered")
     if data.get("background", False) is not False:
         raise Refusal(400, "Background calls cannot be metered")
     if data.get("service_tier", "default") != "default":
@@ -399,6 +405,14 @@ class Handler(BaseHTTPRequestHandler):
             raise Refusal(400, "Incomplete request")
         return body
 
+    def do_GET(self):
+        if self.requestline.split()[1] == PATH:
+            # Codex probes for WebSocket support before falling back to POST.
+            self.protocol_version = "HTTP/1.1"
+            self.refuse(426, "Use POST /v1/responses")
+        else:
+            self.refuse(501, "Request refused")
+
     def do_POST(self):
         try:
             try:
@@ -443,10 +457,13 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             ledger.finish(offset, row, status, time.monotonic() - started, usage)
 
-    def inspect_reply(self, raw, data, offset, row):
+    def inspect_reply(self, raw, data, offset, row, *, final=True):
         if not isinstance(data, dict):
             raise ValueError("Invalid reply")
-        if data.get("service_tier", "default") != "default" and not row["unexpected_tier"]:
+        # Opening events can echo the requested tier before assignment.
+        tier = data.get("service_tier")
+        if (tier not in (None, "default") and (final or tier != "auto")
+                and not row["unexpected_tier"]):
             self.server.ledger.unexpected_tier(offset, row)
         if (data.get("error") is not None or data.get("status") == "failed"
                 or data.get("type") in ("error", "response.failed")
@@ -456,10 +473,13 @@ class Handler(BaseHTTPRequestHandler):
     def stream_reply(self, reply, offset, row):
         result = None
         for raw, event in events(reply):
-            self.inspect_reply(raw, event, offset, row)
+            final = isinstance(event, dict) and event.get("type") in (
+                "response.completed", "response.incomplete"
+            )
+            self.inspect_reply(raw, event, offset, row, final=final)
             if "response" in event:
-                self.inspect_reply(raw, event["response"], offset, row)
-            if event.get("type") in ("response.completed", "response.incomplete"):
+                self.inspect_reply(raw, event["response"], offset, row, final=final)
+            if final:
                 if result is not None or "response" not in event:
                     raise ValueError("Invalid stream completion")
                 result = event["response"]

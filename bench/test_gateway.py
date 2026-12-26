@@ -253,8 +253,13 @@ class RelayTests(unittest.TestCase):
 
     def test_bad_routes_headers_and_bodies_never_reach_upstream(self):
         with self.relay():
-            for method in ["GET", "PUT", "HEAD", "OPTIONS", "DELETE", "PATCH", "CONNECT", MARKER]:
+            for method in ["PUT", "HEAD", "OPTIONS", "DELETE", "PATCH", "CONNECT", MARKER]:
                 self.call(501, method=method)
+            self.call(501, method="GET", path="/v1/models")
+            with self.request(b"", method="GET", headers={"Upgrade": "websocket"}) as reply:
+                self.replies.append(reply.read())
+                self.assertEqual((reply.version, reply.status, reply.reason),
+                                 (11, 426, "Upgrade Required"))
             for path in ["/", "/v1/models", "//v1/responses", "/v1/responses/",
                          "/v1/responses?" + MARKER, "https://example.invalid/v1/responses"]:
                 self.call(404, path=path)
@@ -279,6 +284,11 @@ class RelayTests(unittest.TestCase):
             ({"conversation": {"id": "conv_1"}}, "conversation"),
             ({"prompt": {"id": "pmpt_1"}}, "prompt"),
             ({"background": True}, "background"),
+            ({"context_management": [{"type": "compaction"}]}, "context_management"),
+            ({"input": [{"type": "additional_tools", "role": "developer",
+                         "tools": [{"type": "web_search"}]}]}, "hosted"),
+            ({"input": [{"type": "tool_search_output",
+                         "tools": [{"type": "code_interpreter"}]}]}, "hosted"),
             ({"service_tier": "auto"}, "tier"),
             ({"service_tier": "priority"}, "tier"),
             ({"tool_choice": {"type": "web_search"}}, "hosted"),
@@ -403,6 +413,41 @@ class RelayTests(unittest.TestCase):
                 self.call(503, run="codex")
                 self.fake.resume.set()
                 self.replies.append(reply.read())
+        self.assertEqual(len(self.fake.calls), 1)
+
+    def test_inline_client_tools_and_provisional_tiers(self):
+        tools = [{"type": "namespace", "name": "client", "tools": [
+            {"type": "function", "name": "shell", "parameters": {"properties": {"url": {}}}},
+            {"type": "custom", "name": "apply_patch"},
+        ]}]
+        req = REQUEST | {"stream": True, "input": [
+            {"type": "additional_tools", "role": "developer", "tools": tools}
+        ]}
+        opening = (frame("response.created", response={"service_tier": "auto"})
+                   + frame("response.in_progress", response={"service_tier": "auto"})
+                   + frame("response.in_progress", response={"service_tier": None}))
+        with self.relay():
+            self.fake.first = opening + DONE
+            self.assertEqual(self.call(200, req), self.fake.first)
+            self.assertEqual(self.fake.calls[0][2], dump(req))
+            nullable = SUCCESS | {"service_tier": None}
+            self.fake.first = frame("response.completed", response=nullable)
+            self.call(200, req)
+            self.fake.first = dump(nullable)
+            self.call(200)
+            self.fake.first = opening + frame("response.completed",
+                                              response=SUCCESS | {"service_tier": "priority"})
+            self.call(200, req)
+            self.call(503)
+        self.assertEqual([r["unexpected_tier"] for r in self.rows()], [False] * 3 + [True])
+        self.assertEqual(len(self.fake.calls), 4)
+
+    def test_final_auto_tier_is_not_provisional(self):
+        self.fake.first = frame("response.completed", response=SUCCESS | {"service_tier": "auto"})
+        with self.relay():
+            self.call(200, REQUEST | {"stream": True})
+            self.call(503)
+        self.assertTrue(self.rows()[0]["unexpected_tier"])
         self.assertEqual(len(self.fake.calls), 1)
 
 
