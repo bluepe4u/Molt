@@ -429,7 +429,7 @@ mod tests {
             custom.effort = "max".into();
             assert!(!custom.valid());
         }
-        assert_eq!(seen.len(), 48);
+        assert_eq!(seen.len(), 50);
     }
     #[test]
     fn cache_and_reasoning_are_subsets_not_extra_tokens() {
