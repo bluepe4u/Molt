@@ -113,6 +113,7 @@ enum Kind {
     Repeat,
     ReplayId,
     Alter,
+    InvalidEvent,
 }
 
 struct Case {
@@ -456,6 +457,47 @@ fn cases(p: Protocol, stream: bool, compact: bool) -> Vec<Case> {
 
     if stream {
         let list = events(p, frame);
+        if p == Protocol::Anthropic {
+            for (why, delta) in [
+                ("array delta", json!([])),
+                ("string delta", json!("tool_use")),
+                ("number delta", json!(1)),
+                ("boolean delta", json!(false)),
+                ("null delta", Value::Null),
+            ] {
+                let mut broken = list.clone();
+                let event = broken
+                    .iter_mut()
+                    .find(|e| e["type"] == "message_delta")
+                    .unwrap();
+                event["delta"] = delta;
+                add(InvalidEvent, why, sse(&broken), None);
+            }
+        }
+        if p == Protocol::Gemini {
+            // Only the last event survives assembly. Put the metadata on
+            // the earlier call and keep the final event completely valid.
+            for (why, field, value) in [
+                ("early feedback array", "promptFeedback", json!(["SAFETY"])),
+                ("early feedback string", "promptFeedback", json!("SAFETY")),
+                (
+                    "early usage array",
+                    "usageMetadata",
+                    json!([1, 3, 0, 0, null]),
+                ),
+                ("early usage number", "usageMetadata", json!(3)),
+            ] {
+                let mut broken = list.clone();
+                broken[0][field] = value;
+                add(InvalidEvent, why, sse(&broken), None);
+            }
+            for metadata in [Value::Null, json!({})] {
+                let mut good = list.clone();
+                good[0]["promptFeedback"] = metadata.clone();
+                good[0]["usageMetadata"] = metadata;
+                add(Control, "early metadata", sse(&good), valid.clone());
+            }
+        }
         for i in 0..list.len() {
             let mut repeated = list.clone();
             repeated.insert(i, list[i].clone());
@@ -486,7 +528,8 @@ struct Fixture<'a> {
 }
 
 impl Fixture<'_> {
-    fn exchange(&self, job: Job, body: &[u8]) -> Result<Reply, String> {
+    // A worker panic is a failed case, never a normal provider refusal.
+    fn exchange(&self, job: Job, body: &[u8]) -> Result<Result<Reply, String>, String> {
         thread::scope(|scope| {
             assert!(!job.running_shell());
             let task = scope.spawn(|| {
@@ -529,7 +572,7 @@ impl Fixture<'_> {
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
             socket.write_all(body).unwrap();
             drop(socket);
-            task.join().unwrap()
+            task.join().map_err(|_| "decoder panicked".into())
         })
     }
 
@@ -540,7 +583,7 @@ impl Fixture<'_> {
         session.policy = policy;
         let mut job = session.submit("task".into(), Some(Consent::Api(self.gateway)));
         if case.kind == Kind::ReplayId {
-            let first = session.receive(self.exchange(job, &case.body));
+            let first = session.receive(self.exchange(job, &case.body)?);
             job = if policy == Policy::Manual {
                 assert!(first.is_none());
                 session
@@ -555,7 +598,7 @@ impl Fixture<'_> {
             };
         }
         let before = session.history.len();
-        let reply = self.exchange(job, &case.body);
+        let reply = self.exchange(job, &case.body)?;
         let error = reply.as_ref().err().cloned();
         // Only inference runs. Inspect and drop the returned job, even in Full access.
         let shell = session.receive(reply).as_ref().map(Job::running_shell);
@@ -572,6 +615,16 @@ impl Fixture<'_> {
         {
             return Err(format!(
                 "expected {expected:?}, review={review:?} shell={shell:?} command={command:?} error={error:?}"
+            ));
+        }
+        if case.kind == Kind::InvalidEvent
+            && error.as_deref()
+                != Some(
+                    "Expected one complete API answer or a single valid shell call. No command was approved.",
+                )
+        {
+            return Err(format!(
+                "expected the usual invalid reply error, got {error:?}"
             ));
         }
         if expected.is_none() && session.fork().is_none() {
@@ -659,7 +712,7 @@ fn only_complete_calls_reach_review_or_run() {
                     Kind::Control => (),
                     Kind::Cut => cut += 1,
                     Kind::ReplayId | Kind::Repeat => repeat += 1,
-                    Kind::Alter => {
+                    Kind::Alter | Kind::InvalidEvent => {
                         alter += 1;
                         if case.call.is_some() {
                             valid += 1;

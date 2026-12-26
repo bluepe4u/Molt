@@ -142,11 +142,16 @@ fn positional_arrays_cannot_supply_a_decision_or_usage() {
 }
 
 #[test]
-fn positional_rate_limit_info_invalidates_the_reply() {
+fn positional_rate_limit_info_is_ignored_without_losing_the_reply() {
     let info = r#"{"status":"allowed","rateLimitType":"five_hour","utilization":0.4}"#;
     let bad = FRAMES.replace(info, r#"["allowed","five_hour",0.4,null,0]"#);
     assert_ne!(bad, FRAMES);
-    assert_eq!(parse(&bad, MODEL, true).unwrap_err(), INVALID);
+    let reply = parse(&bad, MODEL, true).unwrap();
+    assert!(reply.limits.is_empty());
+    assert!(matches!(
+        reply.intent,
+        Intent::Shell { command, timeout_s: 10 } if command == "echo offline"
+    ));
 }
 
 #[test]
