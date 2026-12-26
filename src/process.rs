@@ -221,6 +221,47 @@ pub(crate) fn capture_live(
 mod tests {
     use super::*;
     #[test]
+    fn prefix_observer_gets_whole_json_lines_and_no_overflow() {
+        let first = "{\"text\":\"東京\"}\r\n";
+        let second = "{\"done\":true}\n";
+        let prefix = format!("{first}{second}");
+        let input = format!("{prefix}ignored\n");
+        let bytes = input.as_bytes();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let text = drain(
+            bytes[..11].chain(&bytes[11..]),
+            CaptureLimit::Prefix(prefix.len()),
+            Some(Box::new(move |line| tx.send(line.to_owned()).unwrap())),
+        )
+        .unwrap();
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [first, second]);
+        assert_eq!(text, format!("{prefix}\n[output truncated]"));
+    }
+
+    #[test]
+    fn shell_observation_preserves_the_raw_head_gap_and_tail() {
+        // Both cuts split a character. Decode the two retained halves independently.
+        let log = format!(
+            "10%\r20%\r\n{}🦀 omitted 東京{}\r100%",
+            "a".repeat(16383 - 9),
+            "z".repeat(16383 - 5)
+        );
+        let bytes = log.as_bytes();
+        let expected = format!(
+            "{}\n[output truncated: {} bytes omitted]\n{}",
+            String::from_utf8_lossy(&bytes[..16384]),
+            bytes.len() - 32768,
+            String::from_utf8_lossy(&bytes[bytes.len() - 16384..]),
+        );
+        for observer in [None, Some(Box::new(|_: &str| {}) as Observer)] {
+            assert_eq!(
+                drain(bytes, CaptureLimit::Shell, observer).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn observer_handles_split_utf8_and_bounds_the_last_line() {
         let (tx, rx) = std::sync::mpsc::channel();
         let input = "🦀\ntext".as_bytes();
