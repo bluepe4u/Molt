@@ -990,11 +990,11 @@ impl Molt {
                                             if entry.role == Role::Command {
                                                 reply::literal(ui, "Command", &entry.text, c);
                                             } else {
-                                                reply::result(ui, &entry.text, c);
+                                                reply::literal(ui, "Output", &entry.text, c);
                                             }
                                             if let Some(output) = output {
                                                 ui.separator();
-                                                reply::result(ui, &output.text, c);
+                                                reply::result(ui, &entry.text, &output.text, c);
                                             } else if let Some(view) = live {
                                                 ui.separator();
                                                 reply::live_output(ui, view, c);

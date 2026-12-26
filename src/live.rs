@@ -46,9 +46,9 @@ impl Preview {
     }
 }
 
-/// A saved result as its row shows it: redrawn lines keep only their last state,
-/// as they did live. Only results of launched scripts, which start with the exit
-/// status, are changed. File reads and scripts the person edited stay literal.
+/// A saved script result as its row shows it: redrawn lines keep only their last
+/// state, as they did live. Results that do not start with the exit status, such
+/// as those that quote a script the person edited, stay literal.
 pub(crate) fn settled(text: &str) -> Cow<'_, str> {
     if !text.contains('\r')
         || !["exit status: ", "exit code: ", "signal: "]
@@ -282,7 +282,7 @@ mod tests {
                     format!("{status}\n{shown}")
                 );
             }
-            // A read file, or a script the person edited, must not lose text.
+            // A script the person edited must not lose text.
             for prefix in ["", "The user edited the script before running it:\n"] {
                 let text = format!("{prefix}{raw}");
                 assert_eq!(settled(&text), text);

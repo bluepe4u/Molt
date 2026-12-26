@@ -264,8 +264,13 @@ pub(super) fn command_row(
 pub(super) fn literal(ui: &mut Ui, name: &str, value: &str, c: Palette) {
     record(ui, name, value, value, c);
 }
-/// The result of a finished script. Copy still gives the saved text.
-pub(super) fn result(ui: &mut Ui, value: &str, c: Palette) {
+/// The result under a command row. Redrawn lines of a script show their last
+/// state; Copy still gives the saved text. A native read is shown exactly, even
+/// when the file looks like a script's result.
+pub(super) fn result(ui: &mut Ui, command: &str, value: &str, c: Palette) {
+    if command.starts_with("Native read: ") {
+        return literal(ui, "Output", value, c);
+    }
     record(ui, "Output", value, &crate::live::settled(value), c);
 }
 fn record(ui: &mut Ui, name: &str, value: &str, shown: &str, c: Palette) {
