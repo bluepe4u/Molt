@@ -149,6 +149,8 @@ fn manage(root: &Path, task: Task) -> Result<(String, Vec<Chat>), String> {
     Ok((message, Vec::new()))
 }
 
+pub type SaveAck = mpsc::Receiver<io::Result<()>>;
+
 pub struct Store {
     pub root: std::path::PathBuf,
     tx: mpsc::SyncSender<Task>,
@@ -327,6 +329,13 @@ impl Store {
     }
     pub fn save(&self, snapshot: Snapshot) -> bool {
         self.queue(Task::Save(snapshot))
+    }
+    pub fn save_before_run(&self, snapshot: Snapshot) -> SaveAck {
+        let (reply, result) = mpsc::channel();
+        // Enqueue on the UI thread so no later snapshot can overtake this one.
+        // A full or closed queue drops the sender and prevents the run.
+        self.queue(Task::Flush(Arc::new(snapshot), reply));
+        result
     }
     pub fn queue(&self, task: Task) -> bool {
         self.tx.try_send(task).is_ok()
