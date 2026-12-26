@@ -213,9 +213,7 @@ class RelayTests(unittest.TestCase):
             self.assertFalse(row["estimated"])
             self.assertEqual(Decimal(row["cost_usd"]), cost)
             self.assertEqual(row["status"], 200)
-        with patch.object(sys, "argv", ["gateway", "--totals", "--log", str(self.path)]):
-            gateway.main()
-        totals = {r["run"]: r for r in map(json.loads, self.stdout.getvalue().splitlines())}
+        totals = self.totals()
         self.assertEqual(Decimal(totals["molt"]["cost_usd"]), 2 * cost)
         self.assertEqual(totals["codex"]["output"], 20)
         self.assertEqual(totals["molt"]["cache_write"], 8)
@@ -489,6 +487,72 @@ class RelayTests(unittest.TestCase):
         self.fake.first, self.fake.rest = dump(SUCCESS), b""
         with self.relay():
             self.call(200)
+
+    def totals(self):
+        with redirect_stdout(io.StringIO()) as output, patch.object(
+            sys, "argv", ["gateway", "--totals", "--log", str(self.path)]
+        ):
+            gateway.main()
+        self.stdout.write(output.getvalue())
+        return {row["run"]: row for row in map(json.loads, output.getvalue().splitlines())}
+
+    def test_cap_explains_error_holds_once_and_restores_them(self):
+        amount = reservation(MODEL, len(dump(REQUEST)), REQUEST["max_output_tokens"])
+        cap = 3 * amount
+        self.fake.status = 429
+        self.fake.first = dump({"error": {"message": KEY + MARKER}})
+        for attempt in range(2):
+            with self.relay(cap, runs=("molt", "codex")):
+                if not attempt:
+                    for run in ("molt", "molt", "codex"):
+                        self.call(429, run=run)
+                for _ in range(2):
+                    message = json.loads(self.call(429))["error"]["message"]
+                    self.assertIn("3 OpenAI error replies", message)
+                    self.assertIn(f"${cap:f}", message)
+                    self.assertIn("more than half", message)
+                self.assertEqual(self.stderr.getvalue().splitlines(), [message] * (attempt + 1))
+                self.assertEqual(len(self.fake.calls), 3)
+            totals = self.totals()
+            for run, count in (("molt", 2), ("codex", 1)):
+                self.assertEqual(totals[run]["error_calls"], count)
+                self.assertEqual(Decimal(totals[run]["error_held_usd"]), count * amount)
+                self.assertEqual(Decimal(totals[run]["cost_usd"]), count * amount)
+
+    def test_real_usage_gets_the_ordinary_cap_message(self):
+        cap = reservation(MODEL, len(dump(REQUEST)), REQUEST["max_output_tokens"])
+        for attempt in range(2):
+            with self.relay(cap):
+                if not attempt:
+                    self.call(200)
+                message = json.loads(self.call(429))["error"]["message"]
+                self.assertEqual(message, "Shared spending cap would be exceeded")
+                self.assertEqual(len(self.fake.calls), 1)
+            self.assertEqual(self.totals()["molt"]["error_calls"], 0)
+        self.assertEqual(self.stderr.getvalue(), "")
+
+    def test_local_502_and_cut_stream_do_not_count_as_openai_errors(self):
+        amount = reservation(MODEL, len(dump(REQUEST)), REQUEST["max_output_tokens"])
+        with self.relay(2 * amount):
+            self.fake.status = 502
+            self.call(502)
+            self.fake.status = 200
+            self.fake.silent = True
+            with patch("gateway.READ_TIMEOUT", 0.05):
+                self.call(502)
+            message = json.loads(self.call(429))["error"]["message"]
+            self.assertEqual(message, "Shared spending cap would be exceeded")  # exactly half
+            self.assertEqual(len(self.fake.calls), 2)
+        self.fake.silent = False
+        self.fake.first = DELTA
+        with self.relay():
+            self.call(200, REQUEST | {"stream": True})
+        self.assertEqual([r["status"] for r in self.rows()], [502, 502, 502])
+        self.assertEqual([r["upstream_status"] for r in self.rows()], [502, None, 200])
+        total = self.totals()["molt"]
+        self.assertEqual(total["error_calls"], 1)
+        self.assertEqual(Decimal(total["error_held_usd"]), amount)
+        self.assertEqual(self.stderr.getvalue(), "")
 
 
     def test_chunked_stream_waits_for_clean_eof_to_release_reservation(self):

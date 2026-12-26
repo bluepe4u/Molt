@@ -15,9 +15,10 @@ Each forwarded call occupies one checksummed JSON line. Cost is decimal USD,
 input includes cache reads and writes, output includes reasoning. Reservations
 use request bytes at the most expensive applicable input rate, plus the output
 limit. Missing usage, failed or cut replies and unfinished calls retain their
-reservation. Totals include that spend and count estimates separately. Resume
-with the same log to keep the cap across runs. A non-default reply tier stops
-that log permanently. Check actual billing before starting a new log.
+reservation. Totals include that spend. error_calls and error_held_usd count
+reservations from upstream HTTP errors, which need not be actual charges.
+Resume with the same log to keep the cap across runs. An unexpected serving
+tier stops that log permanently. Check billing before starting a new log.
 """
 
 import argparse
@@ -133,10 +134,26 @@ def records(log):
         yield row
 
 
+@dataclass
+class ErrorHolds:
+    error_calls: int = 0
+    error_held_usd: Decimal = Decimal(0)
+
+    def add(self, row):
+        # Earlier logs combined local and upstream 502s. Don't attribute
+        # an ambiguous 502 to OpenAI, but keep its full cost in the ledger.
+        status = row.get("upstream_status", None if row["status"] == 502 else row["status"])
+        if status is not None and 400 <= status < 600:
+            self.error_calls += 1
+            self.error_held_usd += Decimal(row["cost_usd"])
+
+
 def print_totals(log):
+    errors = defaultdict(ErrorHolds)
     totals = defaultdict(lambda: dict.fromkeys((*TOKEN_FIELDS, "calls", "estimates"), 0)
                          | {"cost_usd": Decimal(0)})
     for row in records(log):
+        errors[row["run"]].add(row)
         total = totals[row["run"]]
         total["calls"] += 1
         total["estimates"] += row["estimated"]
@@ -144,7 +161,7 @@ def print_totals(log):
         for field in TOKEN_FIELDS:
             total[field] += row[field] or 0
     for run, total in totals.items():
-        print(json.dumps({"run": run, **total}, default=str))
+        print(json.dumps({"run": run, **total, **vars(errors[run])}, default=str))
 
 
 class Refusal(Exception):
@@ -160,7 +177,10 @@ class Ledger:
         self.spent = Decimal(0)
         self.lock = threading.Lock()
         self.stopped = False
+        self.errors = ErrorHolds()
+        self.warned = False
         for row in records(log):
+            self.errors.add(row)
             self.spent += Decimal(row["cost_usd"])
             if row["unexpected_tier"]:
                 raise ValueError("Unexpected service tier in log")
@@ -175,14 +195,27 @@ class Ledger:
             self.stopped = True
             raise Refusal(503, "Log unavailable") from None
 
+    def cap_message(self):
+        message = "Shared spending cap would be exceeded"
+        if 2 * self.errors.error_held_usd > self.spent:
+            count = self.errors.error_calls
+            replies = "reply" if count == 1 else "replies"
+            message += (f". Reservations for {count} OpenAI error {replies} hold "
+                        f"${self.errors.error_held_usd:f}, more than half the booked amount.")
+            if not self.warned:
+                self.warned = True
+                print(message, file=sys.stderr)
+        return message
+
     def reserve(self, run, model, amount):
         with self.lock:
             if self.stopped:
                 raise Refusal(503, "Relay stopped")
             if self.spent + amount > self.cap:
-                raise Refusal(429, "Shared spending cap would be exceeded")
+                raise Refusal(429, self.cap_message())
             row = dict(time=datetime.now(UTC).isoformat(), run=run, model=model,
-                       status=0, duration_ms=0, **dict.fromkeys(TOKEN_FIELDS),
+                       status=0, upstream_status=None, duration_ms=0,
+                       **dict.fromkeys(TOKEN_FIELDS),
                        cost_usd=str(amount), estimated=True, unexpected_tier=False)
             offset = self.log.seek(0, os.SEEK_END)
             self.write(offset, row)
@@ -208,6 +241,7 @@ class Ledger:
                         row.update(cost_usd=str(cost), estimated=False)
             self.write(offset, row)
             self.spent += Decimal(row["cost_usd"]) - reserved
+            self.errors.add(row)
 
 
 PATH = "/v1/responses"
@@ -442,6 +476,7 @@ class Handler(BaseHTTPRequestHandler):
                 # A non-streamed answer can be silent for the entire run.
                 conn.sock.settimeout(READ_TIMEOUT)
                 with conn.getresponse() as reply:
+                    row["upstream_status"] = reply.status
                     if reply.status != 200:
                         status = reply.status
                         raise Refusal(status, "Upstream request failed")
