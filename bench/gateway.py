@@ -200,3 +200,341 @@ class Ledger:
                 row.update(vars(usage), cost_usd=str(cost), estimated=False)
             self.write(offset, row)
             self.spent += Decimal(row["cost_usd"]) - reserved
+
+
+PATH = "/v1/responses"
+MAX_REQUEST = 4 * 1024 * 1024
+MAX_REPLY = 16 * 1024 * 1024
+MAX_CALLS = 8
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate field")
+    return obj
+
+
+def invalid_number(_):
+    raise ValueError("Non-finite number")
+
+
+def decode(data):
+    return json.loads(data.decode("utf-8"), object_pairs_hook=unique_object,
+                      parse_constant=invalid_number)
+
+
+def check_input(item):
+    if isinstance(item, list):
+        for value in item:
+            check_input(value)
+    elif isinstance(item, dict):
+        if item.keys() & {"file_id", "file_url", "file_data", "image_url", "url"}:
+            raise Refusal(400, "File IDs and URLs cannot be metered")
+        if item.get("type") in ("input_file", "input_image", "input_audio", "item_reference"):
+            raise Refusal(400, "Only inline text input can be metered")
+        if "id" in item and item.keys() <= {"id", "type"}:
+            raise Refusal(400, "Stored items cannot be metered")
+        for value in item.values():
+            check_input(value)
+
+
+def check_tools(tools):
+    if not isinstance(tools, list):
+        raise Refusal(400, "Invalid tools")
+    for tool in tools:
+        kind = tool.get("type") if isinstance(tool, dict) else None
+        if kind in ("namespace", "allowed_tools"):
+            check_tools(tool.get("tools"))
+        elif kind not in ("function", "custom"):
+            raise Refusal(400, "Hosted tools cannot be metered")
+
+
+def validate(body):
+    data = decode(body)
+    if not isinstance(data, dict):
+        raise Refusal(400, "Expected a JSON object")
+    name = data.get("model")
+    if not isinstance(name, str) or name not in MODELS:
+        raise Refusal(400, "Unknown OpenAI model")
+    for field in ("previous_response_id", "conversation", "prompt"):
+        if field in data:
+            raise Refusal(400, f"Stored context ({field}) cannot be metered")
+    if data.get("background", False) is not False:
+        raise Refusal(400, "Background calls cannot be metered")
+    if data.get("service_tier", "default") != "default":
+        raise Refusal(400, "Only the default service tier can be metered")
+    check_input(data.get("input"))
+    check_tools(data.get("tools", []))
+    choice = data.get("tool_choice", "auto")
+    if choice not in ("auto", "none", "required"):
+        check_tools([choice])
+    model = MODELS[name]
+    output = data.get("max_output_tokens", model["output"])
+    if type(output) is not int or not 0 < output <= model["output"]:
+        raise Refusal(400, "Invalid max_output_tokens")
+    stream = data.get("stream", False)
+    if type(stream) is not bool:
+        raise Refusal(400, "Invalid stream flag")
+    return name, reservation(model, len(body), output), stream
+
+
+def openai():
+    # No URL resolution, environment proxies, redirect handler or retry loop.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_default_certs()
+    return http.client.HTTPSConnection("api.openai.com", timeout=120, context=context)
+
+
+def measured(response, model):
+    """Incomplete, unpriced or inconsistent usage must never free a reservation."""
+    try:
+        counts = response["usage"]
+        inputs = counts.get("input_tokens_details", {})
+        outputs = counts.get("output_tokens_details", {})
+        usage = Usage(counts["input_tokens"], counts["output_tokens"],
+                      inputs.get("cached_tokens", 0),
+                      inputs.get("cache_write_tokens", inputs.get("cache_creation_tokens", 0)),
+                      outputs.get("reasoning_tokens", 0))
+        usage.cost(model)
+        return usage
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
+def events(reply):
+    # Buffer just one SSE event. Inspect it before forwarding: errors can
+    # contain credentials even on an HTTP 200 stream.
+    block = bytearray()
+    while line := reply.readline(MAX_REPLY + 1):
+        block.extend(line)
+        if len(block) > MAX_REPLY:
+            raise ValueError("Oversized event")
+        if line not in (b"\n", b"\r\n"):
+            continue
+        parts = block.splitlines()
+        if any(p.startswith(b"event:") and p[6:].strip() in (b"error", b"response.failed")
+               for p in parts):
+            raise ValueError("Upstream error")
+        data = b"\n".join(p[5:].lstrip(b" ") for p in parts if p.startswith(b"data:"))
+        if data and data != b"[DONE]":
+            yield bytes(block), decode(data)
+        else:
+            yield bytes(block), {}
+        block.clear()
+    if block or reply.length:
+        raise ValueError("Cut stream")
+
+
+class Handler(BaseHTTPRequestHandler):
+    started = False
+
+    def log_message(self, *args):
+        # BaseHTTPRequestHandler otherwise prints request lines and errors.
+        pass
+
+    def send_error(self, code, *args, **kwargs):
+        self.refuse(code, "Request refused")
+
+    def refuse(self, status, reason):
+        if not self.started:
+            self.start(status, "application/json")
+            self.write(json.dumps({"error": {"message": reason}}).encode())
+
+    def start(self, status, content_type):
+        self.started = True
+        self.send_response_only(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Connection", "close")
+        with suppress(OSError):
+            self.end_headers()
+
+    def write(self, data):
+        # Keep draining upstream after a client disconnect so we still meter it.
+        with suppress(OSError):
+            self.wfile.write(data)
+
+    def read_body(self):
+        # parse_request normalizes leading //, so match the original target.
+        if self.requestline.split()[1] != PATH:
+            raise Refusal(404, "Only POST /v1/responses is supported")
+        if "Origin" in self.headers:
+            raise Refusal(403, "Origin is not allowed")
+        hosts = self.headers.get_all("Host", [])
+        if len(hosts) != 1 or hosts[0].lower() not in self.server.hosts:
+            raise Refusal(403, "Unexpected Host")
+        if self.headers.defects or "Transfer-Encoding" in self.headers or "Content-Encoding" in self.headers:
+            raise Refusal(400, "Expected a plain, fixed-length JSON request")
+        lengths = self.headers.get_all("Content-Length", [])
+        if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
+            raise Refusal(411, "One Content-Length is required")
+        size = int(lengths[0])
+        if size > MAX_REQUEST:
+            raise Refusal(413, "Request too large")
+        body = self.rfile.read(size)
+        if len(body) != size:
+            raise Refusal(400, "Incomplete request")
+        return body
+
+    def do_POST(self):
+        try:
+            try:
+                body = self.read_body()
+                model, amount, stream = validate(body)
+            except (ValueError, RecursionError) as exc:
+                raise Refusal(400, "Invalid JSON request") from exc
+            self.forward(body, model, amount, stream)
+        except Refusal as exc:
+            self.refuse(exc.status, exc.reason)
+        except (OSError, http.client.HTTPException, ValueError, RecursionError):
+            self.refuse(502, "Upstream request failed")
+
+    def forward(self, body, model, amount, stream):
+        ledger = self.server.ledger
+        started = time.monotonic()
+        offset, row = ledger.reserve(self.server.run, model, amount)
+        status, usage = 502, None
+        accept = "text/event-stream" if stream else "application/json"
+        try:
+            with closing(openai()) as conn:
+                conn.request("POST", PATH, body, {
+                    "Content-Type": "application/json", "Accept": accept,
+                    "Authorization": "Bearer " + self.server.key,
+                })
+                with conn.getresponse() as reply:
+                    if reply.status != 200:
+                        status = reply.status
+                        raise Refusal(status, "Upstream request failed")
+                    if stream:
+                        result = self.stream_reply(reply, offset, row)
+                    else:
+                        raw = reply.read(MAX_REPLY + 1)
+                        if len(raw) > MAX_REPLY or reply.length:
+                            raise ValueError("Invalid reply length")
+                        result = decode(raw)
+                        self.inspect_reply(raw, result, offset, row)
+                        self.start(200, accept)
+                        self.write(raw)
+                    usage = measured(result, MODELS[model])
+                    status = 200
+        finally:
+            ledger.finish(offset, row, status, time.monotonic() - started, usage)
+
+    def inspect_reply(self, raw, data, offset, row):
+        if not isinstance(data, dict):
+            raise ValueError("Invalid reply")
+        if data.get("service_tier", "default") != "default" and not row["unexpected_tier"]:
+            self.server.ledger.unexpected_tier(offset, row)
+        if (data.get("error") is not None or data.get("status") == "failed"
+                or data.get("type") in ("error", "response.failed")
+                or self.server.key.encode() in raw):
+            raise ValueError("Unsafe reply")
+
+    def stream_reply(self, reply, offset, row):
+        result = None
+        for raw, event in events(reply):
+            self.inspect_reply(raw, event, offset, row)
+            if "response" in event:
+                self.inspect_reply(raw, event["response"], offset, row)
+            if event.get("type") in ("response.completed", "response.incomplete"):
+                if result is not None or "response" not in event:
+                    raise ValueError("Invalid stream completion")
+                result = event["response"]
+            if not self.started:
+                self.start(200, "text/event-stream")
+            self.write(raw)
+        if result is None:
+            raise ValueError("Missing stream completion")
+        return result
+
+
+class Listener(ThreadingMixIn, HTTPServer):
+    def process_request(self, request, address):
+        request.settimeout(30)
+        if not self.slots.acquire(blocking=False):
+            with suppress(OSError):
+                request.sendall(b"HTTP/1.0 503 Busy\r\nConnection: close\r\n\r\n")
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.slots.release()
+
+    def handle_error(self, *args):
+        # Never dump exceptions from client or provider data.
+        print("Relay request failed", file=sys.stderr)
+
+
+@contextmanager
+def listen(ledger, runs, key, allow_host=None):
+    slots = threading.BoundedSemaphore(MAX_CALLS)
+    hosts = {"127.0.0.1", "localhost"}
+    if allow_host:
+        hosts.add(allow_host.lower())
+    ports = {}
+    with ExitStack() as stack:
+        for run in runs:
+            server = stack.enter_context(Listener(("127.0.0.1", 0), Handler))
+            server.slots, server.ledger = slots, ledger
+            server.run, server.key = run, key
+            port = ports[run] = server.server_port
+            server.hosts = {f"{host}:{port}" for host in hosts}
+            threading.Thread(target=server.serve_forever, args=(0.05,)).start()
+            stack.callback(server.shutdown)
+        yield ports
+
+
+def prompt_key():
+    if not sys.stdin.isatty():
+        raise ValueError("Interactive terminal required")
+    with warnings.catch_warnings():
+        # Disable getpass's fallback to an echoed read.
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        key = getpass.getpass("OpenAI API key: ")
+    if not re.fullmatch(r"[!-~]+", key):
+        raise ValueError("Invalid API key")
+    return key
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--log", required=True, type=Path)
+    parser.add_argument("--cap", help="Shared USD limit")
+    parser.add_argument("--allow-host", help="One additional Host name without a port")
+    parser.add_argument("--totals", action="store_true")
+    parser.add_argument("runs", nargs="*")
+    args = parser.parse_args()
+    if args.totals:
+        with open_log(args.log, create=False) as log:
+            print_totals(log)
+        return
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", args.cap or "") or Decimal(args.cap) <= 0:
+        parser.error("Supply a positive USD --cap")
+    if (not args.runs or len(set(args.runs)) != len(args.runs)
+            or any(not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", run) for run in args.runs)):
+        parser.error("Supply unique run names of up to 64 letters, digits, dots, dashes or underscores")
+    if args.allow_host is not None and not re.fullmatch(r"[a-zA-Z0-9.-]+", args.allow_host):
+        parser.error("Supply one additional host name without a port")
+    with open_log(args.log) as log:
+        ledger = Ledger(log, Decimal(args.cap))
+        with listen(ledger, args.runs, prompt_key(), args.allow_host) as ports:
+            for run, port in ports.items():
+                print(f"{run} http://127.0.0.1:{port}/v1", flush=True)
+            threading.Event().wait()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, EOFError, getpass.GetPassWarning):
+        sys.exit("Cannot start relay. Check the private log and interactive terminal.")
