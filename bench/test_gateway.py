@@ -106,6 +106,16 @@ class Fake(BaseHTTPRequestHandler):
         self.send_header("X-Private", MARKER)
         self.send_header("Location", f"http://127.0.0.1:{fake.server_port}/{MARKER}")
         self.send_header("Content-Type", self.headers["Accept"])
+        if fake.chunked:
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            for part in [fake.first[:7], fake.first[7:], fake.rest]:
+                if part == fake.rest and not fake.resume.wait(5):
+                    return
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
+            if not fake.missing:
+                self.wfile.write(b"0\r\n\r\n")
+            return
         self.send_header("Content-Length", str(len(fake.first + fake.rest) + fake.missing))
         self.end_headers()
         self.wfile.write(fake.first)
@@ -124,6 +134,7 @@ class RelayTests(unittest.TestCase):
         fake.calls, fake.status = [], 200
         fake.first, fake.rest, fake.missing = dump(SUCCESS), b"", 0
         fake.resume = threading.Event()
+        fake.chunked = False
         threading.Thread(target=fake.serve_forever, args=(0.02,)).start()
         self.addCleanup(fake.shutdown)
         self.enterContext(patch("gateway.openai", lambda: self.connect(fake.server_port)))
@@ -238,6 +249,217 @@ class RelayTests(unittest.TestCase):
         self.assertFalse(row["estimated"])
         self.assertEqual(row["output"], 20)
         self.assertEqual(len(self.fake.calls), 1)
+
+
+    def test_bad_routes_headers_and_bodies_never_reach_upstream(self):
+        with self.relay():
+            for method in ["GET", "PUT", "HEAD", "OPTIONS", "DELETE", "PATCH", "CONNECT", MARKER]:
+                self.call(501, method=method)
+            for path in ["/", "/v1/models", "//v1/responses", "/v1/responses/",
+                         "/v1/responses?" + MARKER, "https://example.invalid/v1/responses"]:
+                self.call(404, path=path)
+            for headers in [{"Origin": ""}, {"Origin": "null"}, {"Origin": "https://example.invalid"},
+                            {"Host": "127.0.0.1:1"}, {"Host": "example.invalid"},
+                            {"Host": f"host.docker.internal:{self.ports['molt']}"}]:
+                self.call(403, headers=headers)
+            self.call(413, headers={"Content-Length": str(gateway.MAX_REQUEST + 1)})
+            self.call(400, headers={"Transfer-Encoding": "chunked"})
+            self.call(400, headers={"Content-Encoding": "gzip"})
+            for raw in [b"", b"\xff", b"{", b"[]", b'{"n":NaN}',
+                        dump(REQUEST)[:-1] + b',"max_output_tokens":1}']:
+                self.call(400, raw)
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(self.rows(), [])
+
+    def test_unbounded_requests_give_reasons_without_dispatch(self):
+        cases = [
+            ({"model": "unlisted"}, "model"),
+            ({"model": "claude-sonnet-5-5"}, "model"),
+            ({"previous_response_id": "resp_1"}, "previous_response_id"),
+            ({"conversation": {"id": "conv_1"}}, "conversation"),
+            ({"prompt": {"id": "pmpt_1"}}, "prompt"),
+            ({"background": True}, "background"),
+            ({"service_tier": "auto"}, "tier"),
+            ({"service_tier": "priority"}, "tier"),
+            ({"tool_choice": {"type": "web_search"}}, "hosted"),
+            ({"tools": [{"type": "namespace", "tools": [{"type": "file_search"}]}]}, "hosted"),
+            ({"input": [{"type": "item_reference", "id": "msg_1"}]}, "inline"),
+        ]
+        for field in ("file_id", "file_url", "image_url", "url"):
+            part = {field: "file-1" if field == "file_id" else "https://example.invalid"}
+            cases.append(({"input": [{"role": "user", "content": [part]}]}, "file"))
+        for kind in ("web_search", "web_search_preview", "image_generation", "code_interpreter",
+                     "file_search", "mcp", "computer_use_preview", "unknown"):
+            cases.append(({"tools": [{"type": kind}]}, "hosted"))
+        for invalid in (-1, 0, True, "3", 1.5, None, MODEL["output"] + 1):
+            cases.append(({"max_output_tokens": invalid}, "max_output_tokens"))
+        with self.relay():
+            for fields, reason in cases:
+                with self.subTest(fields=fields):
+                    raw = self.call(400, REQUEST | fields)
+                    self.assertIn(reason, json.loads(raw)["error"]["message"].lower())
+                    self.assertEqual(self.fake.calls, [])
+
+    def test_opt_in_host_only_for_this_port(self):
+        with self.relay(allow_host="host.docker.internal"):
+            host = f"host.docker.internal:{self.ports['molt']}"
+            self.call(403, headers={"Host": host, "Origin": "null"})
+            self.call(403, headers={"Host": "host.docker.internal:1"})
+            self.assertEqual(self.fake.calls, [])
+            self.call(200, headers={"Host": host})
+        self.assertEqual(len(self.fake.calls), 1)
+
+    def test_long_input_and_missing_output_limit(self):
+        limit, higher = MODEL["over"]
+        data = {"model": NAME, "input": "語" * (limit // 3 + 1)}
+        size = len(dump(data))
+        self.assertGreater(size, limit)
+        maximum = (size * max(higher[:3]) + MODEL["output"] * higher[3]) / Decimal(1_000_000)
+        with self.relay(maximum - Decimal("0.000000001")):
+            self.call(429, data)
+        self.assertEqual(self.fake.calls, [])
+        self.fake.first = dump({"usage": USAGE | {"input_tokens": limit + 1}})
+        with self.relay(maximum):
+            self.call(200, data)
+        row, = self.rows()
+        self.assertEqual(Decimal(row["cost_usd"]), Usage(limit + 1, 20, 8, 4, 12).cost(MODEL))
+
+    def test_missing_bad_usage_and_cut_stream_retain_reservation(self):
+        cases = [
+            (False, dump({"status": "completed"}), 0, 200),
+            (False, dump({"usage": USAGE | {"input_tokens": 1}}), 0, 200),
+            (False, dump({"usage": USAGE | {"output_tokens": -2}}), 0, 200),
+            (False, dump(SUCCESS), 3, 502),
+            (True, DELTA, 0, 200),
+            (True, DELTA + DONE[:-2], 0, 200),
+            (True, DELTA + DONE, 3, 200),
+            (True, DELTA + DONE + DONE, 0, 200),
+            (True, DELTA + frame("response.completed", response={}), 0, 200),
+        ]
+        with self.relay():
+            for stream, data, missing, status in cases:
+                with self.subTest(data=data, missing=missing):
+                    req = REQUEST | {"stream": stream}
+                    self.fake.first, self.fake.missing = data, missing
+                    self.call(status, req)
+                    row = self.rows()[-1]
+                    self.assertTrue(row["estimated"])
+                    self.assertIsNone(row["input"])
+                    expected = reservation(MODEL, len(dump(req)), req["max_output_tokens"])
+                    self.assertEqual(Decimal(row["cost_usd"]), expected)
+        self.assertEqual(len(self.rows()), len(cases))
+
+    def test_client_errors_redirects_and_private_answers(self):
+        error = {"message": f"{MARKER} {KEY} {KEY[-12:]}"}
+        self.fake.first = dump({"error": error, "output": [MARKER]})
+        with self.relay():
+            for status in (307, 401, 429, 500):
+                self.fake.status = status
+                raw = self.call(status)
+                self.assertEqual(json.loads(raw)["error"]["message"], "Upstream request failed")
+            self.fake.status = 200
+            self.call(502)
+            self.fake.first = frame("error", message=MARKER + KEY[-12:])
+            self.call(502, REQUEST | {"stream": True})
+            self.fake.first = DELTA + frame("response.failed", response={"error": error})
+            self.assertEqual(self.call(200, REQUEST | {"stream": True}), DELTA)
+            self.fake.first = dump(SUCCESS | {"output": [KEY]})
+            self.call(502)
+        self.assertEqual([r["status"] for r in self.rows()], [307, 401, 429, 500] + [502] * 4)
+        self.assertTrue(all(r["estimated"] for r in self.rows()))
+        self.assertEqual(len(self.fake.calls), 8)
+
+    def test_unexpected_tier_stops_all_runs_and_survives_restart(self):
+        self.fake.first = dump(SUCCESS | {"service_tier": "priority"})
+        with self.relay(runs=("molt", "codex")):
+            self.call(200)
+            self.call(503, run="codex")
+        row, = self.rows()
+        self.assertTrue(row["unexpected_tier"])
+        self.assertTrue(row["estimated"])
+        with self.assertRaises(ValueError), self.relay():
+            self.fail("restarted a stopped log")
+        self.assertEqual(len(self.fake.calls), 1)
+
+    def test_tier_on_an_early_event_stops_admission_immediately(self):
+        self.fake.first = frame("response.created", response={"service_tier": "flex"})
+        self.fake.rest = DONE
+        with self.relay(), self.request(REQUEST | {"stream": True}) as reply:
+            self.replies.append(reply.readline() + reply.readline())
+            self.call(503)
+            self.fake.resume.set()
+            self.replies.append(reply.read())
+        self.assertTrue(self.rows()[0]["unexpected_tier"])
+        self.assertEqual(len(self.fake.calls), 1)
+
+    def test_concurrency_bound_is_shared(self):
+        self.fake.first, self.fake.rest = DELTA, DONE
+        with patch("gateway.MAX_CALLS", 1), self.relay(runs=("molt", "codex")):
+            with self.request(REQUEST | {"stream": True}) as reply:
+                self.first_event(reply)
+                self.call(503, run="codex")
+                self.fake.resume.set()
+                self.replies.append(reply.read())
+        self.assertEqual(len(self.fake.calls), 1)
+
+
+    def test_chunked_stream_waits_for_clean_eof_to_release_reservation(self):
+        self.fake.chunked = True
+        self.fake.first, self.fake.rest = DELTA, b"event: response.completed\r\n" + DONE
+        data = REQUEST | {"stream": True}
+        with self.relay():
+            with self.request(data) as reply:
+                self.first_event(reply)
+                self.fake.resume.set()
+                self.replies.append(reply.read())
+                self.assertEqual(self.replies[-1], self.fake.rest)
+            self.fake.missing = 1
+            self.call(200, data)
+        self.assertEqual([r["estimated"] for r in self.rows()], [False, True])
+
+    def test_log_sync_failure_stops_further_dispatch(self):
+        with self.relay():
+            with patch("gateway.os.fsync", side_effect=OSError(MARKER)):
+                self.call(503)
+            self.call(503)
+        self.assertEqual(self.fake.calls, [])
+
+
+class StartupTests(unittest.TestCase):
+    def test_fixed_verified_destination_ignores_proxy_and_base_url(self):
+        env = {"HTTPS_PROXY": "http://example.invalid", "OPENAI_BASE_URL": "http://example.invalid"}
+        with patch.dict(os.environ, env), patch("http.client.HTTPSConnection") as connection:
+            gateway.openai()
+            connection.assert_called_once()
+            self.assertEqual(connection.call_args.args, ("api.openai.com",))
+            context = connection.call_args.kwargs["context"]
+            self.assertTrue(context.check_hostname)
+            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+
+    def test_hidden_prompt_only_once_and_never_falls_back(self):
+        def echo_warning(*args):
+            warnings.warn("Cannot hide input", getpass.GetPassWarning)
+
+        with patch.dict(os.environ, OPENAI_API_KEY=MARKER), patch("sys.stdin.isatty", return_value=True):
+            with patch("getpass.getpass", return_value=KEY) as prompt:
+                self.assertEqual(gateway.prompt_key(), KEY)
+                prompt.assert_called_once()
+            with patch("getpass.getpass", echo_warning), self.assertRaises(getpass.GetPassWarning):
+                gateway.prompt_key()
+        with patch("sys.stdin.isatty", return_value=False), self.assertRaises(ValueError):
+            gateway.prompt_key()
+
+    def test_unsafe_log_paths(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "unsafe"
+            path.touch(mode=0o600)
+            link = path.with_suffix(".link")
+            link.symlink_to(path)
+            with self.assertRaises(OSError), open_log(link):
+                self.fail("followed a symlink")
+            path.chmod(0o644)
+            with self.assertRaises(ValueError), open_log(path):
+                self.fail("accepted a world-readable log")
 
 
 if __name__ == "__main__":

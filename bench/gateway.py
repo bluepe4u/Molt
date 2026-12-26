@@ -303,27 +303,41 @@ def measured(response, model):
 
 
 def events(reply):
-    # Buffer just one SSE event. Inspect it before forwarding: errors can
-    # contain credentials even on an HTTP 200 stream.
-    block = bytearray()
-    while line := reply.readline(MAX_REPLY + 1):
-        block.extend(line)
-        if len(block) > MAX_REPLY:
+    # HTTPResponse.readline() can mask a missing final HTTP chunk as EOF.
+    # read1() propagates IncompleteRead and returns without filling a buffer.
+    boundary = re.compile(rb"\r?\n\r?\n")
+    pending = bytearray()
+    while chunk := reply.read1(64 * 1024):
+        search_from = max(0, len(pending) - 3)
+        pending.extend(chunk)
+        start = 0
+        for end in boundary.finditer(pending, search_from):
+            raw = bytes(pending[start:end.end()])
+            start = end.end()
+            if len(raw) > MAX_REPLY:
+                raise ValueError("Oversized event")
+            yield raw, parse_event(raw)
+        del pending[:start]
+        if len(pending) > MAX_REPLY:
             raise ValueError("Oversized event")
-        if line not in (b"\n", b"\r\n"):
-            continue
-        parts = block.splitlines()
-        if any(p.startswith(b"event:") and p[6:].strip() in (b"error", b"response.failed")
-               for p in parts):
-            raise ValueError("Upstream error")
-        data = b"\n".join(p[5:].lstrip(b" ") for p in parts if p.startswith(b"data:"))
-        if data and data != b"[DONE]":
-            yield bytes(block), decode(data)
-        else:
-            yield bytes(block), {}
-        block.clear()
-    if block or reply.length:
+    if pending or reply.length:
         raise ValueError("Cut stream")
+
+
+def parse_event(raw):
+    # Inspect one complete event before forwarding. Errors can contain
+    # credentials even on an HTTP 200 stream.
+    data = []
+    for line in raw.splitlines():
+        if line.startswith(b"data:"):
+            data.append(line[5:].lstrip(b" "))
+        elif line.startswith(b"event:"):
+            if line[6:].strip() in (b"error", b"response.failed"):
+                raise ValueError("Upstream error")
+        elif line and not line.startswith((b":", b"id:", b"retry:")):
+            raise ValueError("Invalid event")
+    payload = b"\n".join(data)
+    return decode(payload) if payload and payload != b"[DONE]" else {}
 
 
 class Handler(BaseHTTPRequestHandler):
