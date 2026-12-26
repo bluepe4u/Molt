@@ -1,6 +1,6 @@
 //! Run the public loop without a desktop, CLI, account or network.
 use molt::{
-    agent::{Completion, Job, Role, Session},
+    agent::{Completion, Job, Limits, Role, Session},
     provider::{Model, Provider},
 };
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +38,41 @@ fn edit(s: &mut Session, json: &str) -> Job {
 }
 const EDIT: &str =
     r#"{"items":[{"role":"notice","text":"kept fact"},{"role":"user","text":"shorter task"}]}"#;
+
+/// The preview is the same JSON the Claude Code route receives.
+#[test]
+fn the_neutral_request_shares_context_size_but_no_billing_counters() {
+    let root = tempfile::tempdir().unwrap();
+    let mut s = session(root.path());
+    s.meter.context = 1234;
+    s.meter.tokens = 5678;
+    s.meter.list_usd = Some(0.5);
+    s.meter.elapsed_s = 90;
+    let limits = Limits {
+        max_usd: Some(0.25),
+        ..Limits::default()
+    };
+    let preview = s.preview_with_limits("task", false, limits).unwrap();
+    let mut sent: serde_json::Value = serde_json::from_str(&preview).unwrap();
+    for local in ["cwd", "shell", "history"] {
+        assert!(sent.as_object_mut().unwrap().remove(local).is_some());
+    }
+    assert_eq!(
+        sent,
+        serde_json::json!({
+            "mode": "Manual",
+            "native_reads": false,
+            "meter": {"context": 1234},
+            "calls_left": 31,
+            "estimated_usd_left": 0.25,
+            "command_timeout_max_s": 86_400,
+        })
+    );
+    // The person still sees and saves the full meter.
+    let saved = serde_json::to_value(&s).unwrap();
+    assert_eq!(saved["meter"]["tokens"], 5678);
+    assert_eq!(saved["meter"]["list_usd"], 0.5);
+}
 
 #[test]
 fn edits_replace_only_the_working_prefix_and_survive_restoration() {
