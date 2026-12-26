@@ -300,6 +300,10 @@ impl Store {
         lock.try_lock()
             .map_err(|_| "Another window owns Molt storage. This window is temporary.")?;
         let saved = load(root)?;
+        // An existing lock may still be writable in a read-only directory.
+        // Check the same operation a save needs, only after acquiring the lock.
+        tempfile::NamedTempFile::new_in(root)
+            .map_err(|e| format!("Cannot create a save file in Molt storage: {e}"))?;
         let (tx, rx) = mpsc::channel();
         let queued = Arc::new(AtomicUsize::new(0));
         let waiting = queued.clone();
