@@ -4,6 +4,7 @@ use crate::{
     provider::{Consent, Protocol},
 };
 use std::sync::{Arc, atomic::AtomicBool, mpsc};
+use std::time::Duration;
 
 pub(super) fn worker(app: &mut Molt, shell: bool) -> mpsc::Sender<Result<Reply, String>> {
     let (tx, inbox) = mpsc::channel();
@@ -265,7 +266,7 @@ fn enter_during_failure_cannot_send_a_returned_message() {
 #[test]
 fn plain_folder_requires_run_once_even_in_auto_and_rechecks_before_launch() {
     use crate::Policy;
-    use std::{fs, time::Duration};
+    use std::fs;
 
     for (mode, decision) in [
         (Policy::Auto, "deny"),
@@ -306,12 +307,7 @@ fn plain_folder_requires_run_once_even_in_auto_and_rechecks_before_launch() {
             },
         );
         assert!(app.chats[&app.active].session.approve(call).is_none());
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !app.workers.is_empty() {
-            app.poll(&ctx);
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        finish_workers(&mut app, &ctx);
         assert_eq!(marker.exists(), decision == "run");
         assert_eq!(root.join(".git").exists(), decision == "changed");
         if decision == "changed" {
@@ -429,55 +425,126 @@ fn crash_recovery_distinguishes_a_background_auto_review_from_a_running_command(
     assert!(app.workers[&running].shell);
 }
 
-fn saved_review(ctx: &Context, app: &mut Molt, root: &std::path::Path, script: &str) {
+fn saved_review(root: &Path, policy: crate::Policy, script: &str) -> (Context, Molt) {
+    let (ctx, mut app) = fixture();
     let project = root.join("project");
     std::fs::create_dir(&project).unwrap();
     app.new_chat(project.canonicalize().unwrap());
     let session = &mut app.chats[&app.active].session;
+    session.policy = policy;
     session.submit("first".into(), None);
-    session.receive(Ok(Reply::Model(Completion::shell(script.into(), 10))));
+    let reply = Reply::Model(Completion::shell(script.into(), 10));
+    session.receive(Ok(if policy == crate::Policy::Auto {
+        reply.check_checkpoint_root(session.cwd())
+    } else {
+        reply
+    }));
     let (store, _) = crate::store::Store::open(&root.join("profile"), ctx.clone()).unwrap();
-    let (tx, rx) = mpsc::channel();
-    assert!(store.queue(crate::store::Task::Flush(Arc::new(app.autosave()), tx)));
-    rx.recv_timeout(std::time::Duration::from_secs(10))
+    store
+        .save_before_run(app.autosave())
+        .recv_timeout(Duration::from_secs(10))
         .unwrap()
         .unwrap();
     let saved = std::fs::read_to_string(root.join("profile/sessions.json")).unwrap();
-    assert!(saved.contains("Not run: "));
+    assert!(saved.contains(&format!("Not run: {script}")));
     app.store = Some(store);
+    (ctx, app)
+}
+
+fn finish_workers(app: &mut Molt, ctx: &Context) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !app.workers.is_empty() {
+        app.poll(ctx);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
 fn crash_recovery_replaces_not_run_before_the_approved_script_starts() {
+    use crate::Policy;
     // Have the script itself capture the file before any later autosave can help.
     let script = if cfg!(windows) {
         "Copy-Item ../profile/sessions.json at-start.json"
     } else {
         "cp ../profile/sessions.json at-start.json"
     };
+    for policy in [Policy::Manual, Policy::Auto] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ctx, mut app) = saved_review(tmp.path(), policy, script);
+        if policy == Policy::Auto {
+            // Outside Git, Auto hands the review to the person. Edit and approve it.
+            let session = &mut app.chats[&app.active].session;
+            let call = session.review().unwrap().call;
+            session
+                .edit(call, format!("{script}; echo edited"))
+                .unwrap();
+            assert!(session.approve(call).is_none());
+        }
+        click(&mut app, &ctx, "Run once");
+        finish_workers(&mut app, &ctx);
+        let bytes = std::fs::read(tmp.path().join("project/at-start.json")).unwrap();
+        let file: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let saved: crate::Snapshot = serde_json::from_value(file["data"].clone()).unwrap();
+        let session = &saved.chats[saved.active].session;
+        assert_eq!(
+            session.history.last().unwrap().text,
+            "Interrupted before completion. Check the last result before repeating work."
+        );
+        assert!(
+            !session
+                .history
+                .iter()
+                .any(|e| e.text.starts_with("Not run: "))
+        );
+        let command = &session.history[session.history.len() - 2];
+        assert!(command.role == Role::Command);
+        assert_eq!(
+            command.text.ends_with("; echo edited"),
+            policy == Policy::Auto
+        );
+        assert!(session.unanswered_message().is_none());
+        assert_eq!(session.policy, Policy::Manual);
+    }
+}
+
+#[test]
+fn crash_recovery_failed_save_prevents_run_once() {
     let tmp = tempfile::tempdir().unwrap();
-    let (ctx, mut app) = fixture();
-    saved_review(&ctx, &mut app, tmp.path(), script);
+    let (ctx, mut app) = saved_review(tmp.path(), crate::Policy::Manual, "echo ran > marker.txt");
+    let path = tmp.path().join("profile/sessions.json");
+    std::fs::rename(&path, path.with_extension("old")).unwrap();
+    std::fs::create_dir(&path).unwrap();
     click(&mut app, &ctx, "Run once");
-    let result = app.workers[&app.active]
-        .inbox
-        .recv_timeout(std::time::Duration::from_secs(20));
-    assert!(matches!(result, Ok(Ok(Reply::Shell { .. }))));
-    let bytes = std::fs::read(tmp.path().join("project/at-start.json")).unwrap();
-    let file: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    let saved: crate::Snapshot = serde_json::from_value(file["data"].clone()).unwrap();
-    let session = &saved.chats[saved.active].session;
-    assert_eq!(
-        session.history.last().unwrap().text,
-        "Interrupted before completion. Check the last result before repeating work."
-    );
+    finish_workers(&mut app, &ctx);
+    std::fs::remove_dir(path).unwrap();
+    assert!(!tmp.path().join("project/marker.txt").exists());
     assert!(
-        !session
+        app.session()
             .history
-            .iter()
-            .any(|e| e.text.starts_with("Not run: "))
+            .last()
+            .unwrap()
+            .text
+            .starts_with("Command not run. Could not save chat")
     );
-    assert!(session.unanswered_message().is_none());
+    assert!(app.session().review().is_none());
+    assert!(app.chats[&app.active].session.approve(1).is_none());
+}
+
+#[test]
+fn crash_recovery_stop_before_save_acknowledgement_prevents_execution() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (ctx, mut app) = saved_review(tmp.path(), crate::Policy::Manual, "echo ran > marker.txt");
+    let id = app.active;
+    let job = app.chats[&id].session.approve(1).unwrap();
+    // Hold the acknowledgement until Stop has been delivered, independent of disk speed.
+    let (ack, saved) = mpsc::channel();
+    app.start_worker(&ctx, id, job, Some(saved));
+    app.stop();
+    ack.send(Ok(())).unwrap();
+    finish_workers(&mut app, &ctx);
+    assert!(!tmp.path().join("project/marker.txt").exists());
+    assert_eq!(app.session().history.last().unwrap().text, "Stopped");
 }
 
 #[test]
@@ -593,7 +660,6 @@ fn failed_message_opens_as_an_unsent_draft_without_crossing_modes_or_reusing_acc
 
 #[test]
 fn transient_storage_error_retries_the_latest_draft_and_clears_only_its_warning() {
-    use std::time::Duration;
     let tmp = tempfile::tempdir().unwrap();
     let (ctx, mut app) = fixture();
     let (store, _) = crate::store::Store::open(tmp.path(), ctx.clone()).unwrap();
