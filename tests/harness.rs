@@ -564,9 +564,11 @@ fn three_refusals_in_a_row_end_the_turn_and_a_valid_call_starts_over() {
     }
     assert!(shell(&mut s, job, "echo valid", 5).is_none());
     let call = s.review().unwrap().call;
-    let mut job = s.deny_with(call, "not now").unwrap();
+    // Steering that review continues the turn. A refusal leaves nothing to steer.
+    let mut job = s.steer(call, "another way").unwrap().unwrap();
     for _ in 0..2 {
         job = shell(&mut s, job, "", 5).unwrap();
+        assert!(!s.can_steer() && s.steer(s.meter.calls, "again").is_err());
     }
     assert!(shell(&mut s, job, "", 5).is_none());
     assert_eq!(s.history.last().unwrap().text, ended);
