@@ -114,7 +114,8 @@ fn stop_and_shutdown_reap_running_terminals() {
     let root = tmp.path().canonicalize().unwrap();
     let mut terms = Terminals::default();
     #[cfg(unix)]
-    let script = "sleep 60 & echo $! > pid; wait";
+    // Ignore SIGHUP so killing only the shell leaves sleep alive for the check below.
+    let script = "trap '' HUP; sleep 60 & echo $! > pid; wait";
     #[cfg(windows)]
     let script = "Set-Content pid $PID; Start-Sleep -Seconds 60";
     for shutdown in [false, true] {
