@@ -375,6 +375,38 @@ mod tests {
         }
     }
     #[test]
+    fn positional_arrays_cannot_supply_a_shell_call() {
+        let good = frame();
+        let message = &good["message"];
+        let calls = &message["tool_calls"];
+        let function = &calls[0]["function"];
+        assert!(matches!(
+            parse(&good.to_string()).unwrap().intent,
+            Intent::Shell { timeout_s: 10, .. }
+        ));
+        for (path, array) in [
+            ("", json!([true, "stop", message, null, null, null])),
+            ("/message", json!(["assistant", "", calls, null])),
+            ("/message/tool_calls/0", json!([function, null, null])),
+            (
+                "/message/tool_calls/0/function",
+                json!(["shell", function["arguments"], 0]),
+            ),
+            (
+                "/message/tool_calls/0/function/arguments",
+                json!(["echo hello", 10]),
+            ),
+        ] {
+            let mut bad = good.clone();
+            *bad.pointer_mut(path).unwrap() = array;
+            assert_eq!(
+                parse(&bad.to_string()).unwrap_err(),
+                "Expected a complete Ollama answer or a single shell request.",
+                "{bad}"
+            );
+        }
+    }
+    #[test]
     fn rejects_mixed_or_partial_tool_frames() {
         for (pointer, replacement) in [
             ("/done", json!(false)),

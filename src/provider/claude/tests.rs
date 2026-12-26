@@ -111,6 +111,8 @@ fn only_first_party_subscription_status_without_key_billing_is_accepted() {
         good.replace("claude.ai", "oauth_token"),
         good.replace("claude.ai", "api_key"),
         good.replace("email", "apiKeySource"),
+        r#"[true,"claude.ai","firstParty","max",null]"#.into(),
+        r#"[false,"none",null,null,null]"#.into(),
         format!("{good}{good}"),
         "{}".into(),
     ] {
@@ -122,6 +124,21 @@ fn only_first_party_subscription_status_without_key_billing_is_accepted() {
     assert!(!Model::default().authorized(Some(Consent::ClaudePlan)));
     assert!(!model.with_id("claude-fable-5-2").valid());
     assert!(!model.with_id("sonnet").valid());
+}
+
+#[test]
+fn positional_arrays_cannot_supply_a_decision_or_usage() {
+    // Change both copies so equality with the helper input still holds.
+    let decision = r#"{"kind":"shell","command":"echo offline","timeout_s":10}"#;
+    let usage = r#"{"input_tokens":4,"output_tokens":5}"#;
+    assert_eq!(FRAMES.matches(decision).count(), 2);
+    assert_eq!(FRAMES.matches(usage).count(), 1);
+    for bad in [
+        FRAMES.replace(decision, r#"["shell","echo offline",10]"#),
+        FRAMES.replace(usage, "[null,4,0,0,5]"),
+    ] {
+        assert_eq!(parse(&bad, MODEL, true).unwrap_err(), INVALID);
+    }
 }
 
 #[test]
