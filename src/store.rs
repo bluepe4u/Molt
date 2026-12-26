@@ -6,7 +6,11 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     path::Path,
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
 };
 
@@ -46,6 +50,8 @@ fn backup(root: &Path, bytes: &[u8]) -> io::Result<()> {
 const MANUAL: &str = "sessions.manual.json";
 
 pub enum Task {
+    #[cfg(test)]
+    Pause(mpsc::Sender<()>, mpsc::Receiver<()>),
     Save(Snapshot),
     Flush(Arc<Snapshot>, mpsc::Sender<io::Result<()>>),
     Backup(Snapshot),
@@ -82,6 +88,14 @@ fn export(
 fn manage(root: &Path, task: Task) -> Result<(String, Vec<Chat>), String> {
     let path = root.join(MANUAL);
     let message = match task {
+        #[cfg(test)]
+        Task::Pause(started, resume) => {
+            started.send(()).unwrap();
+            resume
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            "Resumed".into()
+        }
         Task::Save(_) | Task::Flush(..) => unreachable!(),
         Task::Backup(snapshot) => {
             write_named(root, MANUAL, &snapshot).map_err(|e| e.to_string())?;
@@ -149,9 +163,12 @@ fn manage(root: &Path, task: Task) -> Result<(String, Vec<Chat>), String> {
     Ok((message, Vec::new()))
 }
 
+pub type SaveAck = mpsc::Receiver<io::Result<()>>;
+
 pub struct Store {
     pub root: std::path::PathBuf,
-    tx: mpsc::SyncSender<Task>,
+    tx: mpsc::Sender<Task>,
+    queued: Arc<AtomicUsize>,
     updates: mpsc::Receiver<Update>,
     handle: thread::JoinHandle<()>,
 }
@@ -283,13 +300,17 @@ impl Store {
         lock.try_lock()
             .map_err(|_| "Another window owns Molt storage. This window is temporary.")?;
         let saved = load(root)?;
-        let (tx, rx) = mpsc::sync_channel(1);
+        let (tx, rx) = mpsc::channel();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let waiting = queued.clone();
         let (report, updates) = mpsc::channel();
         let root = root.to_path_buf();
         let location = root.clone();
         let handle = thread::spawn(move || {
             let mut failed = false;
             for task in rx {
+                // As with a one-slot channel, an in-progress write frees the slot.
+                waiting.fetch_sub(1, Ordering::Relaxed);
                 let update = match task {
                     Task::Flush(snapshot, ack) => {
                         let _ = ack.send(write(&root, &snapshot));
@@ -319,6 +340,7 @@ impl Store {
             Self {
                 root: location,
                 tx,
+                queued,
                 updates,
                 handle,
             },
@@ -328,8 +350,25 @@ impl Store {
     pub fn save(&self, snapshot: Snapshot) -> bool {
         self.queue(Task::Save(snapshot))
     }
+    pub fn save_before_run(&self, snapshot: Snapshot) -> SaveAck {
+        let (reply, result) = mpsc::channel();
+        // A stopped writer drops the reply sender, so the shell cannot start.
+        self.queue(Task::Flush(Arc::new(snapshot), reply));
+        result
+    }
     pub fn queue(&self, task: Task) -> bool {
-        self.tx.try_send(task).is_ok()
+        // The UI is the only producer. Keep one waiting slot for ordinary saves
+        // and Settings actions. Required writes always join the same FIFO here
+        // so a later snapshot cannot overtake them while a shell worker waits.
+        if !matches!(task, Task::Flush(..)) && self.queued.load(Ordering::Relaxed) != 0 {
+            return false;
+        }
+        self.queued.fetch_add(1, Ordering::Relaxed);
+        if self.tx.send(task).is_err() {
+            self.queued.fetch_sub(1, Ordering::Relaxed);
+            return false;
+        }
+        true
     }
     pub fn update(&self) -> Option<Update> {
         self.updates.try_recv().ok()
@@ -340,7 +379,7 @@ impl Store {
         let snapshot = Arc::new(snapshot);
         loop {
             let (reply, result) = mpsc::channel();
-            let _ = self.tx.send(Task::Flush(snapshot.clone(), reply));
+            self.queue(Task::Flush(snapshot.clone(), reply));
             match result.recv() {
                 Ok(Ok(())) => break,
                 Ok(Err(e)) if retry(&e.to_string()) => continue,
