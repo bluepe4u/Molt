@@ -246,6 +246,16 @@ pub struct Meter {
     #[serde(default)]
     pub details: Details,
 }
+impl Meter {
+    /// What the model can act on. Token totals, prices and elapsed time stay
+    /// with the person: they cost tokens on every call and change no decision.
+    fn for_model(&self) -> serde_json::Value {
+        serde_json::json!({"context": self.context})
+    }
+    fn sent<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        self.for_model().serialize(to)
+    }
+}
 
 /// Input is uncached. Reasoning is a subset of output, not an extra charge.
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -1115,8 +1125,11 @@ pub struct Input {
     pub native_reads: bool,
     pub cwd: String,
     pub shell: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub memory: Option<String>,
     pub history: Vec<Entry>,
+    /// The host's full meter. Only the context size is sent to the model.
+    #[serde(serialize_with = "Meter::sent")]
     pub meter: Meter,
     pub calls_left: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1126,8 +1139,11 @@ pub struct Input {
 impl Input {
     pub(crate) fn runtime(&self) -> String {
         let mut data = serde_json::json!({"mode": self.mode, "native_reads": self.native_reads,
-            "shell": self.shell, "cwd": self.cwd, "memory": self.memory, "meter": self.meter,
+            "shell": self.shell, "cwd": self.cwd, "meter": self.meter.for_model(),
             "calls_left": self.calls_left, "command_timeout_max_s": self.command_timeout_max_s});
+        if let Some(memory) = &self.memory {
+            data["memory"] = memory.as_str().into();
+        }
         if let Some(left) = self.estimated_usd_left {
             data["estimated_usd_left"] = left.into();
         }
