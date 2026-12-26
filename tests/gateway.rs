@@ -187,6 +187,15 @@ fn runtime(message: &Value) -> bool {
     let text = message["content"].as_str();
     text.is_some_and(|t| t.starts_with("[Molt runtime]"))
 }
+/// Every status line in a request body, oldest first, whatever the wire format.
+fn statuses(body: &Value) -> Vec<&str> {
+    match body {
+        Value::String(text) if text.starts_with("[Molt runtime]") => vec![text],
+        Value::Array(items) => items.iter().flat_map(statuses).collect(),
+        Value::Object(fields) => fields.values().flat_map(statuses).collect(),
+        _ => Vec::new(),
+    }
+}
 fn replay_output(protocol: Protocol, request: &Value, edited: bool) -> &str {
     // An approved edit adds one literal notice: before the call/result pair, or
     // after it for Claude, whose earlier messages never change.
@@ -357,6 +366,63 @@ fn native_round_trip_repeat_denial_and_restore() {
         assert!(restored.history.last().unwrap().role == Role::Assistant);
         assert_eq!(restored.history.last().unwrap().text, example);
         assert_eq!(restored.meter.tokens, 36);
+    }
+}
+/// The status line goes out with every call, and Claude keeps the old ones, so
+/// each byte is paid for many times. Raise this only for a field the model uses.
+const STATUS_BYTES: usize = 160;
+#[test]
+fn the_status_line_stays_small_and_carries_no_billing_counters() {
+    for protocol in Protocol::ALL {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().canonicalize().unwrap();
+        let (listener, g) = fixture(protocol);
+        let mut session = Session::new(cwd.clone());
+        session.model = g.model(MODEL).unwrap();
+        // Counters from a long, priced chat must not reach the model or the size.
+        session.meter.tokens = 9_876_543_210;
+        session.meter.list_usd = Some(12.345678901234);
+        session.meter.elapsed_s = 86_400;
+        session.meter.details.equivalent_usd = 98.76543210987;
+        let job = session.submit("inspect".into(), Some(Consent::Api(g)));
+        let first = call(protocol, "call-1").to_string();
+        let (reply, _) = send(&listener, g, job, 200, &first);
+        assert!(session.receive(reply).is_none());
+        let job = session.approve(1).unwrap();
+        let follow = session.receive(job.run(&AtomicBool::new(false))).unwrap();
+        let done = answer(protocol, "done").to_string();
+        let (_, request) = send(&listener, g, follow, 200, &done);
+
+        let line = *statuses(&request).last().unwrap();
+        let mut status: Value =
+            serde_json::from_str(line.strip_prefix("[Molt runtime] ").unwrap()).unwrap();
+        assert_eq!(
+            status,
+            json!({
+                "mode": "Manual",
+                "native_reads": false,
+                "shell": status["shell"],
+                "cwd": cwd.to_str().unwrap(),
+                "meter": {"context": 10},
+                "calls_left": 30,
+                "command_timeout_max_s": 86_400,
+            })
+        );
+        // The folder and shell differ by machine, so they are not counted.
+        status["cwd"] = "".into();
+        status["shell"] = "".into();
+        let size = format!("[Molt runtime] {status}").len();
+        assert!(size <= STATUS_BYTES, "{size} bytes: {status}");
+
+        // A chat saved before schema 1 still sends its summary.
+        let mut old = serde_json::to_value(&session).unwrap();
+        old["memory"] = "old summary".into();
+        let mut old: Session = serde_json::from_value(old).unwrap();
+        old.restored().unwrap();
+        let job = old.submit("next".into(), Some(Consent::Api(g)));
+        let (_, request) = send(&listener, g, job, 200, &done);
+        let line = *statuses(&request).last().unwrap();
+        assert!(line.contains(r#""memory":"old summary""#), "{line}");
     }
 }
 #[test]
