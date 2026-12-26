@@ -1897,6 +1897,13 @@ fn open_command_row_shows_the_newest_line_and_the_last_progress_state() {
                 let (text, visible) = output(&w.render(vec![]), line).unwrap();
                 assert!(text.ends_with(&format!("{line}\n")) && visible);
             }
+            // Growing by a line asks for the frame that scrolls to it, once.
+            mailbox.publish(&w.ctx, then("NEW-82\n"));
+            let waits = [0; 6].map(|_| {
+                let out = w.render(vec![]);
+                out.viewport_output[&eframe::egui::ViewportId::ROOT].repaint_delay
+            });
+            assert!(waits[0].is_zero() && !waits[5].is_zero(), "{waits:?}");
             // Stop keeps the same view.
             w.press(Key::Escape, Modifiers::NONE);
             tx.send(Err("Stopped".into())).unwrap();
