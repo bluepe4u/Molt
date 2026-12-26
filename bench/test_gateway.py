@@ -283,6 +283,8 @@ class RelayTests(unittest.TestCase):
             ({"service_tier": "priority"}, "tier"),
             ({"tool_choice": {"type": "web_search"}}, "hosted"),
             ({"tools": [{"type": "namespace", "tools": [{"type": "file_search"}]}]}, "hosted"),
+            ({"input": "https://example.invalid"}, "file"),
+            ({"input": "file-1"}, "file"),
             ({"input": [{"type": "item_reference", "id": "msg_1"}]}, "inline"),
         ]
         for field in ("file_id", "file_url", "image_url", "url"):
@@ -376,6 +378,7 @@ class RelayTests(unittest.TestCase):
             self.call(503, run="codex")
         row, = self.rows()
         self.assertTrue(row["unexpected_tier"])
+        self.assertEqual(row["input"], 32)
         self.assertTrue(row["estimated"])
         with self.assertRaises(ValueError), self.relay():
             self.fail("restarted a stopped log")
@@ -448,6 +451,15 @@ class StartupTests(unittest.TestCase):
                 gateway.prompt_key()
         with patch("sys.stdin.isatty", return_value=False), self.assertRaises(ValueError):
             gateway.prompt_key()
+
+    def test_no_key_or_destination_option(self):
+        for flag in ("--key=", "--base-url="):
+            args = ["gateway", "--log", "unused", "--cap", "1", "molt", flag + KEY]
+            with patch.object(sys, "argv", args), redirect_stderr(io.StringIO()) as stderr:
+                with self.assertRaises(SystemExit) as error:
+                    gateway.main()
+                self.assertEqual(error.exception.code, 2)
+                self.assertNotIn(KEY, stderr.getvalue())
 
     def test_unsafe_log_paths(self):
         with tempfile.TemporaryDirectory() as folder:

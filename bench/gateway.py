@@ -1,11 +1,12 @@
 """Meter OpenAI Responses calls for the benchmark pilot (Python 3.12, POSIX).
 
-    python3 bench/gateway.py --log pilot.jsonl --cap 10.00 molt codex freehand
-    python3 bench/gateway.py --log pilot.jsonl --totals
+    python3 bench/gateway.py --log ~/pilot.jsonl --cap 10.00 molt codex freehand
+    python3 bench/gateway.py --log ~/pilot.jsonl --totals
 
 Enter the API key once at the hidden terminal prompt. Give each harness its
 printed http://127.0.0.1:PORT/v1 base URL, never the key. Only POST /v1/responses
-is supported. --allow-host host.docker.internal permits that additional Host
+is supported, with uncompressed JSON and Content-Length (4 MiB, eight calls
+at once across all ports). --allow-host host.docker.internal permits that additional Host
 name with the same port, without changing the bind address. Use a trusted
 machine: local processes can spend the shared USD cap. Stop with Ctrl-C, then
 run --totals. Use a private directory outside the project for the log.
@@ -123,7 +124,9 @@ def records(log):
     log.seek(0)
     while line := log.read(LINE_SIZE):
         row = json.loads(line)
-        row.pop("sha256")
+        if not isinstance(row, dict) or "sha256" not in row:
+            raise ValueError("Invalid log record")
+        del row["sha256"]
         if line != encode(row):
             raise ValueError("Damaged log")
         yield row
@@ -195,9 +198,13 @@ class Ledger:
         with self.lock:
             row.update(status=status, duration_ms=round(elapsed * 1000))
             reserved = Decimal(row["cost_usd"])
-            if usage is not None and not row["unexpected_tier"]:
-                cost = usage.cost(MODELS[row["model"]])
-                row.update(vars(usage), cost_usd=str(cost), estimated=False)
+            if usage is not None:
+                row.update(vars(usage))
+                # A model can lack a rate for a reported cache bucket.
+                if not row["unexpected_tier"]:
+                    with suppress(ValueError):
+                        cost = usage.cost(MODELS[row["model"]])
+                        row.update(cost_usd=str(cost), estimated=False)
             self.write(offset, row)
             self.spent += Decimal(row["cost_usd"]) - reserved
 
@@ -225,6 +232,8 @@ def decode(data):
 
 
 def check_input(item):
+    if isinstance(item, str) and re.fullmatch(r"(?:https?://|file-)\S+", item.strip(), re.I):
+        raise Refusal(400, "File IDs and URLs cannot be metered")
     if isinstance(item, list):
         for value in item:
             check_input(value)
@@ -236,7 +245,8 @@ def check_input(item):
         if "id" in item and item.keys() <= {"id", "type"}:
             raise Refusal(400, "Stored items cannot be metered")
         for value in item.values():
-            check_input(value)
+            if isinstance(value, (list, dict)):
+                check_input(value)
 
 
 def check_tools(tools):
@@ -257,7 +267,7 @@ def validate(body):
     name = data.get("model")
     if not isinstance(name, str) or name not in MODELS:
         raise Refusal(400, "Unknown OpenAI model")
-    for field in ("previous_response_id", "conversation", "prompt"):
+    for field in ("previous_response_id", "conversation", "prompt", "prompt_id"):
         if field in data:
             raise Refusal(400, f"Stored context ({field}) cannot be metered")
     if data.get("background", False) is not False:
@@ -286,18 +296,15 @@ def openai():
     return http.client.HTTPSConnection("api.openai.com", timeout=120, context=context)
 
 
-def measured(response, model):
-    """Incomplete, unpriced or inconsistent usage must never free a reservation."""
+def measured(response):
+    """Incomplete or inconsistent usage must never free a reservation."""
     try:
         counts = response["usage"]
         inputs = counts.get("input_tokens_details", {})
         outputs = counts.get("output_tokens_details", {})
-        usage = Usage(counts["input_tokens"], counts["output_tokens"],
-                      inputs.get("cached_tokens", 0),
-                      inputs.get("cache_write_tokens", inputs.get("cache_creation_tokens", 0)),
-                      outputs.get("reasoning_tokens", 0))
-        usage.cost(model)
-        return usage
+        writes = inputs.get("cache_write_tokens", inputs.get("cache_creation_tokens", 0))
+        return Usage(counts["input_tokens"], counts["output_tokens"],
+                     inputs.get("cached_tokens", 0), writes, outputs.get("reasoning_tokens", 0))
     except (AttributeError, KeyError, TypeError, ValueError):
         return None
 
@@ -377,7 +384,8 @@ class Handler(BaseHTTPRequestHandler):
         hosts = self.headers.get_all("Host", [])
         if len(hosts) != 1 or hosts[0].lower() not in self.server.hosts:
             raise Refusal(403, "Unexpected Host")
-        if self.headers.defects or "Transfer-Encoding" in self.headers or "Content-Encoding" in self.headers:
+        if (self.headers.defects or "Transfer-Encoding" in self.headers
+                or "Content-Encoding" in self.headers):
             raise Refusal(400, "Expected a plain, fixed-length JSON request")
         lengths = self.headers.get_all("Content-Length", [])
         if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
@@ -429,7 +437,7 @@ class Handler(BaseHTTPRequestHandler):
                         self.inspect_reply(raw, result, offset, row)
                         self.start(200, accept)
                         self.write(raw)
-                    usage = measured(result, MODELS[model])
+                    usage = measured(result)
                     status = 200
         finally:
             ledger.finish(offset, row, status, time.monotonic() - started, usage)
@@ -519,13 +527,17 @@ def prompt_key():
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--log", required=True, type=Path)
     parser.add_argument("--cap", help="Shared USD limit")
     parser.add_argument("--allow-host", help="One additional Host name without a port")
     parser.add_argument("--totals", action="store_true")
     parser.add_argument("runs", nargs="*")
-    args = parser.parse_args()
+    args, unknown = parser.parse_known_args()
+    if unknown:
+        # Don't echo a credential mistakenly passed as an option.
+        parser.error("Unrecognized arguments. Enter the API key only at the hidden prompt.")
     if args.totals:
         with open_log(args.log, create=False) as log:
             print_totals(log)
@@ -534,7 +546,7 @@ def main():
         parser.error("Supply a positive USD --cap")
     if (not args.runs or len(set(args.runs)) != len(args.runs)
             or any(not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", run) for run in args.runs)):
-        parser.error("Supply unique run names of up to 64 letters, digits, dots, dashes or underscores")
+        parser.error("Use unique run names (1-64 letters, digits, dots, dashes or underscores)")
     if args.allow_host is not None and not re.fullmatch(r"[a-zA-Z0-9.-]+", args.allow_host):
         parser.error("Supply one additional host name without a port")
     with open_log(args.log) as log:
@@ -550,5 +562,6 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         pass
-    except (OSError, ValueError, KeyError, TypeError, RecursionError, EOFError, getpass.GetPassWarning):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, EOFError,
+            getpass.GetPassWarning):
         sys.exit("Cannot start relay. Check the private log and interactive terminal.")
