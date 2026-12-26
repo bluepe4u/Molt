@@ -181,6 +181,8 @@ pub struct Entry {
 // Saved in place of reviewer text, and recognized again by `Session::restored`.
 const SAVED_REVIEW: &str = "Command review.";
 const SAVED_BLOCK: &str = "Not run.";
+// Host text without a reviewer's words, so it is saved as it is.
+const BLOCK_LIMIT: &str = "Auto review block limit reached. Switched to Manual.";
 const NATIVE_READ: &str = "Native read: ";
 
 impl Entry {
@@ -221,6 +223,8 @@ fn save_history<S: serde::Serializer>(history: &[Entry], serializer: S) -> Resul
         if entry.transient {
             let text = if entry.role == Role::Output {
                 SAVED_BLOCK
+            } else if entry.text == BLOCK_LIMIT {
+                BLOCK_LIMIT
             } else {
                 SAVED_REVIEW
             };
@@ -395,7 +399,7 @@ impl Session {
         let mut scripted = false;
         for entry in &mut self.history {
             entry.transient |= match entry.role {
-                Role::Notice => entry.text == SAVED_REVIEW,
+                Role::Notice => entry.text == SAVED_REVIEW || entry.text == BLOCK_LIMIT,
                 Role::Output => scripted && entry.text == SAVED_BLOCK,
                 _ => false,
             };
