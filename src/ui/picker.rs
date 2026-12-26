@@ -357,8 +357,15 @@ impl ModelPicker {
                 self.cursor.as_ref().unwrap_or(selected)
             };
             choices.iter().position(|v| same(&v.model, current))
+        };
+        if browsing {
+            at = at.or_else(|| choices.iter().position(|v| same(&v.model, selected)));
         }
-        .unwrap_or_default();
+        // The current model can be hidden, usually behind More models. Highlight
+        // nothing then, so Enter keeps it instead of taking the first visible row.
+        if !browsing || !prefs.enabled(selected) {
+            at = at.or(Some(0));
+        }
         let (up, down, enter, moved) = ui.input(|i| {
             (
                 i.key_pressed(Key::ArrowUp),
@@ -368,13 +375,20 @@ impl ModelPicker {
             )
         });
         if count > 0 && keyboard && (up || down) {
-            at = (at + count + usize::from(down) - usize::from(up)) % count;
+            at = Some(match at {
+                Some(at) => (at + count + usize::from(down) - usize::from(up)) % count,
+                None if down => 0,
+                None => count - 1,
+            });
             reveal = true;
         }
+        let mut picked = None;
         if keyboard && enter {
             search.request_focus();
+            if at.is_none() {
+                picked = Some(selected.clone());
+            }
         }
-        let mut picked = None;
         let mut toggle = None;
         let mut group = None;
         let mut local_header = false;
@@ -472,15 +486,15 @@ impl ModelPicker {
                         && !reveal
                         && (hit.hovered() || bookmark.hovered());
                     if hit.gained_focus() || bookmark.gained_focus() || pointed {
-                        next = i;
+                        next = Some(i);
                     }
-                    if i == at && reveal {
+                    if at == Some(i) && reveal {
                         hit.scroll_to_me_animation(None, style::ScrollAnimation::none());
                     }
-                    if hit.clicked() || (i == at && keyboard && enter) {
+                    if hit.clicked() || (at == Some(i) && keyboard && enter) {
                         picked = Some(model.clone());
                     }
-                    if bookmark.clicked() || (i == at && keyboard && star) {
+                    if bookmark.clicked() || (at == Some(i) && keyboard && star) {
                         toggle = Some(model.clone());
                     }
                     if ui.is_rect_visible(r) {
@@ -495,7 +509,7 @@ impl ModelPicker {
                 for (i, r, hit, bookmark) in visible {
                     let option = &choices[i];
                     let model = &option.model;
-                    let hot = i == next;
+                    let hot = next == Some(i);
                     let t = highlight(ui.ctx(), hit.id, hot, reduced);
                     let p = ui.painter();
                     if t > 0. {
@@ -587,7 +601,7 @@ impl ModelPicker {
                     self.discover(ui, r, c);
                 }
             });
-        self.cursor = choices.get(next).map(|v| v.model.clone());
+        self.cursor = next.and_then(|i| choices.get(i)).map(|v| v.model.clone());
         if let Some(m) = toggle {
             if let Some(i) = prefs.favorites.iter().position(|f| same(f, &m)) {
                 prefs.favorites.remove(i);
@@ -883,6 +897,74 @@ mod tests {
         let choices = ModelPicker::default().choices(&prefs.model, true, &prefs);
         assert_eq!(prefs.model.label(), "Claude Sonnet (latest)");
         assert!(choices.is_empty() && !prefs.enabled(&prefs.model));
+    }
+    /// Opens the picker on `selected`, sends one frame per key and returns the choice.
+    fn press(picker: &mut ModelPicker, selected: &Model, keys: &[Key]) -> Option<Model> {
+        let ctx = Context::default();
+        let mut prefs = Preferences::default();
+        let mut picked = None;
+        let idle = [None; 3];
+        for key in idle.into_iter().chain(keys.iter().copied().map(Some)) {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(420., 700.))),
+                events: key
+                    .map(|key| Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    })
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    picked = picker.controls(ui, selected, false, &mut prefs, 600., true);
+                });
+            });
+        }
+        picked
+    }
+    #[test]
+    fn enter_keeps_a_current_model_that_is_hidden_until_an_arrow_moves() {
+        let hidden = [
+            Model::new(Provider::OpenAI).with_id("gpt-6.1-sol"),
+            Model::new(Provider::ClaudeCode).with_id("claude-opus-5"),
+        ];
+        for mut selected in hidden {
+            selected.effort = "max".into();
+            assert!(selected.provider.older(&selected.id));
+            let prefs = Preferences::default();
+            let rows = ModelPicker::default().choices(&selected, false, &prefs);
+            assert!(!rows.iter().any(|v| same(&v.model, &selected)));
+            let open = |keys: &[Key]| press(&mut ModelPicker::default(), &selected, keys);
+            assert_eq!(open(&[]), None);
+            assert_eq!(open(&[Key::Enter]), Some(selected.clone()));
+            let first = open(&[Key::ArrowDown, Key::Enter]).unwrap();
+            assert!(same(&first, &rows[0].model));
+            let last = open(&[Key::ArrowUp, Key::Enter]).unwrap();
+            assert!(same(&last, &rows[rows.len() - 1].model));
+        }
+    }
+    #[test]
+    fn enter_keeps_the_current_model_after_its_highlight_is_collapsed_away() {
+        let older = Model::new(Provider::OpenAI).with_id("gpt-6.1-sol");
+        for id in ["gpt-6.1-terra", "gpt-6-astra"] {
+            let selected = Model::new(Provider::OpenAI).with_id(id);
+            let mut picker = ModelPicker {
+                cursor: Some(older.clone()),
+                ..Default::default()
+            };
+            assert_eq!(press(&mut picker, &selected, &[Key::Enter]), Some(selected));
+        }
+    }
+    #[test]
+    fn enter_never_keeps_a_model_that_cannot_be_used() {
+        let retired = Model::new(Provider::ChatGPT(42)).with_id("preview-only");
+        let picked = press(&mut ModelPicker::default(), &retired, &[Key::Enter]).unwrap();
+        assert_eq!(picked.provider, Provider::OpenAI);
     }
     #[test]
     fn highlight_is_instant_and_fades_then_stops() {

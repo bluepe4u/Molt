@@ -52,6 +52,10 @@ struct Chat {
     chat_only_draft: String,
     #[serde(default)]
     attachments: String,
+    // Positions of the messages that started a turn. A message that steers a
+    // running turn looks the same in the history and is not one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    turn_starts: Vec<usize>,
     elapsed: Duration,
     title: String,
     pinned: bool,
@@ -82,6 +86,7 @@ impl Chat {
             queued: None,
             chat_only_draft: String::new(),
             attachments: String::new(),
+            turn_starts: Vec::new(),
             elapsed: Duration::ZERO,
             title: String::new(),
             pinned: false,
@@ -91,6 +96,13 @@ impl Chat {
             trashed: false,
             unread: false,
             updated: now(),
+        }
+    }
+    /// Call after submitting, with the history's length from before it.
+    fn turn_started(&mut self, at: usize) {
+        // A refused submission adds no message.
+        if self.session.history.len() > at {
+            self.turn_starts.push(at);
         }
     }
     fn queue_ready(&self) -> bool {
@@ -373,6 +385,7 @@ struct Molt {
     collapsed: BTreeSet<PathBuf>,
     inbox: inbox::Inbox,
     bench: workbench::Workbench,
+    turns: workbench::Turns,
     write: Option<workbench::Write>,
 }
 impl Molt {
@@ -409,6 +422,7 @@ impl Molt {
             collapsed: BTreeSet::new(),
             inbox: inbox::Inbox::default(),
             bench: Default::default(),
+            turns: Default::default(),
             write: None,
         };
         let mut saved = Snapshot::default();
@@ -695,6 +709,7 @@ impl Molt {
             .reviewer_id(chat.session.model.provider)
             .map(str::to_owned);
         chat.session.task_worktree = chat.tree.is_some();
+        let start = chat.session.history.len();
         let job = chat.session.submit_with_limits(
             text,
             &attachments,
@@ -702,6 +717,7 @@ impl Molt {
             self.prefs.share_reads,
             limits,
         );
+        chat.turn_started(start);
         self.launch(ctx, id, job);
         if delivery == Delivery::Background {
             self.new_chat(self.chats[&id].session.cwd().to_owned());
@@ -752,6 +768,12 @@ impl Molt {
                 .map_or_else(|| "Shell".into(), |t| t.branch()),
             chat.session.meter.calls
         );
+        let turn = chat.turn_starts.last().map(|&start| workbench::TurnId {
+            chat: id,
+            start,
+            command: chat.session.history.len().saturating_sub(1),
+        });
+        let publish = self.turns.publisher(root.clone());
         let handle = thread::spawn(move || {
             let result = (|| {
                 if let Some(saved) = saved {
@@ -778,7 +800,8 @@ impl Molt {
                             label,
                             &flag,
                         )
-                        .map_err(|e| format!("Command not run. Checkpoint failed: {e}"))?,
+                        .map_err(|e| format!("Command not run. Checkpoint failed: {e}"))?
+                        .for_turn(turn),
                     )
                 } else {
                     None
@@ -792,9 +815,9 @@ impl Molt {
                     job.run_streaming(&flag, move |delta| stream.publish(&wake, delta))
                 };
                 if let Some(checkpoint) = checkpoint {
-                    checkpoint.finish().map_err(|e| {
+                    publish(checkpoint.finish().map_err(|e| {
                         format!("Command may have changed files. Checkpoint unavailable: {e}")
-                    })?;
+                    })?);
                 }
                 if check_folder {
                     result.map(|reply| reply.check_checkpoint_root(&root))
@@ -848,6 +871,10 @@ impl Molt {
             if matches!(result, Ok(Reply::Shell { .. })) {
                 self.shell_times
                     .insert((id, offset), worker.start.elapsed());
+            }
+            if worker.shell && result.is_err() {
+                // The checkpoint may have been written before the failure.
+                self.turns.reload();
             }
             if result.is_err() && !worker.preview.empty() {
                 self.interrupted
@@ -908,7 +935,13 @@ impl Molt {
             let source = self.write.take().unwrap().root;
             self.complete_write(ctx, source, result);
             self.inbox.check_merges = true;
+            self.turns.reload();
         }
+        self.turns.poll(
+            ctx,
+            self.chats[&self.active].session.cwd(),
+            self.store.as_ref().map(|s| s.root.as_path()),
+        );
     }
     fn workspace_locked(&self) -> bool {
         self.workspace_locked_for(self.active)

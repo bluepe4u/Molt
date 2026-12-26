@@ -4,6 +4,8 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+- You can now choose **Claude Sonnet 5.6** and **Claude Opus 5.6** on the Claude Code plan and Anthropic API routes. On the plan route, the 5.5 versions are under **More models**. Existing chats and defaults stay the same.
+- Pressing **Enter** in the model picker keeps your current model when it sits under **More models**, instead of switching to the first one listed.
 - Command output no longer flashes across the chat while a command runs and then collapses. It streams inside the command’s row, which stays closed until you open it. If you stop the command, the partial output stays in that row too, instead of filling the chat.
 - **Auto** asks you far less often. The separate reviewer now decides every script, including commits, installs, deletions and pushes that used to go straight to you. It is told to block risky steps unless your messages clearly ask for them. No second check stands behind it, so a wrong verdict can do damage. Failed reviews and folders that aren’t a Git root still ask you.
 - Commands approved in **Auto** no longer add a line to the chat. Expand a command to see the reviewer’s reason. Blocked commands still show **Not run** and why.
@@ -17,6 +19,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 - If Molt closes unexpectedly while a command waits for your approval, the reopened chat says **Not run** and shows the command. After **Run once**, Molt saves the chat before the command starts, so a crash leaves an interruption note instead. If that save fails, the command doesn’t run.
 - Open a running command to follow the latest output, including progress bars and partial lines. “Preview truncated” appears when older output drops out of view.
 - Normal and error output now appear together in the order they arrive while a command runs, so new lines no longer land out of sight above earlier errors. When a command finishes, its progress bars show their last state instead of every step run together. **Copy** and the model still get the full output.
+- Each model call uses fewer tokens. The status line sent with it is about two thirds smaller: it keeps calls left, context size and any dollar budget, and leaves out token totals, prices and elapsed time. Molt still shows those to you.
 - Recheck the reviewed project path before launching a script, omit common credential variables from model-requested shells and retain the beginning and end of long command logs. Native reads, Git and checkpoints exclude more sensitive names and withhold detected private-key blocks.
 - **Plan** can now discover files with `find` or `rg --files`, search literal text with `rg`, inspect branches and recent Git history, and read selected lines from larger files. Unsupported requests and failed reads return guidance so the model can continue planning without running shell scripts.
 - **Full access** runs commands without individual approvals or reviewer calls after one explicit confirmation per chat. It includes flagged commands and works without Git. Checkpoints are optional. Model changes, forks and restarts reset access. API billing confirmations still apply.
@@ -24,6 +27,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 - Auto uses supported native reads when sharing is on and no Auto boundaries are set. Read-only branch queries such as `git branch --show-current` can go to the reviewer instead of asking you. Reviewer refusals are visible directly in chat.
 - Commands work in folders without Git even when checkpoints are enabled in Manual and Auto. Molt asks you to **Run once** without a checkpoint for each script.
 
+- Each finished turn now ends with one line that lists the tracked files its commands changed. Open it to see the diff. It appears only when the turn has a checkpoint, and new files are not covered. When a folder reaches its limit of eight checkpoints, ones that changed nothing are now dropped first.
 - Molt opens straight to your last chat, or to **Chat only** on first launch. **Open folder** is optional, and canceling it leaves your chat and draft in place.
 - Lighter desktop styling in both themes: regular-weight text, finer icons, quieter buttons and softer contrasts between navigation, messages and hints.
 - Drafts, messages and literal text now use bundled fallback fonts for Japanese and additional monochrome emoji, including 東京 and 🦀.

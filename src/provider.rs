@@ -146,8 +146,11 @@ type Pin = (
     Generation,
 );
 const CLAUDE: &[Pin] = &[
-    ("claude-sonnet-5-5", "Claude Sonnet 5.5", FULL, Current),
-    ("claude-opus-5-5", "Claude Opus 5.5", FULL, Current),
+    // Model::new uses the first pin as the default, even behind More models.
+    ("claude-sonnet-5-5", "Claude Sonnet 5.5", FULL, Earlier),
+    ("claude-sonnet-5-6", "Claude Sonnet 5.6", FULL, Current),
+    ("claude-opus-5-6", "Claude Opus 5.6", FULL, Current),
+    ("claude-opus-5-5", "Claude Opus 5.5", FULL, Earlier),
     ("claude-fable-5-2", "Claude Fable 5.2", FULL, Current),
     ("claude-haiku-5-5", "Claude Haiku 5.5", FULL, Current),
     ("claude-fable-5-1", "Claude Fable 5.1", FULL, Earlier),

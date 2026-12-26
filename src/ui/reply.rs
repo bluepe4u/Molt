@@ -209,6 +209,18 @@ pub(super) fn command_row(
     elapsed: Option<&std::time::Duration>,
     c: Palette,
 ) -> bool {
+    let time = elapsed.map(|t| format!("{:.1}s", t.as_secs_f32()));
+    let tips = ["Show command details", "Hide command details"];
+    disclosure(ui, label, time.as_deref(), None, tips, c)
+}
+fn disclosure(
+    ui: &mut Ui,
+    label: &str,
+    note: Option<&str>,
+    mark: Option<Icon>,
+    tips: [&str; 2],
+    c: Palette,
+) -> bool {
     let id = ui.id().with("command-open");
     let mut open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
     let (rect, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
@@ -217,21 +229,18 @@ pub(super) fn command_row(
     row_fill(ui, &hit, open);
     if hit
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(if open {
-            "Hide command details"
-        } else {
-            "Show command details"
-        })
+        .on_hover_text(tips[usize::from(open)])
         .clicked()
     {
         open = !open;
         ui.data_mut(|d| d.insert_temp(id, open));
     }
-    p.circle_stroke(
-        rect.left_center() + vec2(8., 0.),
-        4.,
-        Stroke::new(1_f32, c.faint),
-    );
+    let at = rect.left_center() + vec2(8., 0.);
+    if let Some(mark) = mark {
+        icon(p, at, mark, c.faint);
+    } else {
+        p.circle_stroke(at, 4., Stroke::new(1_f32, c.faint));
+    }
     icon(
         p,
         rect.right_center() - vec2(11., 0.),
@@ -239,15 +248,15 @@ pub(super) fn command_row(
         c.faint,
     );
     let mut right = rect.right() - 26.;
-    if let Some(t) = elapsed {
-        let time = p.text(
+    if let Some(note) = note {
+        let note = p.text(
             pos2(right, rect.center().y),
             Align2::RIGHT_CENTER,
-            format!("{:.1}s", t.as_secs_f32()),
+            note,
             FontId::proportional(12.),
             c.faint,
         );
-        right = time.left() - 12.;
+        right = note.left() - 12.;
     }
     line(
         p,
@@ -258,6 +267,65 @@ pub(super) fn command_row(
         c.muted,
     );
     open
+}
+
+/// What a finished turn changed: one line, with the diff inside it. `partial`
+/// means that a command of the turn may have changed more than the diff shows.
+/// Returns true when the person asks for Recovery.
+pub(super) fn turn_changes(
+    ui: &mut Ui,
+    turn: &crate::workbench::Turn,
+    partial: bool,
+    height: f32,
+    c: Palette,
+) -> bool {
+    let label = match turn.files.len() {
+        0 if partial => "No tracked file changes found".to_owned(),
+        0 => "No tracked files changed".to_owned(),
+        1 => format!("1 file changed · {}", turn.files[0]),
+        n => format!("{n} files changed · {}", turn.files.join(", ")),
+    };
+    let note = if partial {
+        "May be incomplete · new files not covered"
+    } else {
+        "New files not covered"
+    };
+    let tips = ["Show what this turn changed", "Hide what this turn changed"];
+    if !disclosure(ui, &label, Some(note), Some(Icon::File), tips, c) {
+        return false;
+    }
+    let mut recovery = false;
+    ScrollArea::vertical()
+        .id_salt("turn-changes")
+        .max_height(height)
+        // At the end of the chat, take new space rather than what little is left.
+        .min_scrolled_height(height)
+        .show_named(ui, "turn changes", |ui| {
+            let weak = |ui: &mut Ui, text: &str| {
+                ui.add(Label::new(RichText::new(text).size(12.).color(c.muted)).wrap());
+            };
+            if partial {
+                weak(
+                    ui,
+                    "Some changes may be missing: a command had no complete checkpoint, or newer ones replaced it.",
+                );
+            }
+            turn.show(ui);
+            if turn.clipped {
+                weak(ui, "Diff shortened. Recovery has the full text of each command’s changes.");
+            }
+            weak(
+                ui,
+                "Tracked text files, before and after this turn’s commands. New, hidden, binary and large files are not covered. Other edits made while a command ran are included.",
+            );
+            if !turn.files.is_empty() {
+                recovery = ui
+                    .small_button("Open Recovery")
+                    .on_hover_text("Compare or restore files, one command at a time")
+                    .clicked();
+            }
+        });
+    recovery
 }
 
 // Command text and process output never pass through the prose formatter.
