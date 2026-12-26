@@ -278,10 +278,10 @@ impl Session {
                     // Downgrade the live turn too, without enabling automatic reads.
                     self.turn = Some((self.model.clone(), Policy::Manual));
                     self.share_reads = false;
-                    self.transient(
-                        Role::Notice,
-                        "Auto review block limit reached. Switched to Manual.".into(),
-                    );
+                    // Only the person can choose Auto again. That starts a new run of
+                    // three, but never resets the chat's total.
+                    self.consecutive_blocks = 0;
+                    self.transient(Role::Notice, BLOCK_LIMIT.into());
                 }
                 self.after_output()
             }

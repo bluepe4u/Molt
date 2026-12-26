@@ -332,6 +332,79 @@ fn manual_after_three_consecutive_or_twenty_total_blocks() {
         );
     }
 }
+fn block(s: &mut Session) {
+    let job = judge(s, SCRIPT);
+    let next = s.receive(verdict(job, BLOCK)).unwrap();
+    assert!(!next.running_shell());
+    s.end("Stopped".into());
+}
+#[test]
+fn choosing_auto_again_restarts_the_run_of_three_but_not_the_total() {
+    let (dir, mut s) = auto();
+    let mut total = 0;
+    while total < 18 {
+        for i in 1..=3 {
+            block(&mut s);
+            total += 1;
+            let expected = if i == 3 { Policy::Manual } else { Policy::Auto };
+            assert!(s.policy == expected, "block {total}");
+        }
+        // The switch itself grants nothing: the next command needs the person.
+        let ask = s.submit("task".into(), None);
+        assert!(propose(&mut s, ask, SCRIPT).is_none());
+        assert!(!s.judging());
+        let call = s.review().unwrap().call;
+        assert!(!s.deny_with(call, "no").unwrap().running_shell());
+        s.end("Stopped".into());
+        s.policy = Policy::Auto;
+    }
+    block(&mut s);
+    assert!(s.policy == Policy::Auto);
+    block(&mut s);
+    assert!(s.policy == Policy::Manual);
+    // After 20, one block is enough, also after a restart.
+    for mut s in [reopen(&s), s] {
+        s.policy = Policy::Auto;
+        block(&mut s);
+        assert!(s.policy == Policy::Manual);
+    }
+    assert!(!dir.path().join("marker.txt").exists());
+}
+#[test]
+fn leaving_auto_early_does_not_restart_the_run_of_three() {
+    let (_dir, mut s) = auto();
+    block(&mut s);
+    block(&mut s);
+    s.policy = Policy::Manual;
+    s.policy = Policy::Auto;
+    block(&mut s);
+    assert!(s.policy == Policy::Manual);
+}
+#[test]
+fn restart_keeps_the_switch_to_manual_out_of_context_and_without_reasons() {
+    const NOTICE: &str = "Auto review block limit reached. Switched to Manual.";
+    let (_dir, mut s) = auto();
+    for _ in 0..3 {
+        block(&mut s);
+    }
+    let shown = |s: &Session| {
+        s.history
+            .iter()
+            .filter(|e| e.role == Role::Notice && e.text == NOTICE)
+            .count()
+    };
+    assert_eq!(shown(&s), 1);
+    // Twice, because the restored chat is saved again.
+    let again = reopen(&reopen(&s));
+    assert_eq!(shown(&again), 1);
+    assert!(again.policy == Policy::Manual);
+    assert!(again.review().is_none() && !again.judging());
+    assert_eq!(again.context_len(), s.context_len());
+    for s in [&s, &again] {
+        assert!(!s.preview("next").unwrap().contains(NOTICE));
+        assert!(!serde_json::to_string(s).unwrap().contains("out of scope"));
+    }
+}
 #[test]
 fn auto_reviews_share_the_disclosed_call_budget() {
     let (_dir, mut s) = auto();
