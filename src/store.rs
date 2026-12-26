@@ -46,6 +46,8 @@ fn backup(root: &Path, bytes: &[u8]) -> io::Result<()> {
 const MANUAL: &str = "sessions.manual.json";
 
 pub enum Task {
+    #[cfg(test)]
+    Pause(mpsc::Sender<()>, mpsc::Receiver<()>),
     Save(Snapshot),
     Flush(Arc<Snapshot>, mpsc::Sender<io::Result<()>>),
     Backup(Snapshot),
@@ -82,6 +84,14 @@ fn export(
 fn manage(root: &Path, task: Task) -> Result<(String, Vec<Chat>), String> {
     let path = root.join(MANUAL);
     let message = match task {
+        #[cfg(test)]
+        Task::Pause(started, resume) => {
+            started.send(()).unwrap();
+            resume
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            "Resumed".into()
+        }
         Task::Save(_) | Task::Flush(..) => unreachable!(),
         Task::Backup(snapshot) => {
             write_named(root, MANUAL, &snapshot).map_err(|e| e.to_string())?;
