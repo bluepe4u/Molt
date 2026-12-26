@@ -328,6 +328,33 @@ fn plain_folder_requires_run_once_even_in_auto_and_rechecks_before_launch() {
 }
 
 #[test]
+fn crash_recovery_records_a_waiting_review_without_restoring_it() {
+    let (ctx, mut app) = fixture();
+    let chat = &mut app.chats[0];
+    chat.session.submit("first".into(), None);
+    chat.session.receive(Ok(Reply::Model(Completion::shell(
+        "echo fixture".into(),
+        2,
+    ))));
+    let call = chat.session.review().unwrap().call;
+    chat.draft = "still typing".into();
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (store, _) = crate::store::Store::open(tmp.path(), ctx.clone()).unwrap();
+    store.finish(app.autosave(), |e| panic!("{e}"));
+    let (store, mut recovered) = crate::store::Store::open(tmp.path(), ctx).unwrap();
+    let saved = &mut recovered.chats[0];
+    assert_eq!(saved.draft, "still typing");
+    assert!(saved.session.review().is_none());
+    assert!(saved.session.approve(call).is_none());
+    let last = saved.session.history.last().unwrap();
+    assert_eq!(last.text, "Not run: echo fixture");
+    assert!(last.role == Role::Notice);
+    assert_eq!(saved.session.unanswered_message(), Some("first"));
+    store.finish(recovered, |e| panic!("{e}"));
+}
+
+#[test]
 fn crash_recovery_keeps_unsent_text_in_the_right_draft_without_authority() {
     let (ctx, mut app) = fixture();
     let id = app.active;
