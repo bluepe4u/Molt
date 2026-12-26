@@ -163,6 +163,7 @@ fn manage(root: &Path, task: Task) -> Result<(String, Vec<Chat>), String> {
             ));
         }
         Task::Forget => {
+            require_read_access(&path).map_err(|e| e.to_string())?;
             fs::remove_file(path).map_err(|e| e.to_string())?;
             "Manual backup removed.".into()
         }
@@ -193,8 +194,17 @@ fn require_regular(path: &Path) -> io::Result<()> {
         _ => Ok(()),
     }
 }
+// A writable directory can allow rename or removal even after we lose
+// read access to the snapshot. Leave such a file in place.
+fn require_read_access(path: &Path) -> io::Result<()> {
+    require_regular(path)?;
+    match File::open(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
 fn write_named(root: &Path, name: &str, saved: &Snapshot) -> io::Result<()> {
-    require_regular(&root.join(name))?;
+    require_read_access(&root.join(name))?;
     let mut tmp = staging_file(root)?;
     serde_json::to_writer(
         &mut tmp,
