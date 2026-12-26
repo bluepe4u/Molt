@@ -4,6 +4,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+- You can now choose **Claude Sonnet 5.6** and **Claude Opus 5.6** on the Claude Code plan and Anthropic API routes. On the plan route, the 5.5 versions are under **More models**. Existing chats and defaults stay the same.
 - Command output no longer flashes across the chat while a command runs and then collapses. It streams inside the command’s row, which stays closed until you open it. If you stop the command, the partial output stays in that row too, instead of filling the chat.
 - **Auto** asks you far less often. The separate reviewer now decides every script, including commits, installs, deletions and pushes that used to go straight to you. It is told to block risky steps unless your messages clearly ask for them. No second check stands behind it, so a wrong verdict can do damage. Failed reviews and folders that aren’t a Git root still ask you.
 - Commands approved in **Auto** no longer add a line to the chat. Expand a command to see the reviewer’s reason. Blocked commands still show **Not run** and why.
@@ -24,6 +25,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 - Auto uses supported native reads when sharing is on and no Auto boundaries are set. Read-only branch queries such as `git branch --show-current` can go to the reviewer instead of asking you. Reviewer refusals are visible directly in chat.
 - Commands work in folders without Git even when checkpoints are enabled in Manual and Auto. Molt asks you to **Run once** without a checkpoint for each script.
 
+- Each finished turn now ends with one line that lists the tracked files its commands changed. Open it to see the diff. It appears only when the turn has a checkpoint, and new files are not covered. When a folder reaches its limit of eight checkpoints, ones that changed nothing are now dropped first.
 - Molt opens straight to your last chat, or to **Chat only** on first launch. **Open folder** is optional, and canceling it leaves your chat and draft in place.
 - Lighter desktop styling in both themes: regular-weight text, finer icons, quieter buttons and softer contrasts between navigation, messages and hints.
 - Drafts, messages and literal text now use bundled fallback fonts for Japanese and additional monochrome emoji, including 東京 and 🦀.
