@@ -163,7 +163,6 @@ fn manage(root: &Path, task: Task) -> Result<(String, Vec<Chat>), String> {
             ));
         }
         Task::Forget => {
-            require_read_access(&path).map_err(|e| e.to_string())?;
             fs::remove_file(path).map_err(|e| e.to_string())?;
             "Manual backup removed.".into()
         }
@@ -204,17 +203,8 @@ fn require_regular(path: &Path) -> io::Result<()> {
         _ => Ok(()),
     }
 }
-// A writable directory can allow rename or removal even after we lose
-// read access to the snapshot. Leave such a file in place.
-fn require_read_access(path: &Path) -> io::Result<()> {
-    require_regular(path)?;
-    match File::open(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
-}
 fn write_named(root: &Path, name: &str, saved: &Snapshot) -> io::Result<()> {
-    require_read_access(&root.join(name))?;
+    require_regular(&root.join(name))?;
     let mut tmp = staging_file(root)?;
     serde_json::to_writer(
         &mut tmp,
@@ -328,10 +318,6 @@ impl Store {
             .map_err(|_| "Another window owns Molt storage. This window is temporary.")?;
         let lock = StorageLock(lock);
         let saved = load(root)?;
-        // An existing lock may still be writable in a read-only directory.
-        // Check the same operation a save needs, only after acquiring the lock.
-        tempfile::NamedTempFile::new_in(root)
-            .map_err(|e| format!("Cannot create a save file in Molt storage: {e}"))?;
         let (tx, rx) = mpsc::channel();
         let queued = Arc::new(AtomicUsize::new(0));
         let waiting = queued.clone();
@@ -550,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn unwritable_folder_refuses_saves_and_reopen_with_an_existing_lock_file() {
+    fn unwritable_folder_keeps_chats_and_recovers_without_reopening() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let old = snapshot(root, "original");
@@ -558,68 +544,120 @@ mod tests {
         manage(root, Task::Backup(old.clone())).unwrap();
         backup(root, &serde_json::to_vec(&old).unwrap()).unwrap();
         fs::write(root.join("session.lock"), b"keep").unwrap();
-        let before = contents(root);
-        let (store, _) = Store::open(root, Context::default()).unwrap();
+        let mut before = contents(root);
+
         allow_access(root, false);
         let denied = match File::create_new(root.join("probe")) {
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => e.to_string(),
             Err(e) => panic!("unexpected permission probe failure: {e}"),
             Ok(_) => {
                 allow_access(root, true);
-                eprintln!("SKIP: this account can still create files (e.g. root)");
+                writeln!(
+                    io::stderr(),
+                    "SKIP unwritable_folder: this account can still create files (e.g. root)"
+                )
+                .unwrap();
                 return;
             }
         };
 
+        // The existing lock is writable. Keep the loaded chats and the worker
+        // even though no new temporary file can be created yet.
+        let (store, saved) = Store::open(root, Context::default()).unwrap();
+        assert_eq!(saved.chats[0].draft, "original");
+        let unchanged = || {
+            // Windows prevents reading the lock file until the worker exits.
+            for name in ["sessions.json", MANUAL, BACKUP] {
+                assert_eq!(
+                    fs::read(root.join(name)).unwrap(),
+                    before[std::ffi::OsStr::new(name)]
+                );
+            }
+        };
+        let update = || store.updates.recv_timeout(Duration::from_secs(30)).unwrap();
         let new = snapshot(root, "unsaved");
-        let save = store.save_before_run(new.clone()).recv().unwrap();
-        let manual = manage(root, Task::Backup(new.clone()));
+        assert!(store.save(new.clone()));
+        assert!(matches!(update(), Update::SaveFailed(e) if e.contains(&denied)));
+        unchanged();
+        let ack = store.save_before_run(new.clone()).recv().unwrap();
+        assert!(ack.unwrap_err().to_string().contains(&denied));
+        unchanged();
+        assert!(store.queue(Task::Backup(new)));
+        assert!(matches!(update(), Update::Finished(Err(e)) if e.contains(&denied)));
+        unchanged();
+
+        allow_access(root, true);
+        assert!(store.save(snapshot(root, "latest")));
+        assert!(matches!(update(), Update::Recovered));
+        assert_eq!(load(root).unwrap().chats[0].draft, "latest");
+
+        // Finish consumes the store. Deny creation again and decline retry.
+        before.insert(
+            "sessions.json".into(),
+            fs::read(root.join("sessions.json")).unwrap(),
+        );
+        allow_access(root, false);
         let mut failure = None;
-        store.finish(new, |error| {
+        store.finish(snapshot(root, "final"), |error| {
             failure = Some(error.to_owned());
             false
         });
-        // The lock file is still writable even though new snapshots cannot be created.
-        let reopen = Store::open(root, Context::default());
         allow_access(root, true);
-        assert_eq!(contents(root), before);
-        assert!(save.unwrap_err().to_string().contains(&denied));
-        assert!(manual.is_err_and(|e| e.contains(&denied)));
         assert!(failure.is_some_and(|e| e.contains(&denied)));
-        assert!(reopen.is_err_and(|e| e.contains(&denied)));
+        assert_eq!(contents(root), before);
     }
 
     #[test]
-    fn cannot_replace_or_remove_a_snapshot_after_losing_read_access() {
+    fn unreadable_sessions_prevent_opening_and_are_left_intact() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let old = snapshot(root, "original");
-        let new = snapshot(root, "replacement");
-        write(root, &old).unwrap();
-        manage(root, Task::Backup(old)).unwrap();
+        write(root, &snapshot(root, "original")).unwrap();
+        fs::write(root.join("session.lock"), b"keep").unwrap();
         let before = contents(root);
-        for name in ["sessions.json", MANUAL] {
-            let path = root.join(name);
-            allow_access(&path, false);
-            match File::open(&path) {
-                Err(e) => assert_eq!(e.kind(), io::ErrorKind::PermissionDenied),
-                Ok(_) => {
-                    allow_access(&path, true);
-                    eprintln!("SKIP: this account can still read protected files (e.g. root)");
-                    return;
-                }
+        let path = root.join("sessions.json");
+        allow_access(&path, false);
+        let denied = match fs::read(&path) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => e.to_string(),
+            Err(e) => panic!("unexpected read probe failure: {e}"),
+            Ok(_) => {
+                allow_access(&path, true);
+                writeln!(io::stderr(), "SKIP unreadable_sessions: this account can still read protected files (e.g. root)").unwrap();
+                return;
             }
-        }
-
-        let save = write(root, &new);
-        let forget = manage(root, Task::Forget);
-        let manual = manage(root, Task::Backup(new));
-        for name in ["sessions.json", MANUAL] {
-            allow_access(&root.join(name), true);
-        }
-        assert_eq!(save.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-        assert!(forget.is_err() && manual.is_err());
+        };
+        let opened = Store::open(root, Context::default());
+        allow_access(&path, true);
+        assert!(opened.is_err_and(|e| e.contains(&denied)));
         assert_eq!(contents(root), before);
+    }
+
+    #[test]
+    fn publishing_replaces_sessions_and_manual_backup_without_writing_in_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let save_both = |draft| {
+            let saved = snapshot(root, draft);
+            write(root, &saved).unwrap();
+            manage(root, Task::Backup(saved)).unwrap();
+        };
+        save_both("first");
+        let original = contents(root);
+        // An in-place copy after a successful sync also changes these links.
+        for name in ["sessions.json", MANUAL] {
+            fs::hard_link(root.join(name), root.join(format!("{name}.old"))).unwrap();
+        }
+        save_both("second");
+        for name in ["sessions.json", MANUAL] {
+            let previous = &original[std::ffi::OsStr::new(name)];
+            assert_eq!(
+                &fs::read(root.join(format!("{name}.old"))).unwrap(),
+                previous
+            );
+            let bytes = fs::read(root.join(name)).unwrap();
+            assert_ne!(&bytes, previous);
+            let saved: Versioned<Snapshot> = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(saved.data.chats[0].draft, "second");
+        }
     }
 
     #[test]
