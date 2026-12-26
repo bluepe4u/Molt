@@ -97,7 +97,7 @@ git clone --depth 1 --branch v4.1.0 https://github.com/harbor-framework/terminal
 
 Start the relay with one run name per task and harness. Its own instructions are at the top of `bench/gateway.py`. Pass `--allow-host host.docker.internal`: Molt does not need it, but Codex and Freehand do. The relay picks new ports at every start and prints them, so take each run's port from those lines.
 
-Before entering the key, check in the OpenAI project's settings that the default service tier is standard. Molt and Codex do not name a tier in their requests, so a project set to priority would bill the first calls at a higher price.
+The relay asks for the default service tier when a request names none, whatever the OpenAI project's settings say, and refuses any other tier. So never give Codex a fast mode or another service tier: its calls would be refused.
 
 For each task, set `TASK` and the three ports, and start these three together in Bash:
 
@@ -121,9 +121,11 @@ wait
 
 The key above is a placeholder, because Codex insists on one. The relay drops it and adds the real key itself. Never put the real key in the environment.
 
+Molt's runner also saves every request it makes, byte for byte, in the trial's `agent/molt/requests/` folder. Molt lets the model edit its own working context, and `history.json` shows the whole conversation, not what an edit left in it. Only these files show what each call was given, so keep them after a paid run.
+
 Freehand gets no effort option, because Harbor 0.31.0 refuses it for that adapter. Its default is already `high`.
 
-Molt and Freehand have each finished the rehearsal task this way, through Harbor and the relay, against a fake OpenAI server on Linux. Codex 0.180.0 has only been tried through the relay, not through Harbor. Try it once before the live run.
+All three have finished the rehearsal task this way, through Harbor and the relay, against a fake OpenAI server on Linux. Codex 0.180.0 was already in the container's image there. In the pilot, Harbor installs it in each container over the network, which has not been tried.
 
 On Linux, containers cannot reach the computer's loopback address, so the relay needs another way in there. The pilot computer is a Mac.
 

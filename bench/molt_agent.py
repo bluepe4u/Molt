@@ -132,6 +132,7 @@ class StandIn(BaseHTTPRequestHandler):
     """Answers with two commands and then a final message. It checks what Molt sends."""
 
     problems: list[str] = []
+    bodies: list[bytes] = []
     calls = 0
     fail_with = None
 
@@ -141,7 +142,9 @@ class StandIn(BaseHTTPRequestHandler):
     def do_POST(self):
         cls = type(self)
         step, cls.calls = cls.calls, cls.calls + 1
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        cls.bodies.append(raw)
+        body = json.loads(raw)
         outputs = [i["output"] for i in body["input"] if i.get("type") == "function_call_output"]
         expected = {
             "the path": self.path == "/v1/responses",
@@ -190,7 +193,7 @@ def host_address():
 def rehearse(binary, fail_with=None):
     host, listen = host_address()
     server = ThreadingHTTPServer((listen, 0), StandIn)
-    StandIn.problems, StandIn.calls, StandIn.fail_with = [], 0, fail_with
+    StandIn.problems, StandIn.bodies, StandIn.calls, StandIn.fail_with = [], [], 0, fail_with
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory() as folder:
         for name, text in TASK.items():
@@ -210,6 +213,9 @@ def rehearse(binary, fail_with=None):
         )  # fmt: skip
         server.shutdown()
         trials = [json.loads(p.read_text()) for p in Path(folder, "jobs").glob("*/*/result.json")]
+        saved = sorted(Path(folder, "jobs").glob("*/*/agent/molt/requests/*.http"))
+        if [p.read_bytes().partition(b"\r\n\r\n")[2] for p in saved] != StandIn.bodies:
+            StandIn.problems.append("the saved requests differ from the received ones")
     if done.returncode or len(trials) != 1:
         sys.exit(f"Harbor did not finish the rehearsal.\n{done.stdout}\n{done.stderr}")
     return trials[0], StandIn.calls, StandIn.problems
@@ -239,10 +245,10 @@ def main():
         == (300, 120, 30) and agent["metadata"]["status"] == "answered"
     )  # fmt: skip
 
-    trial, calls, _ = rehearse(binary, fail_with=429)
+    trial, calls, problems = rehearse(binary, fail_with=429)
     error = (trial["exception_info"] or {}).get("exception_type")
     print(f"A refused call: {calls} request, recorded as {error}")
-    if not passed or (calls, error) != (1, "ApiError"):
+    if not passed or problems or (calls, error) != (1, "ApiError"):
         sys.exit("Rehearsal failed.")
     print("Rehearsal passed. No live model was used.")
 
