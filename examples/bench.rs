@@ -8,7 +8,7 @@ use serde_json::json;
 use std::{
     error::Error,
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     net::{Ipv4Addr, Shutdown, TcpListener, TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
@@ -85,18 +85,40 @@ fn copy(mut from: TcpStream, mut to: TcpStream) {
     let _ = to.shutdown(Shutdown::Write);
 }
 
+/// Saves the bytes before it passes them on, so a call that cannot be saved is not made.
+fn copy_and_save(mut from: TcpStream, mut to: TcpStream, mut file: fs::File) -> io::Result<()> {
+    let mut buffer = [0; 16 * 1024];
+    loop {
+        let n = from.read(&mut buffer)?;
+        if n == 0 {
+            return to.shutdown(Shutdown::Write);
+        }
+        if let Err(error) = file.write_all(&buffer[..n]) {
+            let _ = to.shutdown(Shutdown::Both);
+            return Err(error);
+        }
+        to.write_all(&buffer[..n])?;
+    }
+}
+
 /// Molt only calls loopback, and the relay listens on the benchmark host. Carry bytes
 /// between them on the same port number, so that the Host header stays correct.
-fn tunnel(host: String, port: u16) -> io::Result<()> {
+///
+/// Molt opens one connection per model call. Each call goes to its own numbered file,
+/// because the history does not show what the model removed from its context.
+fn tunnel(host: String, port: u16, requests: PathBuf) -> io::Result<()> {
     drop(connect(&host, port)?);
+    fs::create_dir_all(&requests)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     thread::spawn(move || {
-        for client in listener.incoming().flatten() {
+        for (index, client) in listener.incoming().flatten().enumerate() {
             let host = host.clone();
+            let path = requests.join(format!("{:03}.http", index + 1));
             thread::spawn(move || -> io::Result<()> {
+                let file = fs::File::create_new(path)?;
                 let relay = connect(&host, port)?;
                 let (reader, writer) = (client.try_clone()?, relay.try_clone()?);
-                let upload = thread::spawn(move || copy(reader, writer));
+                let upload = thread::spawn(move || copy_and_save(reader, writer, file));
                 copy(relay, client);
                 let _ = upload.join();
                 Ok(())
@@ -154,7 +176,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut limits = Limits::for_turn(&session.model, session.policy);
     limits.max_calls = args.max_calls.unwrap_or(limits.max_calls);
     fs::create_dir_all(&args.logs)?;
-    tunnel(args.host.clone(), args.port)
+    tunnel(args.host.clone(), args.port, args.logs.join("requests"))
         .map_err(|e| format!("Cannot reach the relay at {}:{}: {e}", args.host, args.port))?;
 
     let stop = AtomicBool::new(false);

@@ -121,6 +121,8 @@ wait
 
 The key above is a placeholder, because Codex insists on one. The relay drops it and adds the real key itself. Never put the real key in the environment.
 
+Molt's runner also saves every request it makes, byte for byte, in the trial's `agent/molt/requests/` folder. Molt lets the model edit its own working context, and `history.json` shows the whole conversation, not what an edit left in it. Only these files show what each call was given, so keep them after a paid run.
+
 Freehand gets no effort option, because Harbor 0.31.0 refuses it for that adapter. Its default is already `high`.
 
 Molt and Freehand have each finished the rehearsal task this way, through Harbor and the relay, against a fake OpenAI server on Linux. Codex 0.180.0 has only been tried through the relay, not through Harbor. Try it once before the live run.
