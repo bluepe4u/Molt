@@ -1927,7 +1927,23 @@ fn open_command_row_shows_the_newest_line_and_the_last_progress_state() {
         w.settle();
         let shown = output(&w.render(vec![]), "BAR-83").unwrap().0;
         assert_eq!(shown, format!("exit status: 0\n{live}"));
-        // Only the picture changes, not the record.
+        // Only the picture changes, not the record or what Copy gives.
+        let label = bounds(&w.render(vec![]), "Output");
+        let pos = label.right_center() + vec2(25., 0.);
+        w.render(vec![Event::PointerMoved(pos)]);
+        let copied = [true, false].into_iter().any(|pressed| {
+            let out = w.render(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+            out.platform_output
+                .commands
+                .iter()
+                .any(|c| matches!(c, OutputCommand::CopyText(t) if *t == saved))
+        });
+        assert!(copied);
         assert!(w.app.session().history.iter().any(|e| e.text == saved));
     }
 }

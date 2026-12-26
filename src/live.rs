@@ -12,8 +12,9 @@ const MAX_PREVIEW: usize = 64 * 1024;
 // Progress must leave room for the final response even if it is clipped.
 const MAX_PROGRESS: usize = MAX_PREVIEW / 4;
 // An unfinished line up to this long may stay below newer output from the other
-// stream. It wraps to less than the command box, so both remain in view.
-const MAX_PINNED: usize = 1024;
+// stream. It wraps to less than the command box even in the smallest window, so
+// both remain in view.
+const MAX_PINNED: usize = 512;
 
 #[derive(Default, Clone)]
 pub(crate) struct Preview {
