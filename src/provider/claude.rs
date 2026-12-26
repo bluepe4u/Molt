@@ -105,7 +105,7 @@ fn subscription(raw: &str, success: bool) -> Result<Option<&'static str>, String
         subscription_type: Option<String>,
         api_key_source: Option<String>,
     }
-    let s: Status = serde_json::from_str(raw).map_err(|_| CHECK)?;
+    let Object(s): Object<Status> = serde_json::from_str(raw).map_err(|_| CHECK)?;
     if !s.logged_in && s.auth_method == "none" {
         return Ok(None);
     }
@@ -273,7 +273,7 @@ fn parse(raw: &str, model: &str, structured: bool) -> Result<Completion, String>
         }
         match event["type"].as_str().ok_or(INVALID)? {
             "rate_limit_event" => {
-                if let Some(limit) = Limit::from_event(&event) {
+                if let Some(limit) = Limit::from_event(&event).map_err(|_| INVALID)? {
                     limits.push(limit);
                 }
             }
@@ -359,6 +359,7 @@ fn parse(raw: &str, model: &str, structured: bool) -> Result<Completion, String>
                 if structured {
                     #[derive(Deserialize)]
                     struct ResultFrame {
+                        #[serde(deserialize_with = "object")]
                         structured_output: Decision,
                     }
                     if c.stop_reason.as_deref() != Some("tool_use")

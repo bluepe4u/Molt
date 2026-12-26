@@ -27,8 +27,8 @@ pub(super) fn replay(
 #[derive(Deserialize)]
 struct Frame {
     status: String,
-    output: Vec<Item>,
-    usage: Option<Counts>,
+    output: Vec<Object<Item>>,
+    usage: Option<Object<Counts>>,
     error: Option<Value>,
     refusal: Option<Value>,
     incomplete_details: Option<Value>,
@@ -37,8 +37,8 @@ struct Frame {
 struct Counts {
     input_tokens: u64,
     output_tokens: u64,
-    input_tokens_details: Option<InputDetails>,
-    output_tokens_details: Option<OutputDetails>,
+    input_tokens_details: Option<Object<InputDetails>>,
+    output_tokens_details: Option<Object<OutputDetails>>,
 }
 #[derive(Deserialize)]
 struct InputDetails {
@@ -66,7 +66,7 @@ enum Item {
         phase: Option<String>,
         role: String,
         status: String,
-        content: Vec<Part>,
+        content: Vec<Object<Part>>,
     },
 }
 #[derive(Deserialize)]
@@ -87,7 +87,8 @@ pub(super) fn parse(model: &Model, text: &str) -> Result<Completion, String> {
     let mut reasoning = vec![];
     let mut items = data.output.into_iter();
     let mut reply = loop {
-        match items.next().ok_or(INVALID)? {
+        let Object(item) = items.next().ok_or(INVALID)?;
+        match item {
             Item::Reasoning { encrypted_content } => {
                 if let Some(blob) = encrypted_content {
                     reasoning
@@ -115,18 +116,22 @@ pub(super) fn parse(model: &Model, text: &str) -> Result<Completion, String> {
                 status,
                 content,
             } if role == "assistant" && status == "completed" => {
-                if content.iter().any(|p| p.kind != "output_text") {
+                if content.iter().any(|Object(p)| p.kind != "output_text") {
                     return Err(INVALID.into());
                 }
                 match phase.as_deref() {
                     Some("commentary")
                         if !content.is_empty()
-                            && content.iter().any(|p| !p.text.trim().is_empty()) =>
+                            && content.iter().any(|Object(p)| !p.text.trim().is_empty()) =>
                     {
                         continue;
                     }
                     // Some models send unlabelled text before a call.
-                    None if matches!(items.as_slice().last(), Some(Item::FunctionCall { .. })) => {
+                    None if matches!(
+                        items.as_slice().last(),
+                        Some(Object(Item::FunctionCall { .. }))
+                    ) =>
+                    {
                         continue;
                     }
                     Some("final_answer") | None => (),
@@ -135,7 +140,7 @@ pub(super) fn parse(model: &Model, text: &str) -> Result<Completion, String> {
                 break Completion::answer(
                     content
                         .into_iter()
-                        .map(|p| p.text)
+                        .map(|Object(p)| p.text)
                         .collect::<Vec<_>>()
                         .join("\n"),
                 )?;
@@ -146,7 +151,7 @@ pub(super) fn parse(model: &Model, text: &str) -> Result<Completion, String> {
     if items.next().is_some() {
         return Err(INVALID.into());
     }
-    let Some(u) = data.usage else {
+    let Some(Object(u)) = data.usage else {
         // A compact ChatGPT completion may omit usage. Leave it unpriced;
         // never infer counts from the preview or relax API/tool validation.
         if model.provider == Provider::OpenAI && matches!(reply.intent, Intent::Answer) {
@@ -157,8 +162,10 @@ pub(super) fn parse(model: &Model, text: &str) -> Result<Completion, String> {
     reply.usage = Usage::inclusive(
         u.input_tokens,
         u.output_tokens,
-        u.input_tokens_details.map_or(0, |d| d.cached_tokens),
-        u.output_tokens_details.and_then(|d| d.reasoning_tokens),
+        u.input_tokens_details
+            .map_or(0, |Object(d)| d.cached_tokens),
+        u.output_tokens_details
+            .and_then(|Object(d)| d.reasoning_tokens),
     )?;
     Ok(reply)
 }

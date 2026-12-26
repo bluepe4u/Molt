@@ -310,6 +310,31 @@ impl Model {
     }
 }
 
+// Derived structs and tagged enums also accept positional arrays. Require
+// named fields on the wire, passing the original map through so duplicate
+// fields are still visible to the inner deserializer.
+fn object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    struct Named<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Named<T> {
+        type Value = T;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a JSON object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+    d.deserialize_map(Named(std::marker::PhantomData))
+}
+
+// Apply the same check to a top-level value or an element of Vec or Option.
+struct Object<T>(T);
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        object(d).map(Self)
+    }
+}
+
 #[derive(Deserialize, Default, Debug)]
 #[serde(default)]
 pub struct Usage {
@@ -354,17 +379,24 @@ pub struct Limit {
     pub observed_at: u64,
 }
 impl Limit {
-    fn from_event(event: &Value) -> Option<Self> {
-        let mut info: Self = serde_json::from_value(event["rate_limit_info"].clone()).ok()?;
+    fn from_event(event: &Value) -> serde_json::Result<Option<Self>> {
+        let raw = &event["rate_limit_info"];
+        // Keep missing or unusable quota reports optional. A positional
+        // array in place of the report invalidates the enclosing reply.
+        let mut info = match serde_json::from_value::<Object<Self>>(raw.clone()) {
+            Ok(Object(info)) => info,
+            Err(e) if raw.is_array() => return Err(e),
+            Err(_) => return Ok(None),
+        };
         if info.status.trim().is_empty()
             || info.status.len() > 80
             || info.rate_limit_type.as_ref().is_some_and(|s| s.len() > 80)
         {
-            return None;
+            return Ok(None);
         }
         info.observed_at = crate::now();
         info.utilization = info.utilization.filter(|v| (0.0..=1.0).contains(v));
-        Some(info)
+        Ok(Some(info))
     }
     pub fn age_label(&self, now: u64) -> String {
         if self.resets_at.is_some_and(|at| at <= now) {
@@ -427,7 +459,7 @@ pub struct Completion {
     is_error: bool,
     stop_reason: Option<String>,
     pub result: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "object")]
     pub usage: Usage,
     pub total_cost_usd: Option<f64>,
     #[serde(rename = "modelUsage")]
@@ -482,7 +514,7 @@ impl Completion {
             let event: Value = serde_json::from_str(line).map_err(|_| invalid)?;
             match event["type"].as_str().ok_or(invalid)? {
                 "rate_limit_event" => {
-                    if let Some(info) = Limit::from_event(&event) {
+                    if let Some(info) = Limit::from_event(&event).map_err(|_| invalid)? {
                         limits.push(info);
                     }
                 }
@@ -809,7 +841,13 @@ mod tests {
         info.observed_at = 0;
         assert!(info.recent_utilization(50).is_none());
         let invalid = json!({"rate_limit_info":{"status":"allowed","utilization":50.0}});
-        assert!(Limit::from_event(&invalid).unwrap().utilization.is_none());
+        assert!(
+            Limit::from_event(&invalid)
+                .unwrap()
+                .unwrap()
+                .utilization
+                .is_none()
+        );
     }
     #[test]
     fn limits_are_optional_and_not_a_final_answer() {
