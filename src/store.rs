@@ -401,6 +401,91 @@ mod tests {
         agent::{Completion, Policy, Reply},
         provider::Provider,
     };
+    fn snapshot(root: &Path, draft: &str) -> Snapshot {
+        let mut chat = Chat::new(root.into());
+        chat.draft = draft.into();
+        Snapshot {
+            chats: vec![chat],
+            ..Default::default()
+        }
+    }
+
+    fn contents(root: &Path) -> std::collections::BTreeMap<std::ffi::OsString, Vec<u8>> {
+        fs::read_dir(root)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (entry.file_name(), fs::read(entry.path()).unwrap())
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn allow_creation(root: &Path, allow: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if allow { 0o700 } else { 0o500 };
+        fs::set_permissions(root, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn allow_creation(root: &Path, allow: bool) {
+        // Deny adding files in just this disposable directory. The read-only
+        // attribute on a Windows directory doesn't prevent file creation.
+        let args = if allow {
+            ["/remove:d", "*S-1-1-0"]
+        } else {
+            ["/deny", "*S-1-1-0:(WD)"]
+        };
+        assert!(
+            std::process::Command::new("icacls")
+                .arg(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    #[test]
+    fn unwritable_folder_refuses_saves_and_reopen_with_an_existing_lock_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let old = snapshot(root, "original");
+        write(root, &old).unwrap();
+        manage(root, Task::Backup(old.clone())).unwrap();
+        backup(root, &serde_json::to_vec(&old).unwrap()).unwrap();
+        fs::write(root.join("session.lock"), b"keep").unwrap();
+        let before = contents(root);
+        let (store, _) = Store::open(root, Context::default()).unwrap();
+        allow_creation(root, false);
+        let denied = match File::create_new(root.join("probe")) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => e.to_string(),
+            Err(e) => panic!("unexpected permission probe failure: {e}"),
+            Ok(_) => {
+                allow_creation(root, true);
+                eprintln!("SKIP: this account can still create files (e.g. root)");
+                return;
+            }
+        };
+
+        let new = snapshot(root, "unsaved");
+        let save = store.save_before_run(new.clone()).recv().unwrap();
+        let manual = manage(root, Task::Backup(new.clone()));
+        let mut failure = None;
+        store.finish(new, |error| {
+            failure = Some(error.to_owned());
+            false
+        });
+        // The lock file is still writable even though new snapshots cannot be created.
+        let reopen = Store::open(root, Context::default());
+        allow_creation(root, true);
+        assert_eq!(contents(root), before);
+        assert!(save.unwrap_err().to_string().contains(&denied));
+        assert!(manual.is_err_and(|e| e.contains(&denied)));
+        assert!(failure.is_some_and(|e| e.contains(&denied)));
+        assert!(reopen.is_err_and(|e| e.contains(&denied)));
+    }
+
     #[test]
     fn old_modes_and_preferences_never_expand_project_access() {
         let tmp = tempfile::tempdir().unwrap();
