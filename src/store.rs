@@ -33,14 +33,18 @@ struct Versioned<T> {
     data: T,
 }
 
+#[cfg(not(test))]
+fn staging_file(root: &Path) -> io::Result<tempfile::NamedTempFile> {
+    tempfile::NamedTempFile::new_in(root)
+}
+#[cfg(test)]
+use tests::staging_file;
+
 fn backup(root: &Path, bytes: &[u8]) -> io::Result<()> {
     let path = root.join(BACKUP);
-    let mut tmp = tempfile::NamedTempFile::new_in(root)?;
-    let file = tmp.as_file_mut();
-    #[cfg(test)]
-    let file = &mut tests::Staged::new(root, file);
-    file.write_all(bytes)?;
-    file.sync_all()?;
+    let mut tmp = staging_file(root)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
     match tmp.persist_noclobber(&path) {
         Ok(_) => Ok(()),
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists && fs::read(&path)? == bytes => {
@@ -191,18 +195,15 @@ fn require_regular(path: &Path) -> io::Result<()> {
 }
 fn write_named(root: &Path, name: &str, saved: &Snapshot) -> io::Result<()> {
     require_regular(&root.join(name))?;
-    let mut tmp = tempfile::NamedTempFile::new_in(root)?;
-    let file = tmp.as_file_mut();
-    #[cfg(test)]
-    let file = &mut tests::Staged::new(root, file);
+    let mut tmp = staging_file(root)?;
     serde_json::to_writer(
-        &mut *file,
+        &mut tmp,
         &Versioned {
             schema: SCHEMA,
             data: saved,
         },
     )?;
-    file.sync_all()?;
+    tmp.as_file().sync_all()?;
     tmp.persist(root.join(name))?;
     Ok(())
 }
@@ -415,10 +416,11 @@ mod tests {
 
     // One shot per disposable profile. The test and its storage worker share
     // this map, but no lock is held during I/O or while a child is paused.
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
     enum Point {
         Byte(usize),
         Sync,
+        Synced,
     }
     type Fault = (Point, fn() -> io::Result<()>);
     static FAULTS: Mutex<BTreeMap<PathBuf, Fault>> = Mutex::new(BTreeMap::new());
@@ -431,28 +433,34 @@ mod tests {
         );
     }
 
-    pub(super) struct Staged<'a> {
-        file: &'a mut File,
+    pub(super) struct Staged {
+        file: File,
         fault: Option<Fault>,
     }
 
-    impl<'a> Staged<'a> {
-        pub(super) fn new(root: &Path, file: &'a mut File) -> Self {
-            Self {
-                file,
-                fault: FAULTS.lock().unwrap().remove(root),
-            }
-        }
+    pub(super) fn staging_file(root: &Path) -> io::Result<tempfile::NamedTempFile<Staged>> {
+        let (file, path) = tempfile::NamedTempFile::new_in(root)?.into_parts();
+        let fault = FAULTS.lock().unwrap().remove(root);
+        Ok(tempfile::NamedTempFile::from_parts(
+            Staged { file, fault },
+            path,
+        ))
+    }
 
+    impl Staged {
         pub(super) fn sync_all(&self) -> io::Result<()> {
             if let Some((Point::Sync, action)) = self.fault {
                 action()?;
             }
-            self.file.sync_all()
+            self.file.sync_all()?;
+            if let Some((Point::Synced, action)) = self.fault {
+                action()?;
+            }
+            Ok(())
         }
     }
 
-    impl Write for Staged<'_> {
+    impl Write for Staged {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             if let Some((Point::Byte(left), action)) = &mut self.fault {
                 if *left == 0 {
@@ -479,7 +487,7 @@ mod tests {
         }
     }
 
-    fn contents(root: &Path) -> std::collections::BTreeMap<std::ffi::OsString, Vec<u8>> {
+    fn contents(root: &Path) -> BTreeMap<std::ffi::OsString, Vec<u8>> {
         fs::read_dir(root)
             .unwrap()
             .map(|entry| {
@@ -612,6 +620,158 @@ mod tests {
             store.finish(new, |e| panic!("{e}"));
             assert_eq!(fs::read(root.join(BACKUP)).unwrap(), legacy);
         }
+    }
+
+    #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+    enum Stop {
+        Migration(Point),
+        Save(Point),
+        Manual(Point),
+        Committed,
+    }
+
+    // Signal the exact boundary on a pipe. The parent either kills us here
+    // or closes stdin on failure, so no sleeping or orphaned writer is needed.
+    fn pause() -> io::Result<()> {
+        writeln!(io::stdout(), "writer paused")?;
+        io::stdout().flush()?;
+        let mut line = String::new();
+        io::stdin().read_line(&mut line)?;
+        panic!("parent exited without killing the writer")
+    }
+
+    fn writer_child(root: &Path, stop: Stop) {
+        if let Stop::Migration(point) = stop {
+            inject(root, point, pause);
+        }
+        let (store, mut saved) = Store::open(root, Context::default()).unwrap();
+        for draft in ["first", "second", "committed 🦀"] {
+            saved.chats[0].draft = draft.into();
+            store
+                .save_before_run(saved.clone())
+                .recv()
+                .unwrap()
+                .unwrap();
+        }
+        saved.chats[0].draft = "in flight".repeat(1024);
+        match stop {
+            Stop::Migration(_) => panic!("missed migration"),
+            Stop::Committed => pause().unwrap(),
+            Stop::Save(point) => {
+                inject(root, point, pause);
+                store.save_before_run(saved).recv().unwrap().unwrap();
+            }
+            Stop::Manual(point) => {
+                inject(root, point, pause);
+                assert!(store.queue(Task::Backup(saved)));
+                store.updates.recv().unwrap();
+            }
+        }
+        panic!("missed {stop:?}");
+    }
+
+    const CHILD: &str = "MOLT_STORE_TEST_CHILD";
+
+    fn kill_writer(stop: Stop) {
+        use std::{
+            io::BufRead,
+            process::{Command, Stdio},
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut old = snapshot(root, "legacy");
+        let session = &mut old.chats[0].session;
+        session.submit("fixture".into(), None);
+        session.receive(Ok(Reply::Model(Completion::shell(
+            "echo fixture".into(),
+            2,
+        ))));
+        assert!(session.review().is_some());
+        let legacy = serde_json::to_vec(&old).unwrap();
+        fs::write(root.join("sessions.json"), &legacy).unwrap();
+        fs::write(root.join("session.lock"), b"do not truncate").unwrap();
+        manage(root, Task::Backup(old.clone())).unwrap();
+        let mut expected = contents(root);
+        if !matches!(stop, Stop::Migration(_)) {
+            old.chats[0].draft = "committed 🦀".into();
+            expected.insert(BACKUP.into(), legacy.clone());
+            let bytes = serde_json::to_vec(&Versioned {
+                schema: SCHEMA,
+                data: &old,
+            })
+            .unwrap();
+            expected.insert("sessions.json".into(), bytes);
+        }
+
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "store::tests::killed_saves", "--nocapture"])
+            .env(CHILD, serde_json::to_string(&(root, stop)).unwrap())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = io::BufReader::new(child.stdout.take().unwrap());
+        if !output
+            .lines()
+            .any(|line| line.unwrap().ends_with("writer paused"))
+        {
+            panic!("{stop:?} not reached: {:?}", child.wait());
+        }
+        // In particular, opening during migration must not even try to load
+        // the legacy profile (that would publish a backup behind the owner's back).
+        let second = Store::open(root, Context::default());
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+        assert!(second.is_err_and(|e| e.contains("Another window owns Molt storage")));
+
+        let mut files = contents(root);
+        for (name, bytes) in expected {
+            assert_eq!(files.remove(&name).unwrap(), bytes, "{stop:?}: {name:?}");
+        }
+        let sizes: Vec<_> = files.values().map(Vec::len).collect();
+        eprintln!(
+            "{stop:?}: {} temporary file(s), sizes in bytes {sizes:?}",
+            files.len()
+        );
+        if matches!(stop, Stop::Committed) {
+            assert!(files.is_empty());
+        }
+        let (store, mut reopened) = Store::open(root, Context::default()).unwrap();
+        assert_eq!(reopened.chats[0].draft, old.chats[0].draft);
+        let session = &mut reopened.chats[0].session;
+        assert_eq!(session.history[0].text, "fixture");
+        assert!(session.review().is_none() && session.approve(1).is_none());
+        assert_eq!(fs::read(root.join(BACKUP)).unwrap(), legacy);
+        store.finish(reopened, |e| panic!("{e}"));
+        for (name, bytes) in files {
+            assert_eq!(fs::read(root.join(name)).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn killed_saves() {
+        if let Ok(args) = std::env::var(CHILD) {
+            let (root, stop): (PathBuf, Stop) = serde_json::from_str(&args).unwrap();
+            return writer_child(&root, stop);
+        }
+        for point in [
+            Point::Byte(0),
+            Point::Byte(1),
+            Point::Byte(37),
+            Point::Byte(512),
+            Point::Sync,
+            Point::Synced,
+        ] {
+            kill_writer(Stop::Save(point));
+            kill_writer(Stop::Manual(point));
+            kill_writer(Stop::Migration(point));
+        }
+    }
+
+    #[test]
+    fn second_window_cannot_write_until_the_owner_dies() {
+        kill_writer(Stop::Committed);
     }
 
     #[test]
