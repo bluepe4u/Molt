@@ -142,6 +142,14 @@ fn positional_arrays_cannot_supply_a_decision_or_usage() {
 }
 
 #[test]
+fn positional_rate_limit_info_invalidates_the_reply() {
+    let info = r#"{"status":"allowed","rateLimitType":"five_hour","utilization":0.4}"#;
+    let bad = FRAMES.replace(info, r#"["allowed","five_hour",0.4,null,0]"#);
+    assert_ne!(bad, FRAMES);
+    assert_eq!(parse(&bad, MODEL, true).unwrap_err(), INVALID);
+}
+
+#[test]
 fn only_one_matched_structured_output_can_propose_a_command() {
     let c = parse(FRAMES, MODEL, true).unwrap();
     assert!(matches!(c.intent, Intent::Shell { timeout_s: 10, .. }));

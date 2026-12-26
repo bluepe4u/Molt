@@ -33,7 +33,7 @@ struct Frame {
     #[serde(deserialize_with = "object")]
     usage_metadata: Counts,
     error: Option<Value>,
-    prompt_feedback: Option<Value>,
+    prompt_feedback: Option<Object<Value>>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,7 +80,7 @@ pub(super) fn parse(model: &Model, text: &str) -> Result<Completion, String> {
         || frame.candidates.len() != 1
         || frame
             .prompt_feedback
-            .is_some_and(|v| !v["blockReason"].is_null())
+            .is_some_and(|Object(v)| !v["blockReason"].is_null())
     {
         return Err(INVALID.into());
     }

@@ -416,6 +416,9 @@ fn cases(p: Protocol, stream: bool, compact: bool) -> Vec<Case> {
             );
         }
         Protocol::Gemini => {
+            let mut feedback = frame.clone();
+            feedback["promptFeedback"] = json!({});
+            pair("prompt feedback", feedback, "/promptFeedback", json!([]));
             let content = &frame["candidates"][0]["content"];
             let call = &content["parts"][0]["functionCall"];
             pair(

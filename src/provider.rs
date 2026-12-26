@@ -379,17 +379,24 @@ pub struct Limit {
     pub observed_at: u64,
 }
 impl Limit {
-    fn from_event(event: &Value) -> Option<Self> {
-        let mut info: Self = serde_json::from_value(event["rate_limit_info"].clone()).ok()?;
+    fn from_event(event: &Value) -> serde_json::Result<Option<Self>> {
+        let raw = &event["rate_limit_info"];
+        // Keep missing or unusable quota reports optional. A positional
+        // array in place of the report invalidates the enclosing reply.
+        let mut info = match serde_json::from_value::<Object<Self>>(raw.clone()) {
+            Ok(Object(info)) => info,
+            Err(e) if raw.is_array() => return Err(e),
+            Err(_) => return Ok(None),
+        };
         if info.status.trim().is_empty()
             || info.status.len() > 80
             || info.rate_limit_type.as_ref().is_some_and(|s| s.len() > 80)
         {
-            return None;
+            return Ok(None);
         }
         info.observed_at = crate::now();
         info.utilization = info.utilization.filter(|v| (0.0..=1.0).contains(v));
-        Some(info)
+        Ok(Some(info))
     }
     pub fn age_label(&self, now: u64) -> String {
         if self.resets_at.is_some_and(|at| at <= now) {
@@ -507,7 +514,7 @@ impl Completion {
             let event: Value = serde_json::from_str(line).map_err(|_| invalid)?;
             match event["type"].as_str().ok_or(invalid)? {
                 "rate_limit_event" => {
-                    if let Some(info) = Limit::from_event(&event) {
+                    if let Some(info) = Limit::from_event(&event).map_err(|_| invalid)? {
                         limits.push(info);
                     }
                 }
@@ -834,7 +841,13 @@ mod tests {
         info.observed_at = 0;
         assert!(info.recent_utilization(50).is_none());
         let invalid = json!({"rate_limit_info":{"status":"allowed","utilization":50.0}});
-        assert!(Limit::from_event(&invalid).unwrap().utilization.is_none());
+        assert!(
+            Limit::from_event(&invalid)
+                .unwrap()
+                .unwrap()
+                .utilization
+                .is_none()
+        );
     }
     #[test]
     fn limits_are_optional_and_not_a_final_answer() {
