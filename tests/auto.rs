@@ -478,3 +478,89 @@ fn sensitive_files_are_never_shared_reads_and_need_the_reviewer() {
         s.end("stop".into());
     }
 }
+
+fn reopen(s: &Session) -> Session {
+    let mut restored: Session = serde_json::from_slice(&serde_json::to_vec(s).unwrap()).unwrap();
+    restored.restored().unwrap();
+    restored
+}
+
+#[test]
+fn restart_keeps_approvals_hidden_and_blocks_marked_without_reasons() {
+    let (_dir, mut s) = auto();
+    let job = judge(&mut s, "echo first");
+    assert!(s.receive(verdict(job, ALLOW)).unwrap().running_shell());
+    let ask = s.receive(Ok(Reply::Output("first ran".into()))).unwrap();
+    let review = propose(&mut s, ask, "echo second").unwrap();
+    let ask = s.receive(verdict(review, BLOCK)).unwrap();
+    s.receive(ask.run_with(&AtomicBool::new(false), |_, _| {
+        Completion::answer("done".into())
+    }));
+    let live = s.context_len();
+    // This is also exactly what earlier builds saved. A second restart must agree.
+    let once = reopen(&s);
+    let twice = reopen(&once);
+    assert_eq!(
+        serde_json::to_string(&once.history.iter().map(|e| &e.text).collect::<Vec<_>>()).unwrap(),
+        r#"["task","Command review.","echo first","first ran","echo second","Not run.","done"]"#
+    );
+    for mut s in [once.fork().unwrap(), once, twice] {
+        assert_eq!(s.policy, Policy::Manual);
+        assert_eq!(s.history[1].auto_approval(), Some(""));
+        assert_eq!(s.history[5].auto_block(), Some(""));
+        assert!(s.history[3].auto_block().is_none());
+        assert_eq!(s.context_len(), live);
+        assert_eq!(s.context().items.len(), live);
+        let ask = s.submit("next".into(), None);
+        let reply = ask.run_with(&AtomicBool::new(false), |req, _| {
+            let sent: Vec<_> = req.input.history.iter().map(|e| e.text.as_str()).collect();
+            assert_eq!(
+                sent,
+                [
+                    "task",
+                    "echo first",
+                    "first ran",
+                    "echo second",
+                    "Not run.",
+                    "done",
+                    "next"
+                ]
+            );
+            // Recognizing old reviews grants nothing: the same script asks again.
+            Ok(Completion::shell("echo first".into(), 5))
+        });
+        assert!(s.receive(reply).is_none());
+        assert!(s.review().is_some() && !s.judging());
+    }
+}
+
+#[test]
+fn restart_never_marks_a_command_that_ran_as_blocked() {
+    let (dir, mut s) = auto();
+    std::fs::write(dir.path().join("note.txt"), "Not run.").unwrap();
+    let stop = AtomicBool::new(false);
+    // A native read returns the file's own text, with nothing added.
+    let ask = s.submit_with_reads("task".into(), None, true);
+    let read = propose(&mut s, ask, "cat note.txt").unwrap();
+    let ask = s
+        .receive(read.run_with(&stop, |_, _| panic!("unexpected inference")))
+        .unwrap();
+    assert_eq!(s.history.last().unwrap().text, "Not run.");
+    // A script that imitates both saved lines really runs.
+    let script = "echo 'Not run.'; echo 'Command review.'";
+    let review = propose(&mut s, ask, script).unwrap();
+    let run = s.receive(verdict(review, ALLOW)).unwrap();
+    let ask = s.receive(run.run(&stop)).unwrap();
+    s.receive(ask.run_with(&stop, |_, _| Completion::answer("Not run.".into())));
+    let restored = reopen(&s);
+    assert!(restored.history.iter().all(|e| e.auto_block().is_none()));
+    assert_eq!(
+        restored
+            .history
+            .iter()
+            .filter(|e| e.auto_approval().is_some())
+            .count(),
+        1
+    );
+    assert_eq!(restored.context_len(), s.context_len());
+}

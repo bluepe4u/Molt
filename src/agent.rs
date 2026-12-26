@@ -178,19 +178,35 @@ pub struct Entry {
     pub text: String,
 }
 
+// Saved in place of reviewer text, and recognized again by `Session::restored`.
+const SAVED_REVIEW: &str = "Command review.";
+const SAVED_BLOCK: &str = "Not run.";
+const NATIVE_READ: &str = "Native read: ";
+
 impl Entry {
     fn in_context(&self) -> bool {
         !self.transient || self.role == Role::Output
     }
+    /// The reviewer's reason, or an empty string once a restart has dropped it.
     pub fn auto_block(&self) -> Option<&str> {
         if self.transient && self.role == Role::Output {
-            self.text.strip_prefix("Not run. Auto review blocked: ")
+            let reason = self.text.strip_prefix(SAVED_BLOCK)?;
+            Some(
+                reason
+                    .strip_prefix(" Auto review blocked: ")
+                    .unwrap_or(reason),
+            )
         } else {
             None
         }
     }
+    /// The reviewer's reason. Empty for a restored review line, which records
+    /// neither the verdict nor its reason and must not be shown as an approval.
     pub fn auto_approval(&self) -> Option<&str> {
         if self.transient && self.role == Role::Notice {
+            if self.text == SAVED_REVIEW {
+                return Some("");
+            }
             self.text.strip_prefix("Auto-approved: ")
         } else {
             None
@@ -204,9 +220,9 @@ fn save_history<S: serde::Serializer>(history: &[Entry], serializer: S) -> Resul
     for entry in history {
         if entry.transient {
             let text = if entry.role == Role::Output {
-                "Not run."
+                SAVED_BLOCK
             } else {
-                "Command review."
+                SAVED_REVIEW
             };
             seq.serialize_element(&serde_json::json!({"role":entry.role,"text":text}))?;
         } else {
@@ -366,10 +382,25 @@ impl Session {
             self.chat_only_entries.clear();
         }
         self.steering = None;
+        self.recognize_reviews();
         if self.policy.runs_unattended() {
             self.policy = Policy::Manual;
         }
         Ok(())
+    }
+    // Display and context filtering only, never authority. The saved text alone is
+    // enough: only the host writes notices, and a script's output always starts
+    // with its exit status. A native read returns bare file text, so skip those.
+    fn recognize_reviews(&mut self) {
+        let mut scripted = false;
+        for entry in &mut self.history {
+            entry.transient |= match entry.role {
+                Role::Notice => entry.text == SAVED_REVIEW,
+                Role::Output => scripted && entry.text == SAVED_BLOCK,
+                _ => false,
+            };
+            scripted = entry.role == Role::Command && !entry.text.starts_with(NATIVE_READ);
+        }
     }
     pub fn blocked(&self) -> bool {
         self.blocks != 0
@@ -962,7 +993,7 @@ impl Session {
                                 self.history.push(Entry {
                                     transient: false,
                                     role: Role::Command,
-                                    text: format!("Native read: {}", p.command),
+                                    text: format!("{NATIVE_READ}{}", p.command),
                                     native_call: p.native_call,
                                 });
                                 return Some(Job {

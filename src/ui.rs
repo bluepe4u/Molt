@@ -931,13 +931,19 @@ impl Molt {
                                 } else {
                                     "Command output"
                                 };
-                                let approval =
-                                    idx.checked_sub(1).and_then(|i| history[i].auto_approval());
+                                let approval = idx
+                                    .checked_sub(1)
+                                    .and_then(|i| history[i].auto_approval())
+                                    .filter(|reason| !reason.is_empty());
                                 if let Some(reason) = output.and_then(|e| e.auto_block()) {
+                                    let note = if reason.is_empty() {
+                                        "Not run".to_owned()
+                                    } else {
+                                        format!("Not run · {reason}")
+                                    };
                                     ui.add(
                                         Label::new(
-                                            RichText::new(format!("Not run · {reason}"))
-                                                .color(c.accent),
+                                            RichText::new(note).color(c.accent),
                                         )
                                         .wrap()
                                         .selectable(true),
@@ -3176,6 +3182,18 @@ mod tests {
         let out = frame(&mut app, &ctx, vec![]);
         bounds(&out, "Auto-approved · second is fine");
         assert!(!shows(&out, "Auto-approved · first is fine"));
+        // Reopening loses the reasons, not the hidden approvals or the refusal.
+        let saved = serde_json::to_vec(&app.chats[&app.active].session).unwrap();
+        let mut restored: crate::Session = serde_json::from_slice(&saved).unwrap();
+        restored.restored().unwrap();
+        app.chats[&app.active].session = restored;
+        let out = frame(&mut app, &ctx, vec![]);
+        assert!(!shows(&out, "Command review."));
+        assert!(bounds(&out, "Not run").top() > bounds(&out, "echo second").bottom());
+        assert!(bounds(&out, "Not run").bottom() < bounds(&out, "echo third").bottom());
+        assert!(!out.shapes.iter().any(
+            |s| matches!(&s.shape, Shape::Text(t) if t.galley.text().starts_with("Auto-approved"))
+        ));
     }
     #[test]
     fn terminal_shortcut_moves_typing_out_of_the_chat_draft() {
