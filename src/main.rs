@@ -757,7 +757,7 @@ impl Molt {
                 if let Some(saved) = saved {
                     saved
                         .recv()
-                        .map_err(|_| "Command not run. Storage is busy or unavailable.")?
+                        .map_err(|_| "Command not run. The storage worker stopped.")?
                         .map_err(|e| format!("Command not run. Could not save chat: {e}"))?;
                     if flag.load(Ordering::Relaxed) {
                         return Err("Stopped".into());

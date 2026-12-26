@@ -508,6 +508,76 @@ fn crash_recovery_replaces_not_run_before_the_approved_script_starts() {
     }
 }
 
+// Wait until the writer has taken a task, then hold it off the queue.
+fn pause_writer(app: &Molt) -> mpsc::Sender<()> {
+    let (started, busy) = mpsc::channel();
+    let (resume, paused) = mpsc::channel();
+    assert!(
+        app.store
+            .as_ref()
+            .unwrap()
+            .queue(crate::store::Task::Pause(started, paused))
+    );
+    busy.recv_timeout(Duration::from_secs(10)).unwrap();
+    resume
+}
+
+#[test]
+fn crash_recovery_run_once_waits_behind_a_queued_autosave() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (ctx, mut app) = saved_review(tmp.path(), crate::Policy::Manual, "echo ran > marker.txt");
+    let resume = pause_writer(&app);
+    let store = app.store.as_ref().unwrap();
+    assert!(store.save(app.autosave()));
+    assert!(!store.save(app.autosave()));
+    assert!(!store.queue(crate::store::Task::Backup(app.autosave())));
+
+    click(&mut app, &ctx, "Run once");
+    let marker = tmp.path().join("project/marker.txt");
+    assert!(!marker.exists());
+    resume.send(()).unwrap();
+    finish_workers(&mut app, &ctx);
+    assert!(
+        marker.exists(),
+        "{}",
+        app.session().history.last().unwrap().text
+    );
+    let saved = std::fs::read_to_string(tmp.path().join("profile/sessions.json")).unwrap();
+    assert!(!saved.contains("Not run: "));
+}
+
+#[test]
+fn crash_recovery_two_approvals_reach_disk_in_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let script = "echo ran > marker.txt";
+    let (ctx, mut app) = saved_review(tmp.path(), crate::Policy::Manual, script);
+    let first = app.active;
+    let other = tmp.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    app.new_chat(other.canonicalize().unwrap());
+    let second = app.active;
+    let session = &mut app.chats[&second].session;
+    session.submit("second".into(), None);
+    session.receive(Ok(Reply::Model(Completion::shell(script.into(), 10))));
+
+    let resume = pause_writer(&app);
+    for id in [first, second] {
+        let job = app.chats[&id].session.approve(1).unwrap();
+        app.launch(&ctx, id, job);
+    }
+    assert!(!app.store.as_ref().unwrap().save(app.autosave()));
+    resume.send(()).unwrap();
+    finish_workers(&mut app, &ctx);
+
+    // No later autosave can repair a stale snapshot from the first approval.
+    let saved = std::fs::read_to_string(tmp.path().join("profile/sessions.json")).unwrap();
+    assert!(!saved.contains("Not run: "));
+    assert_eq!(saved.matches("Interrupted before completion.").count(), 2);
+    for id in [first, second] {
+        assert!(app.chats[&id].session.cwd().join("marker.txt").exists());
+    }
+}
+
 #[test]
 fn crash_recovery_failed_save_prevents_run_once() {
     let tmp = tempfile::tempdir().unwrap();
