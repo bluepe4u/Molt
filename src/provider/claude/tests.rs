@@ -2,6 +2,103 @@ use super::*;
 const FRAMES: &str = include_str!("../../../tests/claude-plan.jsonl");
 const MODEL: &str = "claude-sonnet-5-5";
 
+const GATEWAY: Gateway = Gateway {
+    protocol: Protocol::Anthropic,
+    port: 8181,
+};
+
+#[test]
+fn claude_5_6_pins_and_profiles_support_five_efforts_and_cannot_turn_thinking_off() {
+    let levels = ["low", "medium", "high", "xhigh", "max"];
+    for (id, label) in [
+        ("claude-sonnet-5-6", "Claude Sonnet 5.6"),
+        ("claude-opus-5-6", "Claude Opus 5.6"),
+    ] {
+        let plan = Model::new(Provider::ClaudeCode).with_id(id);
+        let direct = Protocol::Anthropic.direct(id).unwrap();
+        assert_eq!(plan.label(), label);
+        assert_eq!(plan.efforts(), levels);
+        assert!(!plan.authorized(Some(Consent::Direct(Protocol::Anthropic))));
+        assert!(!direct.authorized(Some(Consent::ClaudePlan)));
+        for (mut model, consent) in [
+            (plan, Consent::ClaudePlan),
+            (direct, Consent::Direct(Protocol::Anthropic)),
+            (GATEWAY.model(id).unwrap(), Consent::Api(GATEWAY)),
+        ] {
+            assert_eq!(model.id, id);
+            assert!(!model.provider.older(id));
+            assert!(model.valid() && model.authorized(Some(consent)));
+            assert!(!model.authorized(None));
+            assert_eq!(model.context_window(), Some(1_000_000));
+            if model.provider.protocol().is_some() {
+                assert_eq!(model.label(), id);
+                assert_eq!(model.profile().unwrap().output, 128_000);
+                assert_eq!(
+                    model.efforts(),
+                    ["auto", "low", "medium", "high", "xhigh", "max"]
+                );
+            }
+            for level in levels {
+                model.effort = level.into();
+                assert!(model.valid(), "{id} at {level}");
+            }
+            model.effort = "none".into();
+            assert!(!model.valid());
+        }
+    }
+}
+
+#[test]
+fn claude_5_6_long_context_estimates_include_cache_reads_and_writes() {
+    let mut reply = Completion::answer("offline".into()).unwrap();
+    reply.usage = Usage {
+        input_tokens: 300_000,
+        cache_read_input_tokens: 20_000,
+        cache_creation_input_tokens: 10_000,
+        output_tokens: 4_000,
+        ..Default::default()
+    };
+    for (id, usd) in [("claude-sonnet-5-6", 0.667), ("claude-opus-5-6", 1.334)] {
+        let plan = Model::new(Provider::ClaudeCode).with_id(id);
+        assert_eq!(plan.estimate(&reply.usage), None);
+        assert_eq!(reply.equivalent(&plan), Some(usd));
+        for model in [
+            Protocol::Anthropic.direct(id).unwrap(),
+            GATEWAY.model(id).unwrap(),
+        ] {
+            assert_eq!(model.estimate(&reply.usage), Some(usd));
+        }
+    }
+}
+
+#[test]
+fn earlier_claude_5_5_choices_survive_restore_and_defaults_stay_pinned() {
+    use crate::agent::Session;
+
+    assert_eq!(Model::new(Provider::ClaudeCode).id, "claude-sonnet-5-5");
+    for provider in [
+        Provider::ClaudeCode,
+        Provider::Direct(Protocol::Anthropic),
+        Provider::Api(GATEWAY),
+    ] {
+        let reviewer = provider.reviewer(None).unwrap();
+        assert_eq!(reviewer.provider, provider);
+        assert_eq!(reviewer.id, "claude-haiku-5-5");
+        for id in ["claude-sonnet-5-5", "claude-opus-5-5"] {
+            assert_eq!(provider.older(id), provider == Provider::ClaudeCode);
+            let mut chat = Session::new(PathBuf::new());
+            chat.model = Model::new(provider).with_id(id);
+            chat.model.effort = "xhigh".into();
+            assert!(chat.model.valid());
+            let saved = serde_json::to_vec(&chat).unwrap();
+            let mut restored: Session = serde_json::from_slice(&saved).unwrap();
+            restored.restored().unwrap();
+            assert_eq!(restored.model, chat.model);
+            assert_eq!(restored.model.id, id);
+        }
+    }
+}
+
 #[test]
 fn only_first_party_subscription_status_without_key_billing_is_accepted() {
     let good = r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"pro","email":"private"}"#;
