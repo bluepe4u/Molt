@@ -186,7 +186,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     record(&args, &session, commands, status)?;
     writeln!(io::stdout(), "{status}: {}", last.text)?;
-    if status == "error" {
+    if status != "answered" {
         return Err("The run ended early.".into());
     }
     Ok(())

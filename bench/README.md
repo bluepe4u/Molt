@@ -115,7 +115,7 @@ Fixed before the first live run. Changing any of it afterwards means starting ag
 
 1. **Score:** the number of tasks, out of ten, where the task's own checks give a reward of exactly 1. Partial rewards count as 0.
 2. **Tokens and cost:** from the relay's log only, for all three: uncached input, cached input, output and dollars. What a harness reports about itself is a cross-check.
-3. **Failures count.** A wrong answer, a timeout, a crash, an invalid reply or a harness limit is a 0, and its tokens and cost stay in the totals.
+3. **The files decide, not how the run ended.** Harbor also checks the task after a timeout, a crash, an invalid reply or a harness limit, for all three alike. If the checks pass, the task counts as solved, and the table says how the run ended. Tokens and cost of failed runs stay in the totals.
 4. **One rerun, only for trouble outside the harness:** an error from OpenAI, the relay, Harbor or Docker, including a container that ran out of memory. Report both attempts. The second one counts for the score, and the cost of both is shown.
 5. **If the spending cap stops the pilot,** only tasks that all three harnesses finished are compared. The report says which are missing. The cap can end the pilot early, because a request that OpenAI refuses may count at its highest possible cost.
 6. **Report** every run in one table: reward, tokens, cost, time and how it ended. Then the totals per harness, and cost per solved task.
