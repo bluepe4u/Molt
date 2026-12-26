@@ -462,11 +462,7 @@ pub(super) fn preview(
     ui.push_id("live", |ui| {
         let progress = !view.progress.is_empty();
         if interrupted {
-            ui.label(
-                RichText::new("Interrupted · Preview only · Not sent back")
-                    .color(c.accent)
-                    .size(12.),
-            );
+            self::interrupted(ui, c);
         }
         if progress {
             Frame::new()
@@ -536,8 +532,16 @@ pub(super) fn preview(
         output(ui, view);
     });
 }
-/// Literal process output, shared by the live command row and interrupted previews.
-fn output(ui: &mut Ui, view: &crate::live::Preview) {
+/// Marks text that arrived before a job ended early.
+pub(super) fn interrupted(ui: &mut Ui, c: Palette) {
+    ui.label(
+        RichText::new("Interrupted · Preview only · Not sent back")
+            .color(c.accent)
+            .size(12.),
+    );
+}
+/// Literal process output of a script that is running or was interrupted.
+pub(super) fn output(ui: &mut Ui, view: &crate::live::Preview) {
     for (name, output) in [("stdout", &view.stdout), ("stderr", &view.stderr)] {
         if !output.is_empty() {
             ui.small(name);

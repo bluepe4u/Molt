@@ -244,7 +244,7 @@ ChatGPT plan and keyed APIs stream visible text over HTTPS. Ollama streams local
 
 - Scroll up without losing your place. **Jump to latest** or **⌘ / Ctrl + End** resumes following output. Copy fenced code separately from the reply. Colors are lightweight syntax hints, not validation.
 - Only a validated terminal reply can propose a command or update usage. A shell-shaped preview cannot start a review, native inspection or execution. Once a command starts, watch literal stdout and stderr lines. Expand the completed output to inspect and copy it. Timings and summaries stay local to this window.
-- **Stop / Esc** interrupts the job. Any received preview is marked interrupted and stays out of history, exports and future prompts. Starting another job in the chat clears it. Cancellation cannot undo a command or charge.
+- **Stop / Esc** interrupts the job. Any received preview is marked interrupted, a stopped command’s partial output stays inside its row, and both stay out of history, exports and future prompts. Starting another job in the chat clears it. Cancellation cannot undo a command or charge.
 - **Settings → Context** lets you copy the current draft. **Inspect input** shows the next provider-neutral input, including the working transcript, runtime metadata, draft and attached text. This is not the final wire format: the system prompt, provider wrappers and tool declarations are separate. It does not send a request.
 
 ### Keep or remove local data

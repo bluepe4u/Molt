@@ -875,6 +875,17 @@ impl Molt {
                         (self.session().history[last].role == Role::Command)
                             .then_some((last, &w.preview))
                     });
+                // Partial output of a script that did not finish stays in that row
+                // too. Launching any job clears it, so it belongs to the last one.
+                let stopped = self
+                    .interrupted
+                    .get(&self.active)
+                    .filter(|view| !view.stdout.is_empty() || !view.stderr.is_empty())
+                    .and_then(|view| {
+                        let history = &self.session().history;
+                        let last = history.iter().rposition(|e| e.role == Role::Command)?;
+                        Some((last, view))
+                    });
                 for (idx, entry) in self.session().history.iter().enumerate() {
                     if boundary == Some(idx) {
                         ui.separator();
@@ -951,10 +962,16 @@ impl Molt {
                                 }
                                 let live =
                                     running.and_then(|(last, view)| (last == idx).then_some(view));
+                                let partial =
+                                    stopped.and_then(|(last, view)| (last == idx).then_some(view));
                                 if reply::command_row(ui, title, elapsed, c) {
+                                    // Above the scrolling box, so long output cannot hide it.
+                                    if partial.is_some() {
+                                        reply::interrupted(ui, c);
+                                    }
                                     ScrollArea::vertical()
                                         .id_salt("command-detail")
-                                        .stick_to_bottom(live.is_some())
+                                        .stick_to_bottom(live.or(partial).is_some())
                                         .max_height((r.height() * 0.5).min(320.))
                                         .show_named(ui, "command details", |ui| {
                                             if let Some(reason) = approval {
@@ -986,6 +1003,9 @@ impl Molt {
                                             } else if let Some(view) = live {
                                                 ui.separator();
                                                 reply::live_output(ui, view, c);
+                                            } else if let Some(view) = partial {
+                                                ui.separator();
+                                                reply::output(ui, view);
                                             }
                                         });
                                 }
@@ -1054,8 +1074,8 @@ impl Molt {
                         .on_hover_text("Copy only your message, without history or attachments. Nothing is sent.")
                         .clicked();
                 }
-                if running.is_some() {
-                    // Already shown in the command row above.
+                if running.or(stopped).is_some() {
+                    // Already in the command row above.
                 } else if let Some(worker) = self.workers.get(&self.active) {
                     reply::preview(ui, &worker.preview, worker.shell, false, size, c);
                 } else if let Some(preview) = self.interrupted.get(&self.active) {

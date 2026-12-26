@@ -1802,17 +1802,51 @@ fn running_output_stays_in_its_closed_command_row() {
         let out = w.render(vec![]);
         assert!(shows(&out, "DONE-73") && !shows(&out, "LIVE-72"));
 
-        // Stop still keeps the partial output, marked as interrupted.
-        let (mut w, id, tx) = start(size);
-        let mailbox = w.app.workers[&id].mailbox.clone();
-        mailbox.publish(&w.ctx, Delta::Stdout("PART-75"));
-        w.settle();
-        w.press(Key::Escape, Modifiers::NONE);
-        tx.send(done()).unwrap();
-        w.settle();
-        let out = w.render(vec![]);
-        bounds(&out, "Interrupted · Preview only · Not sent back");
-        assert!(shows(&out, "PART-75") && !shows(&out, "DONE-73"));
+        // Stop, or a failure such as a time limit, keeps the partial output in
+        // the row, whether the row was open while the script ran or not.
+        let marker = "Interrupted · Preview only · Not sent back";
+        let noisy = format!("{lines}LAST-75");
+        for (failure, reason) in [(None, "Stopped"), (Some("Timed out 76"), "Timed out 76")] {
+            for opened in [false, true] {
+                let (mut w, id, tx) = start(size);
+                let row = bounds(&w.render(vec![]), "echo ROW-71");
+                if opened {
+                    w.click_button("echo ROW-71");
+                }
+                let mailbox = w.app.workers[&id].mailbox.clone();
+                mailbox.publish(&w.ctx, Delta::Stdout(&noisy));
+                w.settle();
+                if let Some(error) = failure {
+                    tx.send(Err(error.into())).unwrap();
+                } else {
+                    w.press(Key::Escape, Modifiers::NONE);
+                    tx.send(done()).unwrap();
+                }
+                w.settle();
+                if !opened {
+                    let out = w.render(vec![]);
+                    assert_eq!(bounds(&out, "echo ROW-71"), row);
+                    assert!(bounds(&out, reason).top() < row.bottom() + 40.);
+                    assert!(!shows(&out, "LAST-75") && !shows(&out, marker));
+                    w.click_button("echo ROW-71");
+                    w.settle();
+                }
+                // The row is a bounded box: its mark and the reason stay in view.
+                let out = w.render(vec![]);
+                assert_eq!(bounds(&out, "echo ROW-71"), row);
+                bounds(&out, marker);
+                assert!(bounds(&out, reason).top() < row.bottom() + 370.);
+                assert!(shows(&out, "LAST-75") && !shows(&out, "DONE-73"));
+                assert!(!shows(&out, "Live output"));
+                assert!(
+                    w.app
+                        .session()
+                        .history
+                        .iter()
+                        .all(|e| !e.text.contains("LAST-75"))
+                );
+            }
+        }
     }
 }
 
