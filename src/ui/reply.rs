@@ -262,6 +262,13 @@ pub(super) fn command_row(
 
 // Command text and process output never pass through the prose formatter.
 pub(super) fn literal(ui: &mut Ui, name: &str, value: &str, c: Palette) {
+    record(ui, name, value, value, c);
+}
+/// The result of a finished script. Copy still gives the saved text.
+pub(super) fn result(ui: &mut Ui, value: &str, c: Palette) {
+    record(ui, "Output", value, &crate::live::settled(value), c);
+}
+fn record(ui: &mut Ui, name: &str, value: &str, shown: &str, c: Palette) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(name).size(12.).color(c.muted));
         if ui.small_button("Copy").clicked() {
@@ -269,7 +276,7 @@ pub(super) fn literal(ui: &mut Ui, name: &str, value: &str, c: Palette) {
         }
     });
     ui.add(
-        Label::new(RichText::new(value).monospace().size(12.5))
+        Label::new(RichText::new(shown).monospace().size(12.5))
             .wrap()
             .selectable(true),
     );
@@ -542,15 +549,12 @@ pub(super) fn interrupted(ui: &mut Ui, c: Palette) {
 }
 /// Literal process output of a script that is running or was interrupted.
 pub(super) fn output(ui: &mut Ui, view: &crate::live::Preview) {
-    for (name, output) in [("stdout", &view.stdout), ("stderr", &view.stderr)] {
-        if !output.is_empty() {
-            ui.small(name);
-            ui.add(
-                Label::new(RichText::new(output).monospace().size(12.))
-                    .selectable(true)
-                    .wrap(),
-            );
-        }
+    if view.has_output() {
+        ui.add(
+            Label::new(RichText::new(view.output()).monospace().size(12.))
+                .selectable(true)
+                .wrap(),
+        );
     }
     if view.clipped {
         ui.small("Preview truncated");

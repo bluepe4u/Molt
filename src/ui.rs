@@ -880,7 +880,7 @@ impl Molt {
                 let stopped = self
                     .interrupted
                     .get(&self.active)
-                    .filter(|view| !view.stdout.is_empty() || !view.stderr.is_empty())
+                    .filter(|view| view.has_output())
                     .and_then(|view| {
                         let history = &self.session().history;
                         let last = history.iter().rposition(|e| e.role == Role::Command)?;
@@ -987,19 +987,14 @@ impl Molt {
                                                     .selectable(true),
                                                 );
                                             }
-                                            reply::literal(
-                                                ui,
-                                                if entry.role == Role::Command {
-                                                    "Command"
-                                                } else {
-                                                    "Output"
-                                                },
-                                                &entry.text,
-                                                c,
-                                            );
+                                            if entry.role == Role::Command {
+                                                reply::literal(ui, "Command", &entry.text, c);
+                                            } else {
+                                                reply::result(ui, &entry.text, c);
+                                            }
                                             if let Some(output) = output {
                                                 ui.separator();
-                                                reply::literal(ui, "Output", &output.text, c);
+                                                reply::result(ui, &output.text, c);
                                             } else if let Some(view) = live {
                                                 ui.separator();
                                                 reply::live_output(ui, view, c);
@@ -1082,7 +1077,7 @@ impl Molt {
                     reply::preview(
                         ui,
                         preview,
-                        !preview.stdout.is_empty() || !preview.stderr.is_empty(),
+                        preview.has_output(),
                         true,
                         size,
                         c,

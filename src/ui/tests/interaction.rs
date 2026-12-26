@@ -1851,6 +1851,81 @@ fn running_output_stays_in_its_closed_command_row() {
 }
 
 #[test]
+fn open_command_row_shows_the_newest_line_and_the_last_progress_state() {
+    use crate::agent::Delta;
+    // The painted text, and whether its end is inside the box.
+    let output = |out: &FullOutput, text: &str| {
+        out.shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text().contains(text) => Some((
+                t.galley.text().to_owned(),
+                s.shape.visual_bounding_rect().bottom() <= s.clip_rect.bottom() + 8.,
+            )),
+            _ => None,
+        })
+    };
+    let start = |size| {
+        let mut w = Window::new(size);
+        let id = w.app.active;
+        let s = &mut w.app.chats[&id].session;
+        s.submit("fixture".into(), None);
+        s.receive(Ok(Reply::Model(Completion::shell(
+            "echo ROW-71".into(),
+            17,
+        ))));
+        let call = s.review().unwrap().call;
+        assert!(s.approve(call).unwrap().running_shell());
+        let tx = followup::worker(&mut w.app, true);
+        w.settle();
+        w.click_button("echo ROW-71");
+        let mailbox = w.app.workers[&id].mailbox.clone();
+        (w, mailbox, tx)
+    };
+    let warnings = "WARN-80\n".repeat(60);
+    for size in [COMPACT, DESKTOP] {
+        for errors_first in [true, false] {
+            let (mut w, mailbox, tx) = start(size);
+            let (first, then): (Delta, fn(&str) -> Delta) = if errors_first {
+                (Delta::Stderr(&warnings), |s| Delta::Stdout(s))
+            } else {
+                (Delta::Stdout(&warnings), |s| Delta::Stderr(s))
+            };
+            mailbox.publish(&w.ctx, first);
+            w.settle();
+            for line in ["NEW-81", "NEW-82"] {
+                mailbox.publish(&w.ctx, then(&format!("{line}\n")));
+                w.settle();
+                let (text, visible) = output(&w.render(vec![]), line).unwrap();
+                assert!(text.ends_with(&format!("{line}\n")) && visible);
+            }
+            // Stop keeps the same view.
+            w.press(Key::Escape, Modifiers::NONE);
+            tx.send(Err("Stopped".into())).unwrap();
+            w.settle();
+            let (text, visible) = output(&w.render(vec![]), "NEW-82").unwrap();
+            assert!(text.ends_with("NEW-82\n") && visible);
+        }
+
+        let (mut w, mailbox, tx) = start(size);
+        let raw = "\rBAR-83 5%\rBAR-83 100%\n";
+        mailbox.publish(&w.ctx, Delta::Stdout(raw));
+        w.settle();
+        let live = output(&w.render(vec![]), "BAR-83").unwrap().0;
+        assert_eq!(live, "BAR-83 100%\n");
+        let saved = format!("exit status: 0\n{raw}");
+        tx.send(Ok(Reply::Shell {
+            output: saved.clone(),
+            edit: Ok(None),
+        }))
+        .unwrap();
+        w.settle();
+        let shown = output(&w.render(vec![]), "BAR-83").unwrap().0;
+        assert_eq!(shown, format!("exit status: 0\n{live}"));
+        // Only the picture changes, not the record.
+        assert!(w.app.session().history.iter().any(|e| e.text == saved));
+    }
+}
+
+#[test]
 fn matrix_ui12_literal_review_focus_and_ui18_modal_return() {
     qualification_cells("UI12+UI18", |w| {
         let s = &mut w.app.chats[0].session;
