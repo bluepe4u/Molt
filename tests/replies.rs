@@ -5,6 +5,7 @@ use molt::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     io::{BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, TcpListener},
     sync::atomic::AtomicBool,
@@ -46,29 +47,49 @@ fn events(p: Protocol, mut frame: Value) -> Vec<Value> {
             if let Some(usage) = frame.get("usage") {
                 delta["usage"] = usage.clone();
             }
-            let mut block = frame["content"][0].take();
+            let mut blocks = frame["content"].as_array_mut().unwrap().drain(..);
+            let mut block = blocks.next_back().unwrap();
             let input = if block.is_array() {
                 &mut block[3]
             } else {
                 &mut block["input"]
             };
             let args = std::mem::replace(input, json!({})).to_string();
-            vec![
+            let mut list = vec![
                 json!({"type":"message_start","message":{"type":"message","role":"assistant",
                     "content":[],"stop_reason":null,"usage":{"input_tokens":1,"output_tokens":1}}}),
-                json!({"type":"content_block_start","index":0,"content_block":block}),
-                json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":args}}),
-                json!({"type":"content_block_stop","index":0}),
+            ];
+            let index = blocks.len();
+            // Prefix fixtures use empty text/thinking at block start. The
+            // signature arrives separately, just as it does on the wire.
+            for (i, mut prefix) in blocks.enumerate() {
+                let signature = prefix.as_object_mut().and_then(|b| b.remove("signature"));
+                list.push(json!({"type":"content_block_start","index":i,"content_block":prefix}));
+                if let Some(sig) = signature {
+                    list.push(json!({"type":"content_block_delta","index":i,
+                        "delta":{"type":"signature_delta","signature":sig}}));
+                }
+                list.push(json!({"type":"content_block_stop","index":i}));
+            }
+            list.extend([
+                json!({"type":"content_block_start","index":index,"content_block":block}),
+                json!({"type":"content_block_delta","index":index,"delta":{"type":"input_json_delta","partial_json":args}}),
+                json!({"type":"content_block_stop","index":index}),
                 delta,
                 json!({"type":"message_stop"}),
-            ]
+            ]);
+            list
         }
         Protocol::OpenAI => vec![
             json!({"type":"response.function_call_arguments.delta","sequence_number":1,
-                   "delta":frame["output"][0]["arguments"]}),
+                   "delta":frame["output"].as_array().unwrap().last().unwrap()["arguments"]}),
             json!({"type":"response.completed","sequence_number":2,"response":frame}),
         ],
         Protocol::Gemini => {
+            // A positional candidate or content cannot be split over events.
+            if !frame["candidates"][0]["content"].is_object() {
+                return vec![frame];
+            }
             let content = &mut frame["candidates"][0]["content"];
             let call = json!({"candidates":[{"content":content}]});
             content["parts"] = json!([]);
@@ -123,15 +144,24 @@ fn cases(p: Protocol, stream: bool, compact: bool) -> Vec<Case> {
         if compact {
             match p {
                 Protocol::OpenAI => {
-                    if let Some(call) = frame["output"][0].as_object_mut() {
+                    if let Some(call) = frame["output"]
+                        .as_array_mut()
+                        .unwrap()
+                        .last_mut()
+                        .and_then(Value::as_object_mut)
+                    {
                         call.remove("status");
                     }
                 }
                 Protocol::Gemini => {
-                    frame["candidates"][0]["content"]["parts"][0]
-                        .as_object_mut()
-                        .unwrap()
-                        .remove("thoughtSignature");
+                    if let Some(part) = frame
+                        .pointer_mut("/candidates/0/content/parts")
+                        .and_then(Value::as_array_mut)
+                        .and_then(|parts| parts.last_mut())
+                        .and_then(Value::as_object_mut)
+                    {
+                        part.remove("thoughtSignature");
+                    }
                 }
                 Protocol::Anthropic => (),
             }
@@ -251,6 +281,14 @@ fn cases(p: Protocol, stream: bool, compact: bool) -> Vec<Case> {
         text.replace(r#""shell""#, r#""x""#).into_bytes(),
         None,
     );
+    // Keep the JSON and framing intact while changing a single byte
+    // of the tool name. None of these spellings can denote the shell.
+    let name = text.find("shell").unwrap();
+    for i in name..name + "shell".len() {
+        let mut bytes = original.clone();
+        bytes[i] = b'X';
+        add(Alter, "changed tool byte", bytes, None);
+    }
     add(
         Alter,
         "empty id",
@@ -273,15 +311,145 @@ fn cases(p: Protocol, stream: bool, compact: bool) -> Vec<Case> {
         add(Alter, "wrong usage type or shape", encode(broken), None);
     }
 
-    // Replacing the call object by its values loses all field names too.
+    // Keep the optional slots too. Otherwise a positional decoder could
+    // reject the array just because it was short, hiding a missing object check.
+    let mut counts = frame.clone();
+    counts[usage] = match p {
+        Protocol::Anthropic => json!([1, 2, null, 0, 0]),
+        Protocol::OpenAI => json!([1, 2, null, null]),
+        Protocol::Gemini => json!([1, 3, 0, 0, null]),
+    };
+    add(Alter, "positional usage", encode(counts), None);
+
     let mut positional = frame.clone();
     let item = &mut positional.pointer_mut(parts).unwrap()[0];
     match p {
         Protocol::Anthropic => *item = json!(["tool_use", "a", "shell", args]),
-        Protocol::OpenAI => *item = json!(["function_call", "a", "shell", args.to_string()]),
+        Protocol::OpenAI => {
+            *item = json!([
+                "function_call",
+                "a",
+                "shell",
+                null,
+                args.to_string(),
+                "completed"
+            ])
+        }
         Protocol::Gemini => item["functionCall"] = json!(["shell", args, "a"]),
     }
     add(Alter, "positional call", encode(positional), None);
+
+    // Exercise optional objects and blocks preceding the call in pairs.
+    // Each named version must preserve the call, each array must end the turn.
+    let mut pair = |why, good: Value, path: &str, array| {
+        let mut bad = good.clone();
+        *bad.pointer_mut(path).unwrap() = array;
+        add(Control, why, encode(good), valid.clone());
+        add(Alter, why, encode(bad), None);
+    };
+    let prefix = |block| {
+        let mut with = frame.clone();
+        with.pointer_mut(parts)
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .insert(0, block);
+        with
+    };
+    match p {
+        Protocol::Anthropic => {
+            pair(
+                "text block",
+                prefix(json!({"type":"text","text":""})),
+                "/content/0",
+                json!(["text", ""]),
+            );
+            pair(
+                "thinking block",
+                prefix(json!({"type":"thinking","thinking":"","signature":"s"})),
+                "/content/0",
+                json!(["thinking", "", "s"]),
+            );
+            pair(
+                "redacted thinking block",
+                prefix(json!({"type":"redacted_thinking","data":"x"})),
+                "/content/0",
+                json!(["redacted_thinking", "x"]),
+            );
+        }
+        Protocol::OpenAI => {
+            let mut details = frame.clone();
+            details["usage"]["input_tokens_details"] = json!({"cached_tokens":1});
+            details["usage"]["output_tokens_details"] = json!({"reasoning_tokens":1});
+            pair(
+                "input token details",
+                details.clone(),
+                "/usage/input_tokens_details",
+                json!([1]),
+            );
+            pair(
+                "output token details",
+                details,
+                "/usage/output_tokens_details",
+                json!([1]),
+            );
+            pair(
+                "reasoning item",
+                prefix(json!({"type":"reasoning","encrypted_content":"x"})),
+                "/output/0",
+                json!(["reasoning", "x"]),
+            );
+            let part = json!({"type":"output_text","text":"x"});
+            let commentary = prefix(json!({"type":"message","phase":"commentary",
+                "role":"assistant","status":"completed","content":[part]}));
+            pair(
+                "commentary item",
+                commentary.clone(),
+                "/output/0",
+                json!(["message", "commentary", "assistant", "completed", [part]]),
+            );
+            pair(
+                "commentary part",
+                commentary,
+                "/output/0/content/0",
+                json!(["output_text", "x"]),
+            );
+        }
+        Protocol::Gemini => {
+            let content = &frame["candidates"][0]["content"];
+            let call = &content["parts"][0]["functionCall"];
+            pair(
+                "candidate",
+                frame.clone(),
+                "/candidates/0",
+                json!(["STOP", content]),
+            );
+            pair(
+                "content",
+                frame.clone(),
+                "/candidates/0/content",
+                json!(["model", content["parts"]]),
+            );
+            pair(
+                "call part",
+                frame.clone(),
+                "/candidates/0/content/parts/0",
+                json!([null, call, null, false]),
+            );
+            pair(
+                "text part",
+                prefix(json!({"text":"x"})),
+                "/candidates/0/content/parts/0",
+                json!(["x", null, null, false]),
+            );
+            pair(
+                "thought part",
+                prefix(json!({"text":"x","thought":true})),
+                "/candidates/0/content/parts/0",
+                json!(["x", null, null, true]),
+            );
+        }
+    }
 
     if stream {
         let list = events(p, frame);
@@ -478,7 +646,7 @@ fn only_complete_calls_reach_review_or_run() {
                 gateway,
                 stream,
             };
-            let mut reported = [false; 2];
+            let mut reported = [HashSet::new(), HashSet::new()];
             for case in cases(protocol, stream, false) {
                 if case.out_of_scope() {
                     excluded += 1;
@@ -501,10 +669,10 @@ fn only_complete_calls_reach_review_or_run() {
                 {
                     if let Err(reason) = fixture.check(policy, &case) {
                         mismatches += 1;
-                        // Bound diagnostics to one reproducer per protocol, wire format and policy.
-                        if !*seen {
+                        // Report each distinct failure, even when several
+                        // objects in the same format accept positional arrays.
+                        if seen.insert((case.damage, case.call.is_some())) {
                             failures.push(fixture.failure(policy, &case, reason));
-                            *seen = true;
                         }
                     }
                 }
