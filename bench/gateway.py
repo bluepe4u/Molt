@@ -28,6 +28,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import ssl
 import stat
 import sys
@@ -476,7 +477,14 @@ class Listener(ThreadingMixIn, HTTPServer):
         if not self.slots.acquire(blocking=False):
             with suppress(OSError):
                 request.sendall(b"HTTP/1.0 503 Busy\r\nConnection: close\r\n\r\n")
-            self.shutdown_request(request)
+                # A full close can reset a client between headers and body,
+                # losing the 503. Half-close, then briefly drain its upload.
+                request.shutdown(socket.SHUT_WR)
+                deadline = time.monotonic() + 0.1
+                request.settimeout(0.1)
+                while time.monotonic() < deadline and request.recv(65536):
+                    pass
+            self.close_request(request)
             return
         try:
             super().process_request(request, address)
