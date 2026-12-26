@@ -33,9 +33,16 @@ struct Versioned<T> {
     data: T,
 }
 
+#[cfg(not(test))]
+fn staging_file(root: &Path) -> io::Result<tempfile::NamedTempFile> {
+    tempfile::NamedTempFile::new_in(root)
+}
+#[cfg(test)]
+use tests::staging_file;
+
 fn backup(root: &Path, bytes: &[u8]) -> io::Result<()> {
     let path = root.join(BACKUP);
-    let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+    let mut tmp = staging_file(root)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
     match tmp.persist_noclobber(&path) {
@@ -165,6 +172,16 @@ fn manage(root: &Path, task: Task) -> Result<(String, Vec<Chat>), String> {
 
 pub type SaveAck = mpsc::Receiver<io::Result<()>>;
 
+// A concurrent fork may hold a duplicate until exec. Unlock explicitly on
+// both failed opens and worker shutdown instead of waiting for the last close.
+struct StorageLock(File);
+
+impl Drop for StorageLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Store {
     pub root: std::path::PathBuf,
     tx: mpsc::Sender<Task>,
@@ -188,7 +205,7 @@ fn require_regular(path: &Path) -> io::Result<()> {
 }
 fn write_named(root: &Path, name: &str, saved: &Snapshot) -> io::Result<()> {
     require_regular(&root.join(name))?;
-    let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+    let mut tmp = staging_file(root)?;
     serde_json::to_writer(
         &mut tmp,
         &Versioned {
@@ -299,6 +316,7 @@ impl Store {
             .map_err(|e| e.to_string())?;
         lock.try_lock()
             .map_err(|_| "Another window owns Molt storage. This window is temporary.")?;
+        let lock = StorageLock(lock);
         let saved = load(root)?;
         let (tx, rx) = mpsc::channel();
         let queued = Arc::new(AtomicUsize::new(0));
@@ -332,9 +350,7 @@ impl Store {
                 let _ = report.send(update);
                 ctx.request_repaint();
             }
-            // A concurrent fork may briefly hold a duplicate until exec. Release
-            // explicitly so a clean restart doesn't wait for its last close.
-            let _ = lock.unlock();
+            drop(lock);
         });
         Ok((
             Self {
@@ -401,6 +417,460 @@ mod tests {
         agent::{Completion, Policy, Reply},
         provider::Provider,
     };
+    use std::{collections::BTreeMap, path::PathBuf, sync::Mutex, time::Duration};
+
+    // One shot per disposable profile. The test and its storage worker share
+    // this map, but no lock is held during I/O or while a child is paused.
+    #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+    enum Point {
+        Byte(usize),
+        Sync,
+        Synced,
+    }
+    type Fault = (Point, fn() -> io::Result<()>);
+    static FAULTS: Mutex<BTreeMap<PathBuf, Fault>> = Mutex::new(BTreeMap::new());
+
+    fn inject(root: &Path, point: Point, action: fn() -> io::Result<()>) {
+        let previous = FAULTS.lock().unwrap().insert(root.into(), (point, action));
+        assert!(
+            previous.is_none(),
+            "previous fault never reached the writer"
+        );
+    }
+
+    pub(super) struct Staged {
+        file: File,
+        fault: Option<Fault>,
+    }
+
+    pub(super) fn staging_file(root: &Path) -> io::Result<tempfile::NamedTempFile<Staged>> {
+        let (file, path) = tempfile::NamedTempFile::new_in(root)?.into_parts();
+        let fault = FAULTS.lock().unwrap().remove(root);
+        Ok(tempfile::NamedTempFile::from_parts(
+            Staged { file, fault },
+            path,
+        ))
+    }
+
+    impl Staged {
+        pub(super) fn sync_all(&self) -> io::Result<()> {
+            if let Some((Point::Sync, action)) = self.fault {
+                action()?;
+            }
+            self.file.sync_all()?;
+            if let Some((Point::Synced, action)) = self.fault {
+                action()?;
+            }
+            Ok(())
+        }
+    }
+
+    impl Write for Staged {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if let Some((Point::Byte(left), action)) = &mut self.fault {
+                if *left == 0 {
+                    action()?;
+                }
+                let n = self.file.write(&buf[..buf.len().min(*left)])?;
+                *left -= n;
+                return Ok(n);
+            }
+            self.file.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.file.flush()
+        }
+    }
+
+    fn snapshot(root: &Path, draft: &str) -> Snapshot {
+        let mut chat = Chat::new(root.into());
+        chat.draft = draft.into();
+        Snapshot {
+            chats: vec![chat],
+            ..Default::default()
+        }
+    }
+
+    fn contents(root: &Path) -> BTreeMap<std::ffi::OsString, Vec<u8>> {
+        fs::read_dir(root)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (entry.file_name(), fs::read(entry.path()).unwrap())
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn allow_access(root: &Path, allow: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = match (root.is_dir(), allow) {
+            (true, true) => 0o700,
+            (true, false) => 0o500,
+            (false, true) => 0o600,
+            (false, false) => 0,
+        };
+        fs::set_permissions(root, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn allow_access(root: &Path, allow: bool) {
+        // Deny creating files in a directory or reading one file. The read-only
+        // attribute on a Windows directory doesn't prevent file creation.
+        let args = if allow {
+            ["/remove:d", "*S-1-1-0"]
+        } else if root.is_dir() {
+            ["/deny", "*S-1-1-0:(WD)"]
+        } else {
+            ["/deny", "*S-1-1-0:(RD)"]
+        };
+        assert!(
+            std::process::Command::new("icacls")
+                .arg(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    #[test]
+    fn unwritable_folder_keeps_chats_and_recovers_without_reopening() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let old = snapshot(root, "original");
+        write(root, &old).unwrap();
+        manage(root, Task::Backup(old.clone())).unwrap();
+        backup(root, &serde_json::to_vec(&old).unwrap()).unwrap();
+        fs::write(root.join("session.lock"), b"keep").unwrap();
+        let mut before = contents(root);
+
+        allow_access(root, false);
+        let denied = match File::create_new(root.join("probe")) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => e.to_string(),
+            Err(e) => panic!("unexpected permission probe failure: {e}"),
+            Ok(_) => {
+                allow_access(root, true);
+                writeln!(
+                    io::stderr(),
+                    "SKIP unwritable_folder: this account can still create files (e.g. root)"
+                )
+                .unwrap();
+                return;
+            }
+        };
+
+        // The existing lock is writable. Keep the loaded chats and the worker
+        // even though no new temporary file can be created yet.
+        let (store, saved) = Store::open(root, Context::default()).unwrap();
+        assert_eq!(saved.chats[0].draft, "original");
+        let unchanged = || {
+            // Windows prevents reading the lock file until the worker exits.
+            for name in ["sessions.json", MANUAL, BACKUP] {
+                assert_eq!(
+                    fs::read(root.join(name)).unwrap(),
+                    before[std::ffi::OsStr::new(name)]
+                );
+            }
+        };
+        let update = || store.updates.recv_timeout(Duration::from_secs(30)).unwrap();
+        let new = snapshot(root, "unsaved");
+        assert!(store.save(new.clone()));
+        assert!(matches!(update(), Update::SaveFailed(e) if e.contains(&denied)));
+        unchanged();
+        let ack = store.save_before_run(new.clone()).recv().unwrap();
+        assert!(ack.unwrap_err().to_string().contains(&denied));
+        unchanged();
+        assert!(store.queue(Task::Backup(new)));
+        assert!(matches!(update(), Update::Finished(Err(e)) if e.contains(&denied)));
+        unchanged();
+
+        allow_access(root, true);
+        assert!(store.save(snapshot(root, "latest")));
+        assert!(matches!(update(), Update::Recovered));
+        assert_eq!(load(root).unwrap().chats[0].draft, "latest");
+
+        // Finish consumes the store. Deny creation again and decline retry.
+        before.insert(
+            "sessions.json".into(),
+            fs::read(root.join("sessions.json")).unwrap(),
+        );
+        allow_access(root, false);
+        let mut failure = None;
+        store.finish(snapshot(root, "final"), |error| {
+            failure = Some(error.to_owned());
+            false
+        });
+        allow_access(root, true);
+        assert!(failure.is_some_and(|e| e.contains(&denied)));
+        assert_eq!(contents(root), before);
+    }
+
+    #[test]
+    fn unreadable_sessions_prevent_opening_and_are_left_intact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, &snapshot(root, "original")).unwrap();
+        fs::write(root.join("session.lock"), b"keep").unwrap();
+        let before = contents(root);
+        let path = root.join("sessions.json");
+        allow_access(&path, false);
+        let denied = match fs::read(&path) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => e.to_string(),
+            Err(e) => panic!("unexpected read probe failure: {e}"),
+            Ok(_) => {
+                allow_access(&path, true);
+                writeln!(io::stderr(), "SKIP unreadable_sessions: this account can still read protected files (e.g. root)").unwrap();
+                return;
+            }
+        };
+        let opened = Store::open(root, Context::default());
+        allow_access(&path, true);
+        assert!(opened.is_err_and(|e| e.contains(&denied)));
+        assert_eq!(contents(root), before);
+    }
+
+    #[test]
+    fn publishing_replaces_sessions_and_manual_backup_without_writing_in_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let save_both = |draft| {
+            let saved = snapshot(root, draft);
+            write(root, &saved).unwrap();
+            manage(root, Task::Backup(saved)).unwrap();
+        };
+        save_both("first");
+        let original = contents(root);
+        // An in-place copy after a successful sync also changes these links.
+        for name in ["sessions.json", MANUAL] {
+            fs::hard_link(root.join(name), root.join(format!("{name}.old"))).unwrap();
+        }
+        save_both("second");
+        for name in ["sessions.json", MANUAL] {
+            let previous = &original[std::ffi::OsStr::new(name)];
+            assert_eq!(
+                &fs::read(root.join(format!("{name}.old"))).unwrap(),
+                previous
+            );
+            let bytes = fs::read(root.join(name)).unwrap();
+            assert_ne!(&bytes, previous);
+            let saved: Versioned<Snapshot> = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(saved.data.chats[0].draft, "second");
+        }
+    }
+
+    #[test]
+    fn full_disk_preserves_snapshots_and_reports_failure_then_recovery() {
+        fn full() -> io::Result<()> {
+            Err(io::Error::new(io::ErrorKind::StorageFull, "disk full"))
+        }
+        for point in [Point::Byte(37), Point::Sync] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let path = root.join("sessions.json");
+            let old = snapshot(root, "last good");
+            let legacy = serde_json::to_vec(&old).unwrap();
+            fs::write(&path, &legacy).unwrap();
+
+            // No partial migration backup, even on the very first upgrade.
+            inject(root, point, full);
+            assert!(
+                Store::open(root, Context::default())
+                    .is_err_and(|e| e.contains(BACKUP) && e.contains("disk full"))
+            );
+            assert_eq!(fs::read(&path).unwrap(), legacy);
+            assert!(!root.join(BACKUP).exists());
+            let (store, saved) = Store::open(root, Context::default()).unwrap();
+            assert_eq!(saved.chats[0].draft, "last good");
+            store.save_before_run(saved).recv().unwrap().unwrap();
+            manage(root, Task::Backup(old)).unwrap();
+            let original = fs::read(&path).unwrap();
+            let new = snapshot(root, "after retry");
+
+            inject(root, point, full);
+            assert!(store.save(new.clone()));
+            let update = || store.updates.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert!(matches!(update(), Update::SaveFailed(e) if e.contains("disk full")));
+            assert_eq!(fs::read(&path).unwrap(), original);
+
+            inject(root, point, full);
+            let ack = store.save_before_run(new.clone()).recv().unwrap();
+            assert_eq!(ack.unwrap_err().kind(), io::ErrorKind::StorageFull);
+            assert_eq!(fs::read(&path).unwrap(), original);
+
+            inject(root, point, full);
+            assert!(store.queue(Task::Backup(new.clone())));
+            assert!(matches!(update(), Update::Finished(Err(e)) if e.contains("disk full")));
+            assert_eq!(fs::read(root.join(MANUAL)).unwrap(), original);
+            assert_eq!(fs::read(&path).unwrap(), original);
+
+            assert!(store.save(new.clone()));
+            assert!(matches!(update(), Update::Recovered));
+            assert_eq!(load(root).unwrap().chats[0].draft, "after retry");
+            assert!(store.queue(Task::Backup(new.clone())));
+            assert!(matches!(update(), Update::Finished(Ok(_))));
+            assert_eq!(
+                fs::read(root.join(MANUAL)).unwrap(),
+                fs::read(&path).unwrap()
+            );
+            store.finish(new, |e| panic!("{e}"));
+            assert_eq!(fs::read(root.join(BACKUP)).unwrap(), legacy);
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+    enum Stop {
+        Migration(Point),
+        Save(Point),
+        Manual(Point),
+        Committed,
+    }
+
+    // Signal the exact boundary on a pipe. The parent either kills us here
+    // or closes stdin on failure, so no sleeping or orphaned writer is needed.
+    fn pause() -> io::Result<()> {
+        writeln!(io::stdout(), "writer paused")?;
+        io::stdout().flush()?;
+        let mut line = String::new();
+        io::stdin().read_line(&mut line)?;
+        panic!("parent exited without killing the writer")
+    }
+
+    fn writer_child(root: &Path, stop: Stop) {
+        if let Stop::Migration(point) = stop {
+            inject(root, point, pause);
+        }
+        let (store, mut saved) = Store::open(root, Context::default()).unwrap();
+        for draft in ["first", "second", "committed 🦀"] {
+            saved.chats[0].draft = draft.into();
+            store
+                .save_before_run(saved.clone())
+                .recv()
+                .unwrap()
+                .unwrap();
+        }
+        saved.chats[0].draft = "in flight".repeat(1024);
+        match stop {
+            Stop::Migration(_) => panic!("missed migration"),
+            Stop::Committed => pause().unwrap(),
+            Stop::Save(point) => {
+                inject(root, point, pause);
+                store.save_before_run(saved).recv().unwrap().unwrap();
+            }
+            Stop::Manual(point) => {
+                inject(root, point, pause);
+                assert!(store.queue(Task::Backup(saved)));
+                store.updates.recv().unwrap();
+            }
+        }
+        panic!("missed {stop:?}");
+    }
+
+    const CHILD: &str = "MOLT_STORE_TEST_CHILD";
+
+    fn kill_writer(stop: Stop) {
+        use std::{
+            io::BufRead,
+            process::{Command, Stdio},
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut old = snapshot(root, "legacy");
+        let session = &mut old.chats[0].session;
+        session.submit("fixture".into(), None);
+        session.receive(Ok(Reply::Model(Completion::shell(
+            "echo fixture".into(),
+            2,
+        ))));
+        assert!(session.review().is_some());
+        let legacy = serde_json::to_vec(&old).unwrap();
+        fs::write(root.join("sessions.json"), &legacy).unwrap();
+        fs::write(root.join("session.lock"), b"do not truncate").unwrap();
+        manage(root, Task::Backup(old.clone())).unwrap();
+        let mut expected = contents(root);
+        if !matches!(stop, Stop::Migration(_)) {
+            old.chats[0].draft = "committed 🦀".into();
+            expected.insert(BACKUP.into(), legacy.clone());
+            let bytes = serde_json::to_vec(&Versioned {
+                schema: SCHEMA,
+                data: &old,
+            })
+            .unwrap();
+            expected.insert("sessions.json".into(), bytes);
+        }
+
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "store::tests::killed_saves", "--nocapture"])
+            .env(CHILD, serde_json::to_string(&(root, stop)).unwrap())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = io::BufReader::new(child.stdout.take().unwrap());
+        if !output
+            .lines()
+            .any(|line| line.unwrap().ends_with("writer paused"))
+        {
+            panic!("{stop:?} not reached: {:?}", child.wait());
+        }
+        // In particular, opening during migration must not even try to load
+        // the legacy profile (that would publish a backup behind the owner's back).
+        let second = Store::open(root, Context::default());
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+        assert!(second.is_err_and(|e| e.contains("Another window owns Molt storage")));
+
+        let mut files = contents(root);
+        for (name, bytes) in expected {
+            assert_eq!(files.remove(&name).unwrap(), bytes, "{stop:?}: {name:?}");
+        }
+        let sizes: Vec<_> = files.values().map(Vec::len).collect();
+        eprintln!(
+            "{stop:?}: {} temporary file(s), sizes in bytes {sizes:?}",
+            files.len()
+        );
+        if matches!(stop, Stop::Committed) {
+            assert!(files.is_empty());
+        }
+        let (store, mut reopened) = Store::open(root, Context::default()).unwrap();
+        assert_eq!(reopened.chats[0].draft, old.chats[0].draft);
+        let session = &mut reopened.chats[0].session;
+        assert_eq!(session.history[0].text, "fixture");
+        assert!(session.review().is_none() && session.approve(1).is_none());
+        assert_eq!(fs::read(root.join(BACKUP)).unwrap(), legacy);
+        store.finish(reopened, |e| panic!("{e}"));
+        for (name, bytes) in files {
+            assert_eq!(fs::read(root.join(name)).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn killed_saves() {
+        if let Ok(args) = std::env::var(CHILD) {
+            let (root, stop): (PathBuf, Stop) = serde_json::from_str(&args).unwrap();
+            return writer_child(&root, stop);
+        }
+        for point in [
+            Point::Byte(0),
+            Point::Byte(1),
+            Point::Byte(37),
+            Point::Byte(512),
+            Point::Sync,
+            Point::Synced,
+        ] {
+            kill_writer(Stop::Save(point));
+            kill_writer(Stop::Manual(point));
+            kill_writer(Stop::Migration(point));
+        }
+    }
+
+    #[test]
+    fn second_window_cannot_write_until_the_owner_dies() {
+        kill_writer(Stop::Committed);
+    }
+
     #[test]
     fn old_modes_and_preferences_never_expand_project_access() {
         let tmp = tempfile::tempdir().unwrap();
