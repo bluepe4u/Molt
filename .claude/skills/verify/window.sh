@@ -7,7 +7,7 @@
 # Steps: key:<xdotool key>   type:<text>   click:<x>,<y>   wait:<seconds>   shot:<name>
 #        resize:<width>x<height>   restart
 # The window starts at 1280x840 at 0,0, so a coordinate in a screenshot is a coordinate for click.
-# resize fails unless the window really ends up at that size. restart closes the window, requires a clean
+# resize fails unless the window really ends up at that size, which is at most the 1280x840 screen. restart closes the window, requires a clean
 # exit and opens Molt again at 1280x840 with the same home and project.
 set -euo pipefail
 if [ -z "${MOLT_VERIFY_DISPLAY:-}" ]; then
@@ -24,6 +24,9 @@ trap cleanup EXIT
 
 resize() {
   local want=$1 got=""
+  [[ "$want" =~ ^[0-9]+x[0-9]+$ ]] || { echo "FAIL not a size: $want"; exit 2; }
+  # A window larger than the private screen would be cropped in every screenshot.
+  [ "${want%x*}" -le 1280 ] && [ "${want#*x}" -le 840 ] || { echo "FAIL $want does not fit the 1280x840 screen"; exit 2; }
   xdotool windowsize "$wid" "${want%x*}" "${want#*x}"
   for _ in $(seq 20); do
     got=$(xdotool getwindowgeometry --shell "$wid" | awk -F= '/^WIDTH=/{w=$2} /^HEIGHT=/{h=$2} END{print w "x" h}')
@@ -68,7 +71,7 @@ for step in "$@"; do
     type:*) xdotool type --delay 60 "$value" ;;
     click:*) xdotool mousemove "${value%,*}" "${value#*,}" click 1 ;;
     wait:*) sleep "$value" ;;
-    resize:*x*) resize "$value" ;;
+    resize:*) resize "$value" ;;
     restart) close_window; open_window ;;
     shot:*) import -window root "$out/$value.png"; echo "shot $out/$value.png" ;;
     *) echo "FAIL unknown step: $step"; exit 2 ;;
