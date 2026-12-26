@@ -33,8 +33,6 @@ pub(crate) enum CaptureLimit {
     Shell,
 }
 
-// Accumulate complete UTF-8 lines directly in the bounded final capture. Drain
-// overflow without forwarding it or letting the child block on a full pipe.
 fn drain(
     reader: impl Read,
     mode: CaptureLimit,
@@ -42,8 +40,9 @@ fn drain(
 ) -> io::Result<String> {
     let limit = match mode {
         CaptureLimit::Prefix(n) => n,
-        CaptureLimit::Shell => 32768,
+        CaptureLimit::Shell => return drain_shell(reader, observe),
     };
+    // Protocol observers parse one line at a time, only within the saved prefix.
     let mut reader = BufReader::new(reader);
     let mut bytes = Vec::new();
     let mut bounded = reader.by_ref().take(limit as u64);
@@ -60,31 +59,72 @@ fn drain(
     } else {
         bounded.read_to_end(&mut bytes)?;
     }
-    if matches!(mode, CaptureLimit::Shell) && !reader.fill_buf()?.is_empty() {
-        // Keep the first half and a fixed-size ring of the most recent bytes.
-        let (head, tail) = bytes.split_at_mut(limit / 2);
-        let mut start = 0;
-        let mut omitted = 0u64;
-        loop {
-            let n = reader.read(&mut tail[start..])?;
-            if n == 0 {
-                break;
-            }
-            omitted += n as u64;
-            start = (start + n) % tail.len();
-        }
-        tail.rotate_left(start);
-        return Ok(format!(
-            "{}\n[output truncated: {omitted} bytes omitted]\n{}",
-            String::from_utf8_lossy(head),
-            String::from_utf8_lossy(tail)
-        ));
-    }
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if io::copy(&mut reader, &mut io::sink())? > 0 {
         text.push_str("\n[output truncated]");
     }
     Ok(text)
+}
+
+// Keep raw bytes for the result. Once full, overwrite only the second half
+// as a ring. The preview sees each read before those bytes can be overwritten.
+fn drain_shell(mut reader: impl Read, mut observe: Option<Observer>) -> io::Result<String> {
+    const HALF: usize = 16 * 1024;
+    let mut bytes = vec![0; 2 * HALF];
+    let mut start = 0;
+    let mut total = 0u64;
+    let mut pending = Vec::new();
+    loop {
+        let n = match reader.read(&mut bytes[start..]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if let Some(callback) = observe.as_mut() {
+            pending.extend_from_slice(&bytes[start..start + n]);
+            let end = complete_utf8(&pending);
+            if end != 0 {
+                callback(&String::from_utf8_lossy(&pending[..end]));
+                pending.drain(..end);
+            }
+        }
+        total += n as u64;
+        start += n;
+        if start == bytes.len() {
+            start = HALF;
+        }
+    }
+    if !pending.is_empty()
+        && let Some(mut callback) = observe
+    {
+        callback(&String::from_utf8_lossy(&pending));
+    }
+    if total <= bytes.len() as u64 {
+        return Ok(String::from_utf8_lossy(&bytes[..total as usize]).into_owned());
+    }
+    let omitted = total - bytes.len() as u64;
+    let (head, tail) = bytes.split_at_mut(HALF);
+    tail.rotate_left(start - HALF);
+    Ok(format!(
+        "{}\n[output truncated: {omitted} bytes omitted]\n{}",
+        String::from_utf8_lossy(head),
+        String::from_utf8_lossy(tail)
+    ))
+}
+
+// Only a trailing, incomplete code point (up to three bytes) needs the next
+// read. Invalid bytes elsewhere can already be displayed lossily.
+fn complete_utf8(bytes: &[u8]) -> usize {
+    let mut offset = bytes.len().saturating_sub(3);
+    while let Err(err) = std::str::from_utf8(&bytes[offset..]) {
+        offset += err.valid_up_to();
+        let Some(len) = err.error_len() else {
+            return offset;
+        };
+        offset += len;
+    }
+    bytes.len()
 }
 
 // Count response bytes before line buffering, including split UTF-8 and
@@ -220,6 +260,130 @@ pub(crate) fn capture_live(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn prefix_observer_gets_whole_json_lines_and_no_overflow() {
+        let first = "{\"text\":\"東京\"}\r\n";
+        let second = "{\"done\":true}\n";
+        let prefix = format!("{first}{second}");
+        let input = format!("{prefix}ignored\n");
+        let bytes = input.as_bytes();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let text = drain(
+            bytes[..11].chain(&bytes[11..]),
+            CaptureLimit::Prefix(prefix.len()),
+            Some(Box::new(move |line| tx.send(line.to_owned()).unwrap())),
+        )
+        .unwrap();
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [first, second]);
+        assert_eq!(text, format!("{prefix}\n[output truncated]"));
+    }
+
+    #[test]
+    fn shell_observation_preserves_the_raw_head_gap_and_tail() {
+        // Both cuts split a character. Decode the two retained halves independently.
+        let log = format!(
+            "10%\r20%\r\n{}🦀 omitted 東京{}\r100%",
+            "a".repeat(16383 - 9),
+            "z".repeat(16383 - 5)
+        );
+        let bytes = log.as_bytes();
+        let expected = format!(
+            "{}\n[output truncated: {} bytes omitted]\n{}",
+            String::from_utf8_lossy(&bytes[..16384]),
+            bytes.len() - 32768,
+            String::from_utf8_lossy(&bytes[bytes.len() - 16384..]),
+        );
+        for observer in [None, Some(Box::new(|_: &str| {}) as Observer)] {
+            assert_eq!(
+                drain(bytes, CaptureLimit::Shell, observer).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn shell_observer_keeps_streaming_across_capture_and_character_boundaries() {
+        let log = format!("{}🦀\r\n{}東京", "x".repeat(32767), "line\n".repeat(10000));
+        let bytes = log.as_bytes();
+        for split in [32768, 32769, 32770, 32772, bytes.len() - 1] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let saved = drain(
+                bytes[..split].chain(&bytes[split..]),
+                CaptureLimit::Shell,
+                Some(Box::new(move |s| tx.send(s.to_owned()).unwrap())),
+            )
+            .unwrap();
+            let live = rx.try_iter().collect::<String>();
+            assert_eq!(live.len(), log.len());
+            assert_eq!(live, log);
+            assert_eq!(saved, drain(bytes, CaptureLimit::Shell, None).unwrap());
+        }
+    }
+
+    #[test]
+    fn shell_preview_replaces_invalid_bytes_and_flushes_incomplete_utf8_at_eof() {
+        let bytes = b"\xffab\xf0\x9f\xa6\x80\xe6\x9d";
+        for split in 1..bytes.len() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let saved = drain(
+                bytes[..split].chain(&bytes[split..]),
+                CaptureLimit::Shell,
+                Some(Box::new(move |s| tx.send(s.to_owned()).unwrap())),
+            )
+            .unwrap();
+            assert_eq!(saved, "�ab🦀�");
+            assert_eq!(rx.try_iter().collect::<String>(), saved);
+        }
+    }
+
+    #[test]
+    fn shell_partial_line_arrives_before_exit_and_stop_interrupts_the_stream() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = stop.clone();
+        let watch = Watch {
+            stdout: Some(Box::new(move |s| {
+                if !s.is_empty() {
+                    signal.store(true, Ordering::Relaxed);
+                }
+            })),
+            stderr: None,
+        };
+        #[cfg(unix)]
+        let cmd = {
+            let mut cmd = Command::new("/bin/bash");
+            cmd.env_remove("BASH_ENV").args([
+                "--noprofile",
+                "--norc",
+                "-c",
+                "printf waiting; sleep 30",
+            ]);
+            cmd
+        };
+        #[cfg(windows)]
+        let cmd = {
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::Out.Write('waiting'); [Console]::Out.Flush(); Start-Sleep 30",
+            ]);
+            cmd
+        };
+        let err = capture_live(
+            cmd,
+            None,
+            CaptureLimit::Shell,
+            Duration::from_secs(5),
+            None,
+            &stop,
+            watch,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err.to_string(), "Stopped");
+    }
+
     #[test]
     fn observer_handles_split_utf8_and_bounds_the_last_line() {
         let (tx, rx) = std::sync::mpsc::channel();
