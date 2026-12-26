@@ -11,10 +11,14 @@ name with the same port, without changing the bind address. Use a trusted
 machine: local processes can spend the shared USD cap. Stop with Ctrl-C, then
 run --totals. Use a private directory outside the project for the log.
 
+Only the default service tier is supported. If the top-level service_tier is
+absent, the relay inserts "service_tier":"default" and preserves every other
+byte. Reservations use the forwarded byte count, including that addition,
+at the most expensive applicable input rate, plus the output limit.
+
 Each forwarded call occupies one checksummed JSON line. Cost is decimal USD,
-input includes cache reads and writes, output includes reasoning. Reservations
-use request bytes at the most expensive applicable input rate, plus the output
-limit. Missing usage, failed or cut replies and unfinished calls retain their
+input includes cache reads and writes, output includes reasoning.
+Missing usage, failed or cut replies and unfinished calls retain their
 reservation. Totals include that spend. error_calls and error_held_usd count
 reservations from upstream HTTP errors, which need not be actual charges.
 Resume with the same log to keep the cap across runs. An unexpected serving
@@ -300,7 +304,7 @@ def check_tools(tools):
             raise Refusal(400, "Hosted tools cannot be metered")
 
 
-def validate(body):
+def prepare_request(body):
     data = decode(body)
     if not isinstance(data, dict):
         raise Refusal(400, "Expected a JSON object")
@@ -314,7 +318,11 @@ def validate(body):
         raise Refusal(400, "Extra context_management passes cannot be metered")
     if data.get("background", False) is not False:
         raise Refusal(400, "Background calls cannot be metered")
-    if data.get("service_tier", "default") != "default":
+    if "service_tier" not in data:
+        # An omitted tier inherits the project's pricing. The validated object
+        # contains at least "model", so we can insert before its first member.
+        body = body.replace(b"{", b'{"service_tier":"default",', 1)
+    elif data["service_tier"] != "default":
         raise Refusal(400, "Only the default service tier can be metered")
     check_input(data.get("input"))
     check_tools(data.get("tools", []))
@@ -328,7 +336,7 @@ def validate(body):
     stream = data.get("stream", False)
     if type(stream) is not bool:
         raise Refusal(400, "Invalid stream flag")
-    return name, reservation(model, len(body), output), stream
+    return body, name, reservation(model, len(body), output), stream
 
 
 def openai():
@@ -451,8 +459,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             try:
-                body = self.read_body()
-                model, amount, stream = validate(body)
+                body, model, amount, stream = prepare_request(self.read_body())
             except (ValueError, RecursionError) as exc:
                 raise Refusal(400, "Invalid JSON request") from exc
             self.forward(body, model, amount, stream)

@@ -75,6 +75,7 @@ MARKER = "private-text-039fd0"
 NAME = "gpt-6.2-sol"
 MODEL = MODELS[NAME]
 REQUEST = {"model": NAME, "input": MARKER, "max_output_tokens": 40}
+DEFAULT_TIER = b'"service_tier":"default",'
 USAGE = {"input_tokens": 32, "output_tokens": 20,
          "input_tokens_details": {"cached_tokens": 8, "cache_write_tokens": 4},
          "output_tokens_details": {"reasoning_tokens": 12}}
@@ -84,6 +85,11 @@ SUCCESS = {"status": "completed", "output": ["ordinary answer"], "usage": USAGE,
 
 def dump(data):
     return json.dumps(data, ensure_ascii=False).encode()
+
+
+def expected_reservation(request):
+    size = len(dump(request)) + len(DEFAULT_TIER)
+    return reservation(MODEL, size, request["max_output_tokens"])
 
 
 def frame(kind, **data):
@@ -220,9 +226,23 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(totals["molt"]["cached_input"], 16)
         self.assertEqual(totals["molt"]["reasoning"], 24)
 
+    def test_default_tier_preserves_other_bytes(self):
+        start = b" \t\r\n{"
+        rest = (b'\n "model" : ' + dump(NAME) + b', "max_output_tokens":40, '
+                + '"input":"語 { } \\u0021"  }\r\n '.encode())
+        explicit = start + b'"service\\u005ftier" : "default", ' + rest
+        self.fake.first = b"{}"  # Keep the reservation for each body.
+        with self.relay():
+            for raw, expected in [(start + rest, start + DEFAULT_TIER + rest),
+                                  (explicit, explicit)]:
+                self.call(200, raw)
+                self.assertEqual(self.fake.calls[-1][2], expected)
+                self.assertEqual(Decimal(self.rows()[-1]["cost_usd"]),
+                                 reservation(MODEL, len(expected), 40))
+
     def test_stream_arrives_while_another_run_cannot_overspend_then_restart(self):
         req = REQUEST | {"stream": True}
-        reserved = reservation(MODEL, len(dump(req)), req["max_output_tokens"])
+        reserved = expected_reservation(req)
         cost = Usage(32, 20, 8, 4, 12).cost(MODEL)
         cap = reserved + cost
         self.fake.first, self.fake.rest = DELTA, DONE
@@ -292,14 +312,14 @@ class RelayTests(unittest.TestCase):
                          "tools": [{"type": "web_search"}]}]}, "hosted"),
             ({"input": [{"type": "tool_search_output",
                          "tools": [{"type": "code_interpreter"}]}]}, "hosted"),
-            ({"service_tier": "auto"}, "tier"),
-            ({"service_tier": "priority"}, "tier"),
             ({"tool_choice": {"type": "web_search"}}, "hosted"),
             ({"tools": [{"type": "namespace", "tools": [{"type": "file_search"}]}]}, "hosted"),
             ({"input": "https://example.invalid"}, "file"),
             ({"input": "file-1"}, "file"),
             ({"input": [{"type": "item_reference", "id": "msg_1"}]}, "inline"),
         ]
+        for tier in ("auto", None, "priority", "flex", "unknown"):
+            cases.append(({"service_tier": tier}, "tier"))
         for field in ("file_id", "file_url", "image_url", "url"):
             part = {field: "file-1" if field == "file_id" else "https://example.invalid"}
             cases.append(({"input": [{"role": "user", "content": [part]}]}, "file"))
@@ -324,10 +344,25 @@ class RelayTests(unittest.TestCase):
             self.call(200, headers={"Host": host})
         self.assertEqual(len(self.fake.calls), 1)
 
+    def test_added_tier_crosses_price_threshold_before_dispatch(self):
+        limit, higher = MODEL["over"]
+        raw = dump(REQUEST).ljust(limit + 1 - len(DEFAULT_TIER))
+        self.assertLess(len(raw), limit)
+        amount = ((limit + 1) * max(higher[:3]) + REQUEST["max_output_tokens"] * higher[3])
+        amount /= Decimal(1_000_000)
+        with self.relay(amount - Decimal("0.000000001")):
+            self.call(429, raw)
+        self.assertEqual(self.fake.calls, [])
+        self.fake.first = b"{}"
+        with self.relay(amount):
+            self.call(200, raw)
+        self.assertEqual(len(self.fake.calls[0][2]), limit + 1)
+        self.assertEqual(Decimal(self.rows()[0]["cost_usd"]), amount)
+
     def test_long_input_and_missing_output_limit(self):
         limit, higher = MODEL["over"]
         data = {"model": NAME, "input": "語" * (limit // 3 + 1)}
-        size = len(dump(data))
+        size = len(dump(data)) + len(DEFAULT_TIER)
         self.assertGreater(size, limit)
         maximum = (size * max(higher[:3]) + MODEL["output"] * higher[3]) / Decimal(1_000_000)
         with self.relay(maximum - Decimal("0.000000001")):
@@ -360,7 +395,7 @@ class RelayTests(unittest.TestCase):
                     row = self.rows()[-1]
                     self.assertTrue(row["estimated"])
                     self.assertIsNone(row["input"])
-                    expected = reservation(MODEL, len(dump(req)), req["max_output_tokens"])
+                    expected = expected_reservation(req)
                     self.assertEqual(Decimal(row["cost_usd"]), expected)
         self.assertEqual(len(self.rows()), len(cases))
 
@@ -420,7 +455,8 @@ class RelayTests(unittest.TestCase):
 
     def test_inline_client_tools_and_provisional_tiers(self):
         tools = [{"type": "namespace", "name": "client", "tools": [
-            {"type": "function", "name": "shell", "parameters": {"properties": {"url": {}}}},
+            {"type": "function", "name": "shell",
+             "parameters": {"properties": {"url": {}, "service_tier": {"type": "string"}}}},
             {"type": "custom", "name": "apply_patch"},
         ]}]
         req = REQUEST | {"stream": True, "input": [
@@ -432,7 +468,7 @@ class RelayTests(unittest.TestCase):
         with self.relay():
             self.fake.first = opening + DONE
             self.assertEqual(self.call(200, req), self.fake.first)
-            self.assertEqual(self.fake.calls[0][2], dump(req))
+            self.assertEqual(self.fake.calls[0][2], b"{" + DEFAULT_TIER + dump(req)[1:])
             nullable = SUCCESS | {"service_tier": None}
             self.fake.first = frame("response.completed", response=nullable)
             self.call(200, req)
@@ -497,7 +533,7 @@ class RelayTests(unittest.TestCase):
         return {row["run"]: row for row in map(json.loads, output.getvalue().splitlines())}
 
     def test_cap_explains_error_holds_once_and_restores_them(self):
-        amount = reservation(MODEL, len(dump(REQUEST)), REQUEST["max_output_tokens"])
+        amount = expected_reservation(REQUEST)
         cap = 3 * amount
         self.fake.status = 429
         self.fake.first = dump({"error": {"message": KEY + MARKER}})
@@ -520,7 +556,7 @@ class RelayTests(unittest.TestCase):
                 self.assertEqual(Decimal(totals[run]["cost_usd"]), count * amount)
 
     def test_real_usage_gets_the_ordinary_cap_message(self):
-        cap = reservation(MODEL, len(dump(REQUEST)), REQUEST["max_output_tokens"])
+        cap = expected_reservation(REQUEST)
         for attempt in range(2):
             with self.relay(cap):
                 if not attempt:
@@ -532,7 +568,7 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.stderr.getvalue(), "")
 
     def test_local_502_and_cut_stream_do_not_count_as_openai_errors(self):
-        amount = reservation(MODEL, len(dump(REQUEST)), REQUEST["max_output_tokens"])
+        amount = expected_reservation(REQUEST)
         with self.relay(2 * amount):
             self.fake.status = 502
             self.call(502)
