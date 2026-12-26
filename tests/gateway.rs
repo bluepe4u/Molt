@@ -413,6 +413,16 @@ fn the_status_line_stays_small_and_carries_no_billing_counters() {
         status["shell"] = "".into();
         let size = format!("[Molt runtime] {status}").len();
         assert!(size <= STATUS_BYTES, "{size} bytes: {status}");
+
+        // A chat saved before schema 1 still sends its summary.
+        let mut old = serde_json::to_value(&session).unwrap();
+        old["memory"] = "old summary".into();
+        let mut old: Session = serde_json::from_value(old).unwrap();
+        old.restored().unwrap();
+        let job = old.submit("next".into(), Some(Consent::Api(g)));
+        let (_, request) = send(&listener, g, job, 200, &done);
+        let line = *statuses(&request).last().unwrap();
+        assert!(line.contains(r#""memory":"old summary""#), "{line}");
     }
 }
 #[test]
