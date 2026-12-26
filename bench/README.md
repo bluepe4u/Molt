@@ -37,33 +37,35 @@ From [Terminal-Bench](https://github.com/harbor-framework/terminal-bench) 4.1.0,
 | --- | --- | --- | --- |
 | 1 | `retro-console-soc` | Hardware | 10 h |
 | 2 | `vllm-deepseek-streaming` | ML | 2 h |
-| 3 | `music-harmony` | Media | 1 h |
-| 4 | `cargo-flight-dispatch` | Operations | 2.5 h |
-| 5 | `foodstuff-beta-activity` | Science | 1.5 h |
-| 6 | `photonic-waveguide-routing` | Software | 0.75 h |
-| 7 | `risk-scorer-replay` | ML | 4 h |
-| 8 | `production-planning` | Operations | 4 h |
-| 9 | `roy-polymorph-cn` | Science | 3 h |
-| 10 | `bun-sourcemap-leak` | Software | 1.5 h |
+| 3 | `cargo-flight-dispatch` | Operations | 2.5 h |
+| 4 | `foodstuff-beta-activity` | Science | 1.5 h |
+| 5 | `photonic-waveguide-routing` | Software | 0.75 h |
+| 6 | `risk-scorer-replay` | ML | 4 h |
+| 7 | `production-planning` | Operations | 4 h |
+| 8 | `roy-polymorph-cn` | Science | 3 h |
+| 9 | `bun-sourcemap-leak` | Software | 1.5 h |
+| 10 | `embedding-drift-monitor` | ML | 5 h |
 
 A rule chose them, not a person's taste:
 
-1. Keep the tasks that fit a laptop: no GPU, at most 2 CPUs and 4 GB of memory, one container, and no image tied to Intel processors. That leaves 21 of 66, none of them in Security.
+1. Keep the tasks that fit a laptop: no GPU, at most 2 CPUs and 4 GB of memory, one container, and no image tied to Intel processors. Leave out `music-harmony`, whose sheet music must be seen: Molt sends only text, and the relay refuses images. That leaves 20 of 66, none of them in Security or Media.
 2. Go through the categories in alphabetical order and take the task with the shortest expert estimate from each. Repeat until there are ten.
+
+Leaving out images hides something Molt cannot do and the other two can. The report must say so.
 
 Shorter tasks were preferred on purpose. Freehand's authors report 29% to 35% for GPT-6 Sol on the full set, and ten tasks that everyone fails would show nothing. The scores are therefore **not comparable** with published Terminal-Bench scores.
 
-**Check them first.** Before the first live run, run each task's own solution on the pilot computer with `-a oracle`, which uses no model. If one fails there, replace it with the next in this list and write down why: `embedding-drift-monitor`, `fin-saccr-rwa`, `sound-change-cascade`, `mvcc-lsm-compaction`.
+**Check them first.** Before the first live run, run each task's own solution on the pilot computer with `-a oracle`, which uses no model. If one fails there, replace it with the next in this list and write down why: `fin-saccr-rwa`, `sound-change-cascade`, `mvcc-lsm-compaction`.
 
 ## The same conditions for all three
 
 - **Model:** `gpt-6.2-sol` with `high` reasoning effort.
-- **Time:** one hour per run, an eighth of what the tasks allow. That bounds the pilot at about ten hours, plus image builds and checks.
+- **Time:** one hour per run, an eighth of what the tasks allow. That bounds the pilot at about ten hours, plus image builds and checks. The task texts say 28800 seconds, so every run gets the same two added sentences: the real limit, and that images are not accepted.
 - **Load:** the three harnesses run the same task side by side, then the next task starts. Each container may use up to 4 GB of memory, so give Docker 12 GB if the computer allows it. With less, a container can run out of memory, which scoring rule 4 covers.
 - **Once each:** no best of several attempts.
 - **Relay:** one port per run. Molt sends no run name, so the port identifies it.
 - **Web search off:** the relay refuses tools that OpenAI bills separately. Commands can still use the network inside the container, equally for all three.
-- **Versions:** Harbor 0.31.0 and Codex 0.180.0. Record the Molt and Freehand commits with the results.
+- **Versions:** Harbor 0.31.0, Codex 0.180.0 and Freehand `6812004`. Record the Molt commit with the results.
 
 Each harness otherwise keeps its normal behavior, and these differences belong in the report:
 
@@ -76,7 +78,8 @@ Each harness otherwise keeps its normal behavior, and these differences belong i
 Install Harbor with Freehand's adapter, and get the tasks:
 
 ```sh
-uv tool install --python 3.12 harbor==0.31.0 --with git+https://github.com/microsoft/FreeHand
+uv tool install --python 3.12 harbor==0.31.0 \
+  --with git+https://github.com/microsoft/FreeHand@6812004f612c3814039ad331217360b39c3680c0
 git clone --depth 1 --branch v4.1.0 https://github.com/harbor-framework/terminal-bench ../terminal-bench
 ```
 
@@ -91,12 +94,13 @@ export HARBOR_TELEMETRY=0 PYTHONPATH=bench OPENAI_API_KEY=unused
 relay=http://host.docker.internal
 pilot() {
   harbor run --yes -p "../terminal-bench/tasks/$TASK" --job-name "$TASK-$1" -o target/bench/jobs \
-    --ak reasoning_effort=high --agent-timeout-multiplier 0.125 "${@:2}"
+    --agent-timeout-multiplier 0.125 \
+    --extra-instruction "The time limit for this run is 3600 seconds, not 28800. The model connection accepts text only, so do not attach images." "${@:2}"
 }
 
-pilot molt -a molt_agent:MoltAgent -m gpt-6.2-sol \
+pilot molt -a molt_agent:MoltAgent -m gpt-6.2-sol --ak reasoning_effort=high \
   --ak binary=target/bench/release/examples/bench --ak api_base="$relay:$MOLT_PORT/v1" &
-pilot codex -a codex -m openai/gpt-6.2-sol \
+pilot codex -a codex -m openai/gpt-6.2-sol --ak reasoning_effort=high \
   --ak version=0.180.0 --ak disable_web_search=true --base-url "$relay:$CODEX_PORT/v1" &
 pilot freehand -a freehand.integrations.harbor:FreehandAgent -m gpt-6.2-sol \
   --ak api_base="$relay:$FREEHAND_PORT/v1" &
@@ -105,7 +109,9 @@ wait
 
 The key above is a placeholder, because Codex insists on one. The relay drops it and adds the real key itself. Never put the real key in the environment.
 
-Molt's part is rehearsed. The Codex and Freehand commands come from Harbor's options and [Freehand's guide](https://github.com/microsoft/FreeHand/blob/main/docs/benchmarks.md) and have not been run yet, so try each once against a stand-in server before the live run.
+Freehand gets no effort option, because Harbor 0.31.0 refuses it for that adapter. Its default is already `high`.
+
+Molt and Freehand have each finished the rehearsal task this way, through Harbor and the relay, against a fake OpenAI server on Linux. Codex 0.180.0 has only been tried through the relay, not through Harbor. Try it once before the live run.
 
 On Linux, containers cannot reach the computer's loopback address, so the relay needs another way in there. The pilot computer is a Mac.
 
@@ -117,10 +123,10 @@ Fixed before the first live run. Changing any of it afterwards means starting ag
 2. **Tokens and cost:** from the relay's log only, for all three: uncached input, cached input, output and dollars. What a harness reports about itself is a cross-check.
 3. **The files decide, not how the run ended.** Harbor also checks the task after a timeout, a crash, an invalid reply or a harness limit, for all three alike. If the checks pass, the task counts as solved, and the table says how the run ended. Tokens and cost of failed runs stay in the totals.
 4. **One rerun, only for trouble outside the harness:** an error from OpenAI, the relay, Harbor or Docker, including a container that ran out of memory. Report both attempts. The second one counts for the score, and the cost of both is shown.
-5. **If the spending cap stops the pilot,** only tasks that all three harnesses finished are compared. The report says which are missing. The cap can end the pilot early, because a request that OpenAI refuses may count at its highest possible cost.
+5. **If the spending cap stops the pilot,** only tasks that all three harnesses finished are compared. The report says which are missing. The cap can end the pilot early, because each request that OpenAI refuses stays booked at its highest possible cost, about $1.30 or more.
 6. **Report** every run in one table: reward, tokens, cost, time and how it ended. Then the totals per harness, and cost per solved task.
 7. **What it may claim:** ten tasks run once show direction and find problems. A difference of one or two solved tasks is noise. No public claim follows from this pilot.
 
-Harbor marks a run that ended on a failed provider request as `ApiError`, and any other early end of Molt's runner as `NonZeroAgentExitCodeError`. The first may qualify for rule 4 and the second never does. Check the relay's log before deciding.
+Harbor marks a run that ended on a failed provider request as `ApiError`, and any other early end of Molt's runner as `NonZeroAgentExitCodeError`. The first may qualify for rule 4 and the second never does. Freehand reports no error to Harbor when a request is refused. So decide from the relay's log, not from Harbor's status: its totals count failed calls per run.
 
 Task files, answers and transcripts stay in `target/`, which Git ignores. Do not commit them: the benchmark's authors ask that its content stays out of training data.
