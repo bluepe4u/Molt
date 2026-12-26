@@ -63,7 +63,7 @@ Shorter tasks were preferred on purpose. Freehand's authors report 29% to 35% fo
 - **Once each:** no best of several attempts.
 - **Relay:** one port per run. Molt sends no run name, so the port identifies it.
 - **Web search off:** the relay refuses tools that OpenAI bills separately. Commands can still use the network inside the container, equally for all three.
-- **Versions:** Harbor 0.31.0. Record the Molt and Freehand commits and the Codex version with the results.
+- **Versions:** Harbor 0.31.0 and Codex 0.180.0. Record the Molt and Freehand commits with the results.
 
 Each harness otherwise keeps its normal behavior, and these differences belong in the report:
 
@@ -80,7 +80,9 @@ uv tool install --python 3.12 harbor==0.31.0 --with git+https://github.com/micro
 git clone --depth 1 --branch v4.1.0 https://github.com/harbor-framework/terminal-bench ../terminal-bench
 ```
 
-Start the relay with one run name per task and harness. Its own instructions are at the top of `bench/gateway.py`. Allow the host name `host.docker.internal` there: Molt does not need that option, but Codex and Freehand do.
+Start the relay with one run name per task and harness. Its own instructions are at the top of `bench/gateway.py`. Pass `--allow-host host.docker.internal`: Molt does not need it, but Codex and Freehand do. The relay picks new ports at every start and prints them, so take each run's port from those lines.
+
+Before entering the key, check in the OpenAI project's settings that the default service tier is standard. Molt and Codex do not name a tier in their requests, so a project set to priority would bill the first calls at a higher price.
 
 For each task, set `TASK` and the three ports, and start these three together in Bash:
 
@@ -95,7 +97,7 @@ pilot() {
 pilot molt -a molt_agent:MoltAgent -m gpt-6.2-sol \
   --ak binary=target/bench/release/examples/bench --ak api_base="$relay:$MOLT_PORT/v1" &
 pilot codex -a codex -m openai/gpt-6.2-sol \
-  --ak disable_web_search=true --base-url "$relay:$CODEX_PORT/v1" &
+  --ak version=0.180.0 --ak disable_web_search=true --base-url "$relay:$CODEX_PORT/v1" &
 pilot freehand -a freehand.integrations.harbor:FreehandAgent -m gpt-6.2-sol \
   --ak api_base="$relay:$FREEHAND_PORT/v1" &
 wait
@@ -115,7 +117,7 @@ Fixed before the first live run. Changing any of it afterwards means starting ag
 2. **Tokens and cost:** from the relay's log only, for all three: uncached input, cached input, output and dollars. What a harness reports about itself is a cross-check.
 3. **Failures count.** A wrong answer, a timeout, a crash, an invalid reply or a harness limit is a 0, and its tokens and cost stay in the totals.
 4. **One rerun, only for trouble outside the harness:** an error from OpenAI, the relay, Harbor or Docker, including a container that ran out of memory. Report both attempts. The second one counts for the score, and the cost of both is shown.
-5. **If the spending cap stops the pilot,** only tasks that all three harnesses finished are compared. The report says which are missing.
+5. **If the spending cap stops the pilot,** only tasks that all three harnesses finished are compared. The report says which are missing. The cap can end the pilot early, because a request that OpenAI refuses may count at its highest possible cost.
 6. **Report** every run in one table: reward, tokens, cost, time and how it ended. Then the totals per harness, and cost per solved task.
 7. **What it may claim:** ten tasks run once show direction and find problems. A difference of one or two solved tasks is noise. No public claim follows from this pilot.
 
