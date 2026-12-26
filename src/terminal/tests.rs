@@ -94,6 +94,20 @@ fn missing_directory_never_runs_in_a_fallback() {
     assert!(terms.0[&root].status.starts_with("Terminal error"));
     assert!(!text(&terms.0[&root]).contains("wrong-folder"));
 }
+
+#[cfg(unix)]
+fn child_exited(pid: i32) -> bool {
+    // SAFETY: signal 0 only tests whether the fixture child exists.
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    }
+    // A container's PID 1 may leave the orphaned sleep as a zombie.
+    // Its PID still exists, but only state Z confirms it has exited.
+    cfg!(target_os = "linux")
+        && fs::read_to_string(format!("/proc/{pid}/status"))
+            .is_ok_and(|status| status.lines().any(|line| line.starts_with("State:\tZ ")))
+}
+
 #[test]
 fn stop_and_shutdown_reap_running_terminals() {
     let tmp = tempfile::tempdir().unwrap();
@@ -129,8 +143,7 @@ fn stop_and_shutdown_reap_running_terminals() {
                 .trim()
                 .parse::<i32>()
                 .unwrap();
-            // SAFETY: signal 0 only tests whether the fixture child exists.
-            wait(|| unsafe { libc::kill(pid, 0) } != 0);
+            wait(|| child_exited(pid));
         }
         fs::remove_file(file).unwrap();
     }
