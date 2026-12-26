@@ -173,6 +173,16 @@ fn manage(root: &Path, task: Task) -> Result<(String, Vec<Chat>), String> {
 
 pub type SaveAck = mpsc::Receiver<io::Result<()>>;
 
+// A concurrent fork may hold a duplicate until exec. Unlock explicitly on
+// both failed opens and worker shutdown instead of waiting for the last close.
+struct StorageLock(File);
+
+impl Drop for StorageLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Store {
     pub root: std::path::PathBuf,
     tx: mpsc::Sender<Task>,
@@ -316,6 +326,7 @@ impl Store {
             .map_err(|e| e.to_string())?;
         lock.try_lock()
             .map_err(|_| "Another window owns Molt storage. This window is temporary.")?;
+        let lock = StorageLock(lock);
         let saved = load(root)?;
         // An existing lock may still be writable in a read-only directory.
         // Check the same operation a save needs, only after acquiring the lock.
@@ -353,9 +364,7 @@ impl Store {
                 let _ = report.send(update);
                 ctx.request_repaint();
             }
-            // A concurrent fork may briefly hold a duplicate until exec. Release
-            // explicitly so a clean restart doesn't wait for its last close.
-            let _ = lock.unlock();
+            drop(lock);
         });
         Ok((
             Self {
