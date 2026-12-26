@@ -425,15 +425,179 @@ fn plan_still_stops_on_cancellation_or_invalid_input() {
     assert!(s.receive(read.run(&AtomicBool::new(true))).is_none());
     assert_eq!(s.history.last().unwrap().text, "Stopped");
     s.submit("inspect".into(), None);
-    assert!(
-        s.receive(Ok(molt::agent::Reply::Model(Completion::shell(
+    let next = s
+        .receive(Ok(molt::agent::Reply::Model(Completion::shell(
             "ls".into(),
-            0
+            0,
         ))))
-        .is_none()
+        .unwrap();
+    assert!(!next.running_shell() && s.review().is_none());
+    assert_eq!(
+        s.history.last().unwrap().text,
+        "Not run. timeout_s is 0. Use 1 to 86400."
     );
-    assert!(s.history.last().unwrap().text.contains("invalid command"));
-    assert!(s.review().is_none());
+}
+
+/// Answer the outstanding request with one shell call, without a provider.
+fn shell(s: &mut Session, job: Job, command: &str, timeout_s: u64) -> Option<Job> {
+    assert!(!job.running_shell());
+    let reply = job.run_with(&AtomicBool::new(false), |req, _| {
+        assert!(req.review.is_none());
+        Ok(Completion::shell(command.into(), timeout_s))
+    });
+    s.receive(reply)
+}
+
+#[test]
+fn refused_calls_explain_themselves_and_never_reach_review_or_run() {
+    use molt::agent::Policy;
+    let long = format!("echo no > marker;  # {}", "é".repeat(4086));
+    assert_eq!(long.len(), 8193);
+    let both = format!("echo no > marker\r\n{long}");
+    for policy in [
+        Policy::Manual,
+        Policy::Plan,
+        Policy::Auto,
+        Policy::FullAccess,
+    ] {
+        for (command, timeout_s, reasons) in [
+            (" \n", 5, &["The script is blank."][..]),
+            (&long, 5, &["is 8193 bytes and the limit is 8192"]),
+            ("echo no > marker\r\n", 5, &["U+000D"]),
+            (
+                "echo no > marker; echo '\u{202e}\u{200d}'",
+                5,
+                &["U+200D, U+202E"],
+            ),
+            ("echo no > marker", 0, &["timeout_s is 0. Use 1 to 86400."]),
+            ("echo no > marker", 86_401, &["timeout_s is 86401."]),
+            (&both, 0, &["is 8211 bytes", "U+000D", "timeout_s is 0."]),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut s = session(root.path());
+            s.policy = policy;
+            let job = s.submit("task".into(), None);
+            let next = shell(&mut s, job, command, timeout_s).unwrap();
+            assert!(!next.running_shell() && !s.judging() && s.review().is_none());
+            assert!((0..4).all(|call| s.approve(call).is_none()));
+            assert_eq!(s.policy, policy);
+            let [_, refused, result] = s.history.as_slice() else {
+                panic!("task, refused command, reason");
+            };
+            assert!(refused.role == Role::Command && result.role == Role::Output);
+            assert!(refused.text.starts_with("Not run: ") && refused.text.len() < 9000);
+            // The saved row spells out what a person could not have seen.
+            assert!(!refused.text.contains(['\r', '\u{202e}', '\u{200d}']));
+            assert!(result.text.starts_with("Not run. "));
+            for reason in reasons {
+                assert!(result.text.contains(reason), "{}", result.text);
+            }
+            // The next request carries the reason and costs one call of the same budget.
+            let answer = next.run_with(&AtomicBool::new(false), |req, _| {
+                assert_eq!(req.input.history.last().unwrap().text, result.text);
+                let first = req.limits.max_calls - 1;
+                assert_eq!(req.input.calls_left, first - 1);
+                Completion::answer("done".into())
+            });
+            assert!(s.receive(answer).is_none());
+            assert_eq!(s.history.last().unwrap().text, "done");
+            assert!(!root.path().join("marker").exists());
+        }
+    }
+}
+
+#[test]
+fn the_longest_allowed_script_still_reaches_review_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    let mut s = session(root.path());
+    let script = format!("echo {}", "x".repeat(8192 - 5));
+    proposed(&mut s, "task", &script);
+    let call = s.review().unwrap().call;
+    // A person's own edit is still held to the limit, and keeps the review open.
+    assert!(s.edit(call, format!("{script}x")).is_err());
+    assert_eq!(s.review().unwrap().command, script);
+}
+
+#[test]
+fn three_refusals_in_a_row_end_the_turn_and_a_valid_call_starts_over() {
+    let root = tempfile::tempdir().unwrap();
+    let mut s = session(root.path());
+    let ended = "Stopped after three refused commands in a row.";
+    let mut job = s.submit("task".into(), None);
+    for _ in 0..2 {
+        job = shell(&mut s, job, "", 5).unwrap();
+    }
+    assert!(shell(&mut s, job, "echo valid", 5).is_none());
+    let call = s.review().unwrap().call;
+    let mut job = s.deny_with(call, "not now").unwrap();
+    for _ in 0..2 {
+        job = shell(&mut s, job, "", 5).unwrap();
+    }
+    assert!(shell(&mut s, job, "", 5).is_none());
+    assert_eq!(s.history.last().unwrap().text, ended);
+    assert!(s.review().is_none() && s.approve(call).is_none());
+    assert_eq!(s.meter.calls, 6);
+    // A new message starts a new count. It never revives a refused command.
+    let mut job = s.submit("again".into(), None);
+    for _ in 0..2 {
+        job = shell(&mut s, job, "", 5).unwrap();
+    }
+    assert!(shell(&mut s, job, "", 5).is_none());
+    assert_eq!(s.history.last().unwrap().text, ended);
+}
+
+#[test]
+fn refusals_respect_the_budget_stop_stale_replies_and_chat_only() {
+    use molt::agent::{Limits, Policy, Reply};
+    let root = tempfile::tempdir().unwrap();
+    let mut s = session(root.path());
+    let capped = Limits {
+        max_calls: 1,
+        ..Limits::default()
+    };
+    let job = s.submit_with_limits("task".into(), "", None, false, capped);
+    assert!(shell(&mut s, job, "", 5).is_none());
+    assert!(s.history.last().unwrap().text.contains("Step limit"));
+
+    let job = s.submit("task".into(), None);
+    let next = shell(&mut s, job, "", 5).unwrap();
+    let late = next.run_with(&AtomicBool::new(false), |_, _| {
+        Ok(Completion::shell("echo late".into(), 5))
+    });
+    s.end("Stopped".into());
+    assert!(s.receive(late).is_none() && s.review().is_none());
+
+    let job = s.submit("task".into(), None);
+    let next = shell(&mut s, job, "", 5).unwrap();
+    let stopped = next.run_with(&AtomicBool::new(true), |_, _| panic!("sent after Stop"));
+    assert!(s.receive(stopped).is_none());
+    assert_eq!(s.history.last().unwrap().text, "Stopped");
+
+    s.policy = Policy::ChatOnly;
+    s.submit("question".into(), None);
+    let reply = Ok(Reply::Model(Completion::shell(String::new(), 5)));
+    assert!(s.receive(reply).is_none());
+    assert_eq!(
+        s.history.last().unwrap().text,
+        "Chat only blocked a command. Nothing ran."
+    );
+}
+
+#[test]
+fn a_context_edit_waits_through_a_refusal_for_a_valid_reply() {
+    let root = tempfile::tempdir().unwrap();
+    let mut s = session(root.path());
+    let next = edit(&mut s, EDIT);
+    let next = shell(&mut s, next, "", 5).unwrap();
+    let original = s.context();
+    assert_eq!(original.items[0].text, "unabridged task");
+    let answer = next.run_with(&AtomicBool::new(false), |req, _| {
+        assert_eq!(req.input.history[0].text, "kept fact");
+        assert!(req.input.history.last().unwrap().text.contains("blank"));
+        Completion::answer("done".into())
+    });
+    assert!(s.receive(answer).is_none());
+    assert_eq!(s.context().items[0].text, "kept fact");
 }
 
 #[test]

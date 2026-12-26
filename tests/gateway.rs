@@ -1248,3 +1248,42 @@ fn responses_refusal_cannot_be_overridden_by_a_completed_tool_call() {
     }
     assert!(accepted.is_empty(), "accepted refused frames: {accepted:?}");
 }
+
+#[test]
+fn a_refused_script_goes_back_under_its_own_call_with_the_reason() {
+    for protocol in Protocol::ALL {
+        let tmp = tempfile::tempdir().unwrap();
+        let (listener, g) = fixture(protocol);
+        let mut s = Session::new(tmp.path().canonicalize().unwrap());
+        s.model = g.model(MODEL).unwrap();
+        s.policy = Policy::FullAccess;
+        let script = format!("echo no > marker # {}", "x".repeat(8192));
+        let body = call(protocol, "call-1")
+            .to_string()
+            .replace(COMMAND, &script);
+        let job = s.submit("task".into(), Some(Consent::Api(g)));
+        let (reply, _) = send(&listener, g, job, 200, &body);
+        let follow = s.receive(reply).unwrap();
+        assert!(!follow.running_shell());
+        let (reply, request) = send(
+            &listener,
+            g,
+            follow,
+            200,
+            &call(protocol, "call-2").to_string(),
+        );
+        // The provider gets its own call back in full, with the reason as the result.
+        let sent = request.to_string();
+        assert!(sent.contains(&script) && sent.matches("call-1").count() >= 2);
+        assert!(sent.contains("bytes and the limit is 8192."));
+        assert!(!sent.contains("more bytes not shown"));
+        // The corrected call runs as usual, and only that one.
+        let run = s.receive(reply).unwrap();
+        assert!(run.running_shell());
+        assert_eq!(s.history.last().unwrap().text, COMMAND);
+        s.receive(run.run(&AtomicBool::new(false))).unwrap();
+        assert!(!tmp.path().join("marker").exists());
+        let saved = serde_json::to_string(&s).unwrap();
+        assert!(saved.contains("more bytes not shown") && !saved.contains("call-1"));
+    }
+}
