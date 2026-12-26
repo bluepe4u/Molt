@@ -29,6 +29,18 @@ uv run --no-project --python 3.12 --with harbor==0.31.0 bench/molt_agent.py targ
 
 It must end with `Rehearsal passed`. Run it on the computer that will run the pilot, because it also proves that containers there can reach a server on the computer's loopback address.
 
+### On a Mac with an external SSD
+
+Running from a folder on the SSD moves the job files there, but Docker's images and containers stay on the internal disk until you move them too.
+
+1. **Format.** The SSD must be APFS, because Docker's disk image and Harbor's job folder need sparse files and Unix permissions, which exFAT lacks. `diskutil info /Volumes/<name>` shows the format. Formatting erases the disk. Do not use a Time Machine disk.
+2. **Connection.** Use a USB 3 or Thunderbolt port and cable. A slow disk eats into the one-hour limit of all three harnesses.
+3. **Docker.** In Docker Desktop, open **Settings → Resources → Advanced** and choose a folder on the SSD as the disk image location. Set the memory limit in the same visit. Applying restarts Docker and stops running containers. Never move the image in Finder.
+4. **Files.** Clone Molt onto the SSD and run every command here from that clone. The runner, the tasks in `../terminal-bench` and Harbor's jobs in `target/bench/jobs` then all land on it. Docker Desktop shares `/Volumes` with containers by default.
+5. **Rehearse** from there, with the command above, before anything else.
+6. **During the pilot,** run `caffeinate -ims` in another terminal, so that the Mac does not sleep, and leave the SSD connected.
+7. **Afterwards,** move Docker's disk image back before unplugging the SSD.
+
 ## The ten tasks
 
 From [Terminal-Bench](https://github.com/harbor-framework/terminal-bench) 4.1.0, tag `v4.1.0`, commit `4070d6cef56a7d20cb5dc98d5e10ada88a6b9440`:
