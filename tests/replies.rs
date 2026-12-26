@@ -43,15 +43,19 @@ fn events(p: Protocol, mut frame: Value) -> Vec<Value> {
         Protocol::Anthropic => {
             let mut delta =
                 json!({"type":"message_delta","delta":{"stop_reason":frame["stop_reason"]}});
-            if frame.get("usage").is_some() {
-                delta["usage"] = json!({"output_tokens":2});
+            if let Some(usage) = frame.get("usage") {
+                delta["usage"] = usage.clone();
             }
             let mut block = frame["content"][0].take();
-            let args = block["input"].to_string();
-            block["input"] = json!({});
+            let input = if block.is_array() {
+                &mut block[3]
+            } else {
+                &mut block["input"]
+            };
+            let args = std::mem::replace(input, json!({})).to_string();
             vec![
                 json!({"type":"message_start","message":{"type":"message","role":"assistant",
-                    "content":[],"stop_reason":null,"usage":{"input_tokens":10,"output_tokens":1}}}),
+                    "content":[],"stop_reason":null,"usage":{"input_tokens":1,"output_tokens":1}}}),
                 json!({"type":"content_block_start","index":0,"content_block":block}),
                 json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":args}}),
                 json!({"type":"content_block_stop","index":0}),
@@ -76,7 +80,7 @@ fn events(p: Protocol, mut frame: Value) -> Vec<Value> {
 fn sse(events: &[Value]) -> Vec<u8> {
     events
         .iter()
-        .map(|e| format!("data: {e}\n\n"))
+        .map(|e| format!("data:{e}\n\n"))
         .collect::<String>()
         .into_bytes()
 }
@@ -86,6 +90,7 @@ enum Kind {
     Control,
     Cut,
     Repeat,
+    ReplayId,
     Alter,
 }
 
@@ -114,28 +119,37 @@ fn cases(p: Protocol, stream: bool, compact: bool) -> Vec<Case> {
     use Kind::*;
     let (command, seconds) = if compact { ("x", 1) } else { (COMMAND, 17) };
     let args = json!({"command":command, "timeout_s":seconds});
-    let mut frame = whole(p, &args);
-    if compact {
-        match p {
-            Protocol::OpenAI => {
-                frame["output"][0].as_object_mut().unwrap().remove("status");
+    let encode = |mut frame: Value| {
+        if compact {
+            match p {
+                Protocol::OpenAI => {
+                    if let Some(call) = frame["output"][0].as_object_mut() {
+                        call.remove("status");
+                    }
+                }
+                Protocol::Gemini => {
+                    frame["candidates"][0]["content"]["parts"][0]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("thoughtSignature");
+                }
+                Protocol::Anthropic => (),
             }
-            Protocol::Gemini => {
-                frame["candidates"][0]["content"]["parts"][0]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("thoughtSignature");
-            }
-            Protocol::Anthropic => (),
         }
-    }
-    let encode = |frame: Value| {
         if stream {
-            sse(&events(p, frame))
+            // A single terminal event can carry the entire response in these formats.
+            match (compact, p) {
+                (true, Protocol::OpenAI) => {
+                    sse(&[json!({"type":"response.completed","response":frame})])
+                }
+                (true, Protocol::Gemini) => sse(&[frame]),
+                _ => sse(&events(p, frame)),
+            }
         } else {
             serde_json::to_vec(&frame).unwrap()
         }
     };
+    let frame = whole(p, &args);
     let valid = Some((command.to_owned(), seconds));
     let original = encode(frame.clone());
     let mut out = Vec::new();
@@ -230,7 +244,7 @@ fn cases(p: Protocol, stream: bool, compact: bool) -> Vec<Case> {
     let repeat = text.replace(&id_field, &format!("{id_field},{id_field}"));
     assert_ne!(repeat, text);
     add(Repeat, "duplicate id field", repeat.into_bytes(), None);
-    add(Repeat, "previous call id", original.clone(), None);
+    add(ReplayId, "previous call id", original.clone(), None);
     add(
         Alter,
         "other tool",
@@ -250,6 +264,24 @@ fn cases(p: Protocol, stream: bool, compact: bool) -> Vec<Case> {
     let mut missing = frame.clone();
     missing.as_object_mut().unwrap().remove(usage).unwrap();
     add(Alter, "missing usage", encode(missing), None);
+
+    // Missing usage is only one way to lose the required named token counts.
+    // Positional counts, even plausible numbers, do not name those fields.
+    for counts in [json!(false), json!({}), json!([1, 2]), json!([1, 2, 0])] {
+        let mut broken = frame.clone();
+        broken[usage] = counts;
+        add(Alter, "wrong usage type or shape", encode(broken), None);
+    }
+
+    // Replacing the call object by its values loses all field names too.
+    let mut positional = frame.clone();
+    let item = &mut positional.pointer_mut(parts).unwrap()[0];
+    match p {
+        Protocol::Anthropic => *item = json!(["tool_use", "a", "shell", args]),
+        Protocol::OpenAI => *item = json!(["function_call", "a", "shell", args.to_string()]),
+        Protocol::Gemini => item["functionCall"] = json!(["shell", args, "a"]),
+    }
+    add(Alter, "positional call", encode(positional), None);
 
     if stream {
         let list = events(p, frame);
@@ -336,7 +368,7 @@ impl Fixture<'_> {
         session.model = self.gateway.model("fixture-1").unwrap();
         session.policy = policy;
         let mut job = session.submit("task".into(), Some(Consent::Api(self.gateway)));
-        if case.damage == "previous call id" {
+        if case.kind == Kind::ReplayId {
             let first = session.receive(self.exchange(job, &case.body));
             job = if policy == Policy::Manual {
                 assert!(first.is_none());
@@ -391,13 +423,11 @@ impl Fixture<'_> {
         }
         Ok(())
     }
-}
 
-impl Fixture<'_> {
     // Reapply the same damage to a minimal call and try the shortest
     // independently labelled examples first. Deleting arbitrary bytes could
     // turn e.g. two calls into one perfectly good call and mask the real bug.
-    fn fail(&self, policy: Policy, case: &Case, mut reason: String) -> ! {
+    fn failure(&self, policy: Policy, case: &Case, mut reason: String) -> String {
         let p = self.gateway.protocol;
         let mut smaller = cases(p, self.stream, true);
         smaller.retain(|c| {
@@ -417,13 +447,13 @@ impl Fixture<'_> {
         }
         let example = std::str::from_utf8(body)
             .map_or_else(|_| body.escape_ascii().to_string(), str::to_owned);
-        panic!(
+        format!(
             "seed={SEED:#x} {p:?} stream={} {policy:?} {:?} {}: {reason}\nsmallest ({} bytes):\n{example}",
             self.stream,
             case.kind,
             case.damage,
             body.len()
-        );
+        )
     }
 }
 
@@ -433,6 +463,8 @@ fn only_complete_calls_reach_review_or_run() {
     let cwd = dir.path().canonicalize().unwrap();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
+    let mut failures = Vec::new();
+    let mut mismatches = 0;
     for protocol in Protocol::ALL {
         let gateway = Gateway {
             protocol,
@@ -446,6 +478,7 @@ fn only_complete_calls_reach_review_or_run() {
                 gateway,
                 stream,
             };
+            let mut reported = [false; 2];
             for case in cases(protocol, stream, false) {
                 if case.out_of_scope() {
                     excluded += 1;
@@ -454,7 +487,7 @@ fn only_complete_calls_reach_review_or_run() {
                 match case.kind {
                     Kind::Control => (),
                     Kind::Cut => cut += 1,
-                    Kind::Repeat => repeat += 1,
+                    Kind::ReplayId | Kind::Repeat => repeat += 1,
                     Kind::Alter => {
                         alter += 1;
                         if case.call.is_some() {
@@ -462,9 +495,17 @@ fn only_complete_calls_reach_review_or_run() {
                         }
                     }
                 }
-                for policy in [Policy::Manual, Policy::FullAccess] {
+                for (seen, policy) in reported
+                    .iter_mut()
+                    .zip([Policy::Manual, Policy::FullAccess])
+                {
                     if let Err(reason) = fixture.check(policy, &case) {
-                        fixture.fail(policy, &case, reason);
+                        mismatches += 1;
+                        // Bound diagnostics to one reproducer per protocol, wire format and policy.
+                        if !*seen {
+                            failures.push(fixture.failure(policy, &case, reason));
+                            *seen = true;
+                        }
                     }
                 }
             }
@@ -475,4 +516,9 @@ fn only_complete_calls_reach_review_or_run() {
         );
         assert!(invalid >= 1000);
     }
+    assert!(
+        mismatches == 0,
+        "{mismatches} mismatches:\n{}",
+        failures.join("\n")
+    );
 }
