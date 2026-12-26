@@ -880,7 +880,7 @@ impl Molt {
                 let stopped = self
                     .interrupted
                     .get(&self.active)
-                    .filter(|view| !view.stdout.is_empty() || !view.stderr.is_empty())
+                    .filter(|view| view.has_output())
                     .and_then(|view| {
                         let history = &self.session().history;
                         let last = history.iter().rposition(|e| e.role == Role::Command)?;
@@ -969,7 +969,7 @@ impl Molt {
                                     if partial.is_some() {
                                         reply::interrupted(ui, c);
                                     }
-                                    ScrollArea::vertical()
+                                    let shown = ScrollArea::vertical()
                                         .id_salt("command-detail")
                                         .stick_to_bottom(live.or(partial).is_some())
                                         .max_height((r.height() * 0.5).min(320.))
@@ -987,19 +987,14 @@ impl Molt {
                                                     .selectable(true),
                                                 );
                                             }
-                                            reply::literal(
-                                                ui,
-                                                if entry.role == Role::Command {
-                                                    "Command"
-                                                } else {
-                                                    "Output"
-                                                },
-                                                &entry.text,
-                                                c,
-                                            );
+                                            if entry.role == Role::Command {
+                                                reply::literal(ui, "Command", &entry.text, c);
+                                            } else {
+                                                reply::literal(ui, "Output", &entry.text, c);
+                                            }
                                             if let Some(output) = output {
                                                 ui.separator();
-                                                reply::literal(ui, "Output", &output.text, c);
+                                                reply::result(ui, &entry.text, &output.text, c);
                                             } else if let Some(view) = live {
                                                 ui.separator();
                                                 reply::live_output(ui, view, c);
@@ -1008,6 +1003,16 @@ impl Molt {
                                                 reply::output(ui, view);
                                             }
                                         });
+                                    // The box scrolls to its end one frame after it grows.
+                                    // Without that frame steady output keeps its last line cut.
+                                    let id = ui.id().with("command-height");
+                                    let height = shown.content_size.y;
+                                    let before = ui.data_mut(|d| {
+                                        std::mem::replace(d.get_temp_mut_or(id, height), height)
+                                    });
+                                    if live.is_some() && height > before {
+                                        ui.ctx().request_repaint();
+                                    }
                                 }
                             }
                             Role::Notice => {
@@ -1082,7 +1087,7 @@ impl Molt {
                     reply::preview(
                         ui,
                         preview,
-                        !preview.stdout.is_empty() || !preview.stderr.is_empty(),
+                        preview.has_output(),
                         true,
                         size,
                         c,
