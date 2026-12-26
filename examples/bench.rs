@@ -168,7 +168,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         limits,
     );
     loop {
-        commands += usize::from(job.running_shell());
         // Stream like the desktop does.
         let reply = job.run_streaming(&stop, |_| ());
         session.meter.elapsed_s = started.elapsed().as_secs();
@@ -176,6 +175,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             break;
         };
         job = next;
+        commands += usize::from(job.running_shell());
         record(&args, &session, commands, "running")?;
     }
     let last = session.history.last().ok_or("No reply")?;
