@@ -498,20 +498,27 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn allow_creation(root: &Path, allow: bool) {
+    fn allow_access(root: &Path, allow: bool) {
         use std::os::unix::fs::PermissionsExt;
-        let mode = if allow { 0o700 } else { 0o500 };
+        let mode = match (root.is_dir(), allow) {
+            (true, true) => 0o700,
+            (true, false) => 0o500,
+            (false, true) => 0o600,
+            (false, false) => 0,
+        };
         fs::set_permissions(root, fs::Permissions::from_mode(mode)).unwrap();
     }
 
     #[cfg(windows)]
-    fn allow_creation(root: &Path, allow: bool) {
-        // Deny adding files in just this disposable directory. The read-only
+    fn allow_access(root: &Path, allow: bool) {
+        // Deny creating files in a directory or reading one file. The read-only
         // attribute on a Windows directory doesn't prevent file creation.
         let args = if allow {
             ["/remove:d", "*S-1-1-0"]
-        } else {
+        } else if root.is_dir() {
             ["/deny", "*S-1-1-0:(WD)"]
+        } else {
+            ["/deny", "*S-1-1-0:(RD)"]
         };
         assert!(
             std::process::Command::new("icacls")
@@ -534,12 +541,12 @@ mod tests {
         fs::write(root.join("session.lock"), b"keep").unwrap();
         let before = contents(root);
         let (store, _) = Store::open(root, Context::default()).unwrap();
-        allow_creation(root, false);
+        allow_access(root, false);
         let denied = match File::create_new(root.join("probe")) {
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => e.to_string(),
             Err(e) => panic!("unexpected permission probe failure: {e}"),
             Ok(_) => {
-                allow_creation(root, true);
+                allow_access(root, true);
                 eprintln!("SKIP: this account can still create files (e.g. root)");
                 return;
             }
@@ -555,12 +562,45 @@ mod tests {
         });
         // The lock file is still writable even though new snapshots cannot be created.
         let reopen = Store::open(root, Context::default());
-        allow_creation(root, true);
+        allow_access(root, true);
         assert_eq!(contents(root), before);
         assert!(save.unwrap_err().to_string().contains(&denied));
         assert!(manual.is_err_and(|e| e.contains(&denied)));
         assert!(failure.is_some_and(|e| e.contains(&denied)));
         assert!(reopen.is_err_and(|e| e.contains(&denied)));
+    }
+
+    #[test]
+    fn cannot_replace_or_remove_a_snapshot_after_losing_read_access() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let old = snapshot(root, "original");
+        let new = snapshot(root, "replacement");
+        write(root, &old).unwrap();
+        manage(root, Task::Backup(old)).unwrap();
+        let before = contents(root);
+        for name in ["sessions.json", MANUAL] {
+            let path = root.join(name);
+            allow_access(&path, false);
+            match File::open(&path) {
+                Err(e) => assert_eq!(e.kind(), io::ErrorKind::PermissionDenied),
+                Ok(_) => {
+                    allow_access(&path, true);
+                    eprintln!("SKIP: this account can still read protected files (e.g. root)");
+                    return;
+                }
+            }
+        }
+
+        let save = write(root, &new);
+        let forget = manage(root, Task::Forget);
+        let manual = manage(root, Task::Backup(new));
+        for name in ["sessions.json", MANUAL] {
+            allow_access(&root.join(name), true);
+        }
+        assert_eq!(save.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(forget.is_err() && manual.is_err());
+        assert_eq!(contents(root), before);
     }
 
     #[test]
