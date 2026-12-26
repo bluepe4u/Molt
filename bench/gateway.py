@@ -214,6 +214,7 @@ PATH = "/v1/responses"
 MAX_REQUEST = 4 * 1024 * 1024
 MAX_REPLY = 16 * 1024 * 1024
 MAX_CALLS = 8
+READ_TIMEOUT = 3600
 
 
 def unique_object(pairs):
@@ -300,7 +301,7 @@ def openai():
     # No URL resolution, environment proxies, redirect handler or retry loop.
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.load_default_certs()
-    return http.client.HTTPSConnection("api.openai.com", timeout=120, context=context)
+    return http.client.HTTPSConnection("api.openai.com", timeout=15, context=context)
 
 
 def measured(response):
@@ -438,6 +439,8 @@ class Handler(BaseHTTPRequestHandler):
                     "Content-Type": "application/json", "Accept": accept,
                     "Authorization": "Bearer " + self.server.key,
                 })
+                # A non-streamed answer can be silent for the entire run.
+                conn.sock.settimeout(READ_TIMEOUT)
                 with conn.getresponse() as reply:
                     if reply.status != 200:
                         status = reply.status
@@ -539,7 +542,12 @@ def listen(ledger, runs, key, allow_host=None):
             server.hosts = {f"{host}:{port}" for host in hosts}
             threading.Thread(target=server.serve_forever, args=(0.05,)).start()
             stack.callback(server.shutdown)
-        yield ports
+        try:
+            yield ports
+        finally:
+            # Stop all ports before waiting for any in-flight call to finish.
+            with ledger.lock:
+                ledger.stopped = True
 
 
 def prompt_key():

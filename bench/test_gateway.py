@@ -102,6 +102,11 @@ class Fake(BaseHTTPRequestHandler):
         fake = self.server
         body = self.rfile.read(int(self.headers["Content-Length"]))
         fake.calls.append((self.path, self.headers, body))
+        if fake.silent:
+            # No status line. The relay's read deadline must close this socket.
+            self.connection.settimeout(5)
+            self.connection.recv(1)
+            return
         self.send_response(fake.status, MARKER)
         self.send_header("X-Private", MARKER)
         self.send_header("Location", f"http://127.0.0.1:{fake.server_port}/{MARKER}")
@@ -134,7 +139,7 @@ class RelayTests(unittest.TestCase):
         fake.calls, fake.status = [], 200
         fake.first, fake.rest, fake.missing = dump(SUCCESS), b"", 0
         fake.resume = threading.Event()
-        fake.chunked = False
+        fake.chunked = fake.silent = False
         threading.Thread(target=fake.serve_forever, args=(0.02,)).start()
         self.addCleanup(fake.shutdown)
         self.enterContext(patch("gateway.openai", lambda: self.connect(fake.server_port)))
@@ -450,6 +455,41 @@ class RelayTests(unittest.TestCase):
         self.assertTrue(self.rows()[0]["unexpected_tier"])
         self.assertEqual(len(self.fake.calls), 1)
 
+    def test_silent_upstream_times_out_and_keeps_the_estimate(self):
+        self.fake.silent = True
+        self.assertEqual(gateway.READ_TIMEOUT, 3600)
+        with patch("gateway.READ_TIMEOUT", 0.05), self.relay():
+            self.call(502)
+        self.assertTrue(self.rows()[0]["estimated"])
+        self.assertEqual(len(self.fake.calls), 1)
+
+    def test_shutdown_blocks_new_work_before_waiting_on_other_ports(self):
+        self.fake.first, self.fake.rest = DELTA, DONE
+        shutdown = gateway.Listener.shutdown
+        statuses = []
+
+        def during_shutdown(server):
+            try:
+                if server.run == "b":
+                    for _ in range(3):
+                        with self.request(REQUEST | {"stream": True}, run="a") as reply:
+                            statuses.append(reply.status)
+                            self.replies.append(reply.readline())
+            finally:
+                self.fake.resume.set()
+                shutdown(server)
+
+        with open_log(self.path) as log, patch.object(gateway.Listener, "shutdown", during_shutdown):
+            with gateway.listen(Ledger(log, Decimal(100)), ("a", "b"), KEY) as self.ports:
+                with self.request(REQUEST | {"stream": True}, run="b") as reply:
+                    self.first_event(reply)
+        self.assertEqual(statuses, [503, 503, 503])
+        self.assertEqual(len(self.fake.calls), 1)
+        self.assertEqual(self.rows()[0]["output"], 20)
+        self.fake.first, self.fake.rest = dump(SUCCESS), b""
+        with self.relay():
+            self.call(200)
+
 
     def test_chunked_stream_waits_for_clean_eof_to_release_reservation(self):
         self.fake.chunked = True
@@ -480,6 +520,7 @@ class StartupTests(unittest.TestCase):
             gateway.openai()
             connection.assert_called_once()
             self.assertEqual(connection.call_args.args, ("api.openai.com",))
+            self.assertLessEqual(connection.call_args.kwargs["timeout"], 30)
             context = connection.call_args.kwargs["context"]
             self.assertTrue(context.check_hostname)
             self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
