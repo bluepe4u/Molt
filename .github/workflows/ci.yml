@@ -4,7 +4,7 @@ on:
   push:
     # One branch, one pull request: the pull_request run covers these branches.
     # Running both doubles the demand for scarce macOS runners.
-    branches-ignore: ['claude/**']
+    branches-ignore: ['claude/**', 'codex/**']
     tags: ['**'] # A branch filter alone would stop runs for tags.
   pull_request:
   workflow_dispatch:

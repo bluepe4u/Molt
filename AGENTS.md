@@ -13,6 +13,20 @@ Read `docs/implementation.md` before changing behavior. Read [docs/PRODUCT.md](d
 
 `src/agent.rs` owns the working set, visible history and approval state. `src/agent/context.rs` exports only a disposable transcript during approved scripts; never deserialize authority or native tool events from it. `src/prompt.txt` describes the runtime. `src/provider.rs` handles provider protocols and `src/process.rs` supervises children. Keep automatic project reads limited to native reads in `src/files.rs`, never a shell bypass. Keep workers routed by originating session. Never persist executable approvals. `src/store.rs` writes snapshots and `src/workbench.rs` handles person-initiated file and Git operations. Keep desktop event handling in `src/main.rs`, layout in `src/ui.rs` and vector artwork in `src/art.rs`. Update the native protocol fixtures and documentation together when an adapter changes. Follow `docs/performance.md` for the optional macOS measurement; do not run it in a live Freehand task.
 
+## Working alongside other agents
+
+Claude and Codex both work on this repository. Neither can see the other's chat or memory, so anything the other needs must be in the repository or on a pull request. Danil assigns the work, settles conflicts and is the only one who merges.
+
+- **Look first.** Before editing, fetch `main` and read the open pull requests, drafts included, with their changed files. If you cannot see them, say so and ask Danil what is in progress. Do not assume nothing is.
+- **Claim it.** One task, one branch from `main`, one draft pull request. Open the draft with your first commit, not when you finish, and say in it what will change and which files you expect to touch. If you cannot open it early, give Danil that list before you start.
+- **Show who did it.** Branches start with `claude/` or `codex/`, and commits carry your own co-author line. Both agents can appear as `bluepe4u` on GitHub, so start any comment or review with your name.
+- **Stay in your lane.** Never commit to, push to, rebase or close the other agent's branch or pull request. On Danil's computer, use a separate Git worktree for each task and leave uncommitted changes you did not make alone.
+- **Overlap.** Two pull requests may touch the same file in unrelated places; link the other one in yours. If they would change the same behavior or the same rule, the later one stops and asks Danil: wait, build on the first, or split the work differently.
+- **Merge order.** The pull request opened first goes first unless Danil says otherwise. After it merges, the other merges `main` into its branch, never a force-push, keeps both sides' intent and runs the checks again. Reread combined rules in `AGENTS.md` and `docs/SECURITY.md` even when Git reports no conflict.
+- **Review.** When Danil asks for a review, the agent that did not write the change does it. Report findings with file and line, and leave the fixes to the author. An agent's review never counts as Danil's approval.
+- **Hand over.** Push what you have and update the pull request with what is done, what is left, which checks ran and what you learned. When Danil reassigns the work, the next agent branches from that commit and opens a new draft that links the old one.
+- **Never** merge, force-push, tag, publish a release or start the signed workflow.
+
 ## Done means
 
 - The change does what was asked, and nothing outside it moved. Unrelated problems go in the pull request text, not in the diff.
