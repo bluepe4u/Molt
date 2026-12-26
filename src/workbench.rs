@@ -2,7 +2,7 @@
 mod actions;
 mod checkpoints;
 pub(crate) use actions::{Action, Effect, Write, overlaps};
-pub(crate) use checkpoints::Capture;
+pub(crate) use checkpoints::{Capture, Turn, TurnId, Turns};
 mod changes;
 mod diff_ui;
 mod panels;

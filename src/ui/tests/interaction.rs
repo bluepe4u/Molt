@@ -2048,3 +2048,215 @@ fn direct_key_is_a_named_password_field_and_never_exposes_text_to_accesskit() {
     assert!(matches!(w.app.overlay.models, ModelPage::Overview));
     assert!(w.app.workers.is_empty());
 }
+
+#[test]
+fn a_finished_turn_lists_what_it_changed_and_opens_the_diff() {
+    use std::{fs, time::Instant};
+    const NOTE: &str = "New files not covered";
+    let shows = |out: &FullOutput, text: &str| {
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text().contains(text)))
+    };
+    fn poll(w: &mut Window, done: impl Fn(&Molt) -> bool) {
+        let end = Instant::now() + std::time::Duration::from_secs(30);
+        while !done(&w.app) {
+            assert!(Instant::now() < end, "timed out");
+            w.app.poll(&w.ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    // One approved command. The disabled provider then ends the turn.
+    fn turn(w: &mut Window, message: &str, script: &str) {
+        let id = w.app.active;
+        let s = &mut w.app.chats[&id].session;
+        s.submit(message.into(), None);
+        s.receive(Ok(Reply::Model(Completion::shell(script.into(), 20))));
+        w.settle();
+        assert!(!w.app.workers.contains_key(&id));
+        let s = &mut w.app.chats[&id].session;
+        let call = s.review().unwrap().call;
+        let job = s.approve(call).unwrap();
+        let ctx = w.ctx.clone();
+        w.app.launch(&ctx, id, job);
+        poll(w, |app| app.workers.is_empty());
+    }
+    let echo = |text: &str, file: &str| {
+        if cfg!(windows) {
+            format!("Set-Content -Encoding Ascii {file} {text}")
+        } else {
+            format!("echo {text} > {file}")
+        }
+    };
+    for size in [COMPACT, DESKTOP] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let (root, vault) = (base.join("project"), base.join("vault"));
+        fs::create_dir(&root).unwrap();
+        let git = |args: &[&str]| {
+            let git = crate::provider::executable("git").unwrap();
+            let mut cmd = std::process::Command::new(git);
+            assert!(
+                cmd.args(args)
+                    .current_dir(&root)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        };
+        git(&["init"]);
+        fs::write(root.join("notes.txt"), "OLD-91\n").unwrap();
+        git(&["add", "notes.txt"]);
+
+        let mut w = Window::new(size);
+        w.app.store = Some(crate::Store::open(&vault, w.ctx.clone()).unwrap().0);
+        w.app.new_chat(root.clone());
+        let id = w.app.active;
+
+        // Without a checkpoint there is no line, even for a turn that wrote.
+        turn(&mut w, "first", &echo("FIRST-92", "notes.txt"));
+        w.settle();
+        assert!(!shows(&w.render(vec![]), NOTE));
+
+        w.app.chats[&id].checkpoint = true;
+        turn(&mut w, "second", &echo("NEW-93", "notes.txt"));
+        // In place on the first frame that shows the finished turn, so it cannot
+        // arrive later and move the chat.
+        w.render(vec![]);
+        let out = w.render(vec![]);
+        let row = bounds(&out, "1 file changed · notes.txt");
+        bounds(&out, NOTE);
+        assert!(!shows(&out, "NEW-93\n") && !shows(&out, "+NEW-93"));
+        assert!(!w.app.bench.open);
+
+        // Only a new file: say that nothing tracked changed and what is not covered.
+        turn(&mut w, "third", &echo("X", "created.txt"));
+        w.settle();
+        let out = w.render(vec![]);
+        bounds(&out, "No tracked files changed");
+        assert!(!shows(&out, "created.txt changed"));
+
+        // A turn that waits for a decision has not finished. Denying it runs
+        // nothing, so it never gets a line.
+        let start = w.app.session().history.len();
+        let s = &mut w.app.chats[&id].session;
+        s.submit("fourth".into(), None);
+        s.receive(Ok(Reply::Model(Completion::shell(
+            echo("DENIED-94", "notes.txt"),
+            20,
+        ))));
+        w.app.stop();
+        w.settle();
+        assert!(w.app.turns.get(id, start).is_none());
+        assert_eq!(
+            fs::read_to_string(root.join("notes.txt")).unwrap().trim(),
+            "NEW-93"
+        );
+
+        // Reopened from what was saved, with nothing kept in memory.
+        let saved = serde_json::to_vec(&w.app.chats[&id]).unwrap();
+        assert!(!String::from_utf8_lossy(&saved).contains("OLD-91"));
+        drop(w);
+        let mut w = Window::new(size);
+        w.app.store = Some(crate::Store::open(&vault, w.ctx.clone()).unwrap().0);
+        let mut chat: crate::Chat = serde_json::from_slice(&saved).unwrap();
+        chat.session.restored().unwrap();
+        // Keep only the second turn, so its line is on screen at any size.
+        let third = chat.session.history.iter().position(|e| e.text == "third");
+        chat.session.history.truncate(third.unwrap());
+        assert!(!chat.checkpoint);
+        w.app.chats.insert(id, chat);
+        w.app.select(id);
+        let start = w
+            .app
+            .session()
+            .history
+            .iter()
+            .position(|e| e.text == "second");
+        let start = start.unwrap();
+        poll(&mut w, |app| app.turns.get(id, start).is_some());
+        w.settle();
+        let out = w.render(vec![]);
+        assert_eq!(
+            bounds(&out, "1 file changed · notes.txt").size(),
+            row.size()
+        );
+        assert!(!shows(&out, "+NEW-93"));
+        w.click_button("1 file changed · notes.txt");
+        w.settle();
+        let out = w.render(vec![]);
+        for text in [
+            "-FIRST-92",
+            "+NEW-93",
+            "Tracked text files",
+            "Open Recovery",
+        ] {
+            assert!(shows(&out, text), "{text}");
+        }
+        assert!(!shows(&out, "Stage hunk"));
+        assert!(w.app.write.is_none() && w.app.workers.is_empty());
+
+        // A copy whose command is not in this chat belongs to something else.
+        let history = &mut w.app.chats[&id].session.history;
+        history.retain(|e| e.role != Role::Command);
+        w.settle();
+        assert!(!shows(&w.render(vec![]), NOTE));
+    }
+}
+
+#[test]
+fn a_turn_with_an_uncovered_command_is_marked_incomplete() {
+    let mut w = Window::new(DESKTOP);
+    let push = |w: &mut Window, role: &str, text: &str| {
+        let entry = serde_json::from_value(json!({"role":role, "text":text})).unwrap();
+        w.app.chats[0].session.history.push(entry);
+    };
+    for (role, text) in [
+        ("user", "task"),
+        ("command", "Native read: cat a.txt"),
+        ("output", "text"),
+        ("command", "edit a.txt"),
+        ("output", "exit status: 0"),
+        ("user", "sent while it ran"),
+        ("command", "Not run: other"),
+        ("output", "Denied by the user: no"),
+        ("assistant", "Done."),
+    ] {
+        push(&mut w, role, text);
+    }
+    let id = w.app.active;
+    let starts = |w: &Window| {
+        let history = &w.app.session().history;
+        (0..history.len())
+            .filter(|&i| crate::starts_turn(history, i))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(starts(&w), [0]);
+    w.app.turns = crate::workbench::Turns::fixture(id, 0, &[3]);
+    let shows = |w: &mut Window, text: &str| {
+        w.settle();
+        w.render(vec![])
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == text))
+    };
+    assert!(shows(&mut w, "No tracked files changed"));
+    assert!(shows(&mut w, "New files not covered"));
+    // A command that started without a checkpoint could have changed anything.
+    let history = &mut w.app.chats[&id].session.history;
+    history.pop();
+    push(&mut w, "command", "edit b.txt");
+    push(&mut w, "notice", "Stopped");
+    assert!(shows(&mut w, "No tracked file changes found"));
+    assert!(shows(&mut w, "May be incomplete · new files not covered"));
+    // One that never started did not.
+    w.app.chats[&id].session.history.pop();
+    push(&mut w, "notice", "Command not run. Checkpoint failed: test");
+    assert!(shows(&mut w, "New files not covered"));
+    // While the turn still works, nothing is shown.
+    let tx = followup::worker(&mut w.app, false);
+    assert!(!shows(&mut w, "New files not covered"));
+    drop(tx);
+    w.settle();
+}
