@@ -429,6 +429,57 @@ fn crash_recovery_distinguishes_a_background_auto_review_from_a_running_command(
     assert!(app.workers[&running].shell);
 }
 
+fn saved_review(ctx: &Context, app: &mut Molt, root: &std::path::Path, script: &str) {
+    let project = root.join("project");
+    std::fs::create_dir(&project).unwrap();
+    app.new_chat(project.canonicalize().unwrap());
+    let session = &mut app.chats[&app.active].session;
+    session.submit("first".into(), None);
+    session.receive(Ok(Reply::Model(Completion::shell(script.into(), 10))));
+    let (store, _) = crate::store::Store::open(&root.join("profile"), ctx.clone()).unwrap();
+    let (tx, rx) = mpsc::channel();
+    assert!(store.queue(crate::store::Task::Flush(Arc::new(app.autosave()), tx)));
+    rx.recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+    let saved = std::fs::read_to_string(root.join("profile/sessions.json")).unwrap();
+    assert!(saved.contains("Not run: "));
+    app.store = Some(store);
+}
+
+#[test]
+fn crash_recovery_replaces_not_run_before_the_approved_script_starts() {
+    // Have the script itself capture the file before any later autosave can help.
+    let script = if cfg!(windows) {
+        "Copy-Item ../profile/sessions.json at-start.json"
+    } else {
+        "cp ../profile/sessions.json at-start.json"
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let (ctx, mut app) = fixture();
+    saved_review(&ctx, &mut app, tmp.path(), script);
+    click(&mut app, &ctx, "Run once");
+    let result = app.workers[&app.active]
+        .inbox
+        .recv_timeout(std::time::Duration::from_secs(20));
+    assert!(matches!(result, Ok(Ok(Reply::Shell { .. }))));
+    let bytes = std::fs::read(tmp.path().join("project/at-start.json")).unwrap();
+    let file: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let saved: crate::Snapshot = serde_json::from_value(file["data"].clone()).unwrap();
+    let session = &saved.chats[saved.active].session;
+    assert_eq!(
+        session.history.last().unwrap().text,
+        "Interrupted before completion. Check the last result before repeating work."
+    );
+    assert!(
+        !session
+            .history
+            .iter()
+            .any(|e| e.text.starts_with("Not run: "))
+    );
+    assert!(session.unanswered_message().is_none());
+}
+
 #[test]
 fn crash_recovery_keeps_unsent_text_in_the_right_draft_without_authority() {
     let (ctx, mut app) = fixture();
