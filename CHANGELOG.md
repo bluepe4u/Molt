@@ -25,6 +25,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 - Auto uses supported native reads when sharing is on and no Auto boundaries are set. Read-only branch queries such as `git branch --show-current` can go to the reviewer instead of asking you. Reviewer refusals are visible directly in chat.
 - Commands work in folders without Git even when checkpoints are enabled in Manual and Auto. Molt asks you to **Run once** without a checkpoint for each script.
 
+- Each finished turn now ends with one line that lists the tracked files its commands changed. Open it to see the diff. It appears only when the turn has a checkpoint, and new files are not covered. When a folder reaches its limit of eight checkpoints, ones that changed nothing are now dropped first.
 - Molt opens straight to your last chat, or to **Chat only** on first launch. **Open folder** is optional, and canceling it leaves your chat and draft in place.
 - Lighter desktop styling in both themes: regular-weight text, finer icons, quieter buttons and softer contrasts between navigation, messages and hints.
 - Drafts, messages and literal text now use bundled fallback fonts for Japanese and additional monochrome emoji, including 東京 and 🦀.
