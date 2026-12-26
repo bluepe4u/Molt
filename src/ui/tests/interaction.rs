@@ -2049,6 +2049,15 @@ fn direct_key_is_a_named_password_field_and_never_exposes_text_to_accesskit() {
     assert!(w.app.workers.is_empty());
 }
 
+fn submit<'a>(w: &'a mut Window, message: &str) -> &'a mut crate::Session {
+    let id = w.app.active;
+    let chat = &mut w.app.chats[&id];
+    let start = chat.session.history.len();
+    chat.session.submit(message.into(), None);
+    chat.turn_started(start);
+    &mut chat.session
+}
+
 #[test]
 fn a_finished_turn_lists_what_it_changed_and_opens_the_diff() {
     use std::{fs, time::Instant};
@@ -2069,8 +2078,7 @@ fn a_finished_turn_lists_what_it_changed_and_opens_the_diff() {
     // One approved command. The disabled provider then ends the turn.
     fn turn(w: &mut Window, message: &str, script: &str) {
         let id = w.app.active;
-        let s = &mut w.app.chats[&id].session;
-        s.submit(message.into(), None);
+        let s = submit(w, message);
         s.receive(Ok(Reply::Model(Completion::shell(script.into(), 20))));
         w.settle();
         assert!(!w.app.workers.contains_key(&id));
@@ -2140,8 +2148,7 @@ fn a_finished_turn_lists_what_it_changed_and_opens_the_diff() {
         // A turn that waits for a decision has not finished. Denying it runs
         // nothing, so it never gets a line.
         let start = w.app.session().history.len();
-        let s = &mut w.app.chats[&id].session;
-        s.submit("fourth".into(), None);
+        let s = submit(&mut w, "fourth");
         s.receive(Ok(Reply::Model(Completion::shell(
             echo("DENIED-94", "notes.txt"),
             20,
@@ -2226,13 +2233,7 @@ fn a_turn_with_an_uncovered_command_is_marked_incomplete() {
         push(&mut w, role, text);
     }
     let id = w.app.active;
-    let starts = |w: &Window| {
-        let history = &w.app.session().history;
-        (0..history.len())
-            .filter(|&i| crate::starts_turn(history, i))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(starts(&w), [0]);
+    w.app.chats[&id].turn_starts = vec![0];
     w.app.turns = crate::workbench::Turns::fixture(id, 0, &[3]);
     let shows = |w: &mut Window, text: &str| {
         w.settle();
@@ -2259,4 +2260,60 @@ fn a_turn_with_an_uncovered_command_is_marked_incomplete() {
     assert!(!shows(&mut w, "New files not covered"));
     drop(tx);
     w.settle();
+}
+
+#[test]
+fn steering_keeps_one_line_for_the_whole_turn() {
+    const NOTE: &str = "New files not covered";
+    let propose = |s: &mut crate::Session, script: &str| {
+        s.receive(Ok(Reply::Model(Completion::shell(script.into(), 5))));
+        s.review().unwrap().call
+    };
+    let done = || {
+        Ok(Reply::Shell {
+            output: "exit status: 0".into(),
+            edit: Err("Context edit refused.".into()),
+        })
+    };
+    let mut w = Window::new(DESKTOP);
+    let id = w.app.active;
+    let s = submit(&mut w, "task");
+    let call = propose(s, "first");
+    assert!(s.approve(call).unwrap().running_shell());
+    // Sent while the command runs. A notice then separates it from the output.
+    assert!(s.steer(call, "steer one").unwrap().is_none());
+    s.receive(done()).unwrap();
+    // Sent instead of a decision. It follows the refused command's notice.
+    let call = propose(s, "second");
+    assert!(s.steer(call, "steer two").unwrap().is_some());
+    let call = propose(s, "third");
+    assert!(s.approve(call).unwrap().running_shell());
+    s.receive(done()).unwrap();
+    let commands = (0..s.history.len())
+        .filter(|&i| s.history[i].role == Role::Command)
+        .collect::<Vec<_>>();
+    assert_eq!(commands.len(), 2);
+    w.app.turns = crate::workbench::Turns::fixture(id, 0, &commands);
+    let lines = |w: &mut Window| {
+        w.settle();
+        let out = w.render(vec![]);
+        let note = |s: &&epaint::ClippedShape| matches!(&s.shape, Shape::Text(t) if t.galley.text() == NOTE);
+        out.shapes.iter().filter(note).count()
+    };
+    // The turn goes on, so nothing is shown above the steering messages either.
+    let tx = followup::worker(&mut w.app, false);
+    assert_eq!(lines(&mut w), 0);
+    let body = json!({"type":"result", "subtype":"success", "is_error":false, "stop_reason":"end_turn", "result":"Done."});
+    tx.send(Completion::parse(&body.to_string()).map(Reply::Model))
+        .unwrap();
+    assert_eq!(lines(&mut w), 1);
+    let out = w.render(vec![]);
+    assert!(bounds(&out, NOTE).top() > bounds(&out, "Done.").bottom());
+    // The next message starts a turn of its own, and a saved chat keeps this.
+    let start = w.app.session().history.len();
+    submit(&mut w, "next");
+    assert_eq!(w.app.chats[&id].turn_starts, [0, start]);
+    let saved = serde_json::to_vec(&w.app.chats[&id]).unwrap();
+    let restored: crate::Chat = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(restored.turn_starts, [0, start]);
 }

@@ -52,6 +52,10 @@ struct Chat {
     chat_only_draft: String,
     #[serde(default)]
     attachments: String,
+    // Positions of the messages that started a turn. A message that steers a
+    // running turn looks the same in the history and is not one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    turn_starts: Vec<usize>,
     elapsed: Duration,
     title: String,
     pinned: bool,
@@ -82,6 +86,7 @@ impl Chat {
             queued: None,
             chat_only_draft: String::new(),
             attachments: String::new(),
+            turn_starts: Vec::new(),
             elapsed: Duration::ZERO,
             title: String::new(),
             pinned: false,
@@ -91,6 +96,13 @@ impl Chat {
             trashed: false,
             unread: false,
             updated: now(),
+        }
+    }
+    /// Call after submitting, with the history's length from before it.
+    fn turn_started(&mut self, at: usize) {
+        // A refused submission adds no message.
+        if self.session.history.len() > at {
+            self.turn_starts.push(at);
         }
     }
     fn queue_ready(&self) -> bool {
@@ -307,14 +319,6 @@ impl Preferences {
         });
         self.recent.insert(0, model.clone());
     }
-}
-/// A message sent during a command follows its output and continues the turn.
-/// Every other message starts one.
-fn starts_turn(history: &[agent::Entry], idx: usize) -> bool {
-    history[idx].role == agent::Role::User
-        && idx
-            .checked_sub(1)
-            .is_none_or(|i| history[i].role != agent::Role::Output)
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Delivery {
@@ -705,6 +709,7 @@ impl Molt {
             .reviewer_id(chat.session.model.provider)
             .map(str::to_owned);
         chat.session.task_worktree = chat.tree.is_some();
+        let start = chat.session.history.len();
         let job = chat.session.submit_with_limits(
             text,
             &attachments,
@@ -712,6 +717,7 @@ impl Molt {
             self.prefs.share_reads,
             limits,
         );
+        chat.turn_started(start);
         self.launch(ctx, id, job);
         if delivery == Delivery::Background {
             self.new_chat(self.chats[&id].session.cwd().to_owned());
@@ -762,13 +768,10 @@ impl Molt {
                 .map_or_else(|| "Shell".into(), |t| t.branch()),
             chat.session.meter.calls
         );
-        let history = &chat.session.history;
-        let turn = history.len().checked_sub(1).and_then(|command| {
-            Some(workbench::TurnId {
-                chat: id,
-                start: (0..=command).rfind(|&i| starts_turn(history, i))?,
-                command,
-            })
+        let turn = chat.turn_starts.last().map(|&start| workbench::TurnId {
+            chat: id,
+            start,
+            command: chat.session.history.len().saturating_sub(1),
         });
         let publish = self.turns.publisher(root.clone());
         let handle = thread::spawn(move || {

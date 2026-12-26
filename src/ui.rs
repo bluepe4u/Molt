@@ -917,7 +917,7 @@ impl Molt {
                 let height = (r.height() * 0.5).min(320.);
                 let mut start = None;
                 for (idx, entry) in self.session().history.iter().enumerate() {
-                    if crate::starts_turn(&self.session().history, idx)
+                    if self.chats[&self.active].turn_starts.contains(&idx)
                         && let Some(start) = start.replace(idx)
                     {
                         recovery |= self.turn_changes(ui, start..idx, height);
