@@ -597,6 +597,11 @@ impl Molt {
                     "Interrupted before completion. Check the last result before repeating work."
                         .into(),
                 );
+            } else if chat.session.review().is_some() {
+                // end records "Not run: <script>" before its closing message.
+                // Keep just that notice so Edit in new chat can find the user message.
+                chat.session.end(String::new());
+                chat.session.history.pop_if(|entry| entry.text.is_empty());
             }
         }
         copy

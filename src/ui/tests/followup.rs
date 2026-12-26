@@ -341,6 +341,7 @@ fn crash_recovery_records_a_waiting_review_without_restoring_it() {
 
     let tmp = tempfile::tempdir().unwrap();
     let (store, _) = crate::store::Store::open(tmp.path(), ctx.clone()).unwrap();
+    assert!(store.save(app.autosave()));
     store.finish(app.autosave(), |e| panic!("{e}"));
     let (store, mut recovered) = crate::store::Store::open(tmp.path(), ctx).unwrap();
     let saved = &mut recovered.chats[0];
@@ -351,7 +352,81 @@ fn crash_recovery_records_a_waiting_review_without_restoring_it() {
     assert_eq!(last.text, "Not run: echo fixture");
     assert!(last.role == Role::Notice);
     assert_eq!(saved.session.unanswered_message(), Some("first"));
+    assert_eq!(saved.session.history.len(), 2);
     store.finish(recovered, |e| panic!("{e}"));
+
+    let live = &mut app.chats[0];
+    assert_eq!(live.draft, "still typing");
+    assert_eq!(live.session.history.len(), 1);
+    assert_eq!(live.session.review().unwrap().command, "echo fixture");
+    assert!(live.session.approve(call).unwrap().running_shell());
+    assert!(live.session.approve(call).is_none());
+}
+
+#[test]
+fn crash_recovery_distinguishes_a_background_auto_review_from_a_running_command() {
+    use crate::Policy;
+
+    let (ctx, mut app) = fixture();
+    let waiting = app.active;
+    let session = &mut app.chats[&waiting].session;
+    session.policy = Policy::Auto;
+    session.submit("first".into(), None);
+    let judge = session
+        .receive(Ok(Reply::Model(Completion::shell(
+            "echo waiting".into(),
+            2,
+        ))))
+        .unwrap();
+    let malformed = judge.run_with(&AtomicBool::new(false), |_, _| {
+        Completion::answer("invalid verdict".into())
+    });
+    assert!(session.receive(malformed).is_none());
+    let call = session.review().unwrap().call;
+
+    let other = tempfile::tempdir().unwrap();
+    app.new_chat(other.path().into());
+    let running = app.active;
+    let session = &mut app.chats[&running].session;
+    session.submit("second".into(), None);
+    session.receive(Ok(Reply::Model(Completion::shell(
+        "echo running".into(),
+        2,
+    ))));
+    session.approve(1).unwrap();
+    let _tx = worker(&mut app, true);
+
+    let snapshot = app.autosave();
+    assert!(snapshot.chats[0].session.review().is_none());
+    let mut saved: crate::Snapshot =
+        serde_json::from_value(serde_json::to_value(snapshot).unwrap()).unwrap();
+    let active = &saved.chats[saved.active];
+    assert_eq!(active.id, running);
+    assert_eq!(
+        active.session.history.last().unwrap().text,
+        "Interrupted before completion. Check the last result before repeating work."
+    );
+    let background = &mut saved.chats[0];
+    assert_eq!(background.id, waiting);
+    assert_eq!(background.session.policy, Policy::Manual);
+    assert_eq!(
+        background.session.history.last().unwrap().text,
+        "Not run: echo waiting"
+    );
+    assert!(background.session.approve(call).is_none());
+
+    assert_eq!(app.active, running);
+    assert_eq!(app.session().history.len(), 2);
+    app.select(waiting);
+    assert_eq!(app.session().policy, Policy::Auto);
+    assert_eq!(app.session().review().unwrap().call, call);
+    click(&mut app, &ctx, "Deny");
+    assert_eq!(
+        app.session().history.last().unwrap().text,
+        "Command denied."
+    );
+    assert!(app.chats[&waiting].session.approve(call).is_none());
+    assert!(app.workers[&running].shell);
 }
 
 #[test]

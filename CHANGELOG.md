@@ -4,6 +4,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ## Unreleased
 
+- If Molt closes unexpectedly while a command is waiting for your approval, the reopened chat shows which command didn’t run.
 - Command output no longer flashes across the chat while a command runs and then collapses. It streams inside the command’s row, which stays closed until you open it. If you stop the command, the partial output stays in that row too, instead of filling the chat.
 - **Auto** asks you far less often. The separate reviewer now decides every script, including commits, installs, deletions and pushes that used to go straight to you. It is told to block risky steps unless your messages clearly ask for them. No second check stands behind it, so a wrong verdict can do damage. Failed reviews and folders that aren’t a Git root still ask you.
 - Commands approved in **Auto** no longer add a line to the chat. Expand a command to see the reviewer’s reason. Blocked commands still show **Not run** and why.
