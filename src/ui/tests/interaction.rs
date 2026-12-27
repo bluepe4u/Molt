@@ -694,6 +694,37 @@ fn widget(frame: &FullOutput, label: &str) -> Rect {
 }
 
 #[test]
+fn a_chat_at_its_end_stays_there_when_the_window_changes_size() {
+    let mut w = Window::new(DESKTOP);
+    let session = &mut w.app.chats[0].session;
+    session.submit("a long request\n".repeat(60), None);
+    session
+        .end("Interrupted before completion. Check the last result before repeating work.".into());
+    w.settle();
+    let delay = |out: &FullOutput| out.viewport_output[&ViewportId::ROOT].repaint_delay;
+    let edit = "Edit in new chat";
+    let gap = DESKTOP.y - widget(&w.render(vec![]), edit).bottom();
+    for size in [
+        vec2(DESKTOP.x, 700.),
+        vec2(DESKTOP.x, 640.),
+        COMPACT,
+        DESKTOP,
+    ] {
+        w.size = size;
+        // Nothing else happens after a resize, so draw only the frames Molt asks for.
+        let mut out = w.render(vec![]);
+        let mut frames = 1;
+        while delay(&out).is_zero() {
+            out = w.render(vec![]);
+            frames += 1;
+            assert!(frames < 10, "still repainting at {size}");
+        }
+        let bottom = widget(&out, edit).bottom();
+        assert!((size.y - bottom - gap).abs() < 1., "{size}: {bottom}");
+    }
+}
+
+#[test]
 fn progress_is_literal_and_visually_separate_from_the_response() {
     let update = "**Checking** `fixture.rs`";
     let answer = r#"{"molt":"shell","command":"ls","timeout_s":5}"#;
