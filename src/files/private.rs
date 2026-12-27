@@ -454,3 +454,92 @@ impl Private {
         self.0.iter().flat_map(Rule::pathspecs)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn present(root: &Path, list: &str) -> Result<Vec<PathBuf>, String> {
+        let found = Private(parse(list).unwrap()).present(root, &AtomicBool::new(false))?;
+        let short = |path: PathBuf| {
+            path.strip_prefix(root)
+                .map(Path::to_path_buf)
+                .unwrap_or(path)
+        };
+        Ok(found.into_iter().map(short).collect())
+    }
+
+    #[test]
+    fn every_existing_private_path_is_named_exactly_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        for name in [
+            "Notes.txt",
+            "a/b/notes.TXT",
+            "a/notes.txt.bak",
+            "Plans/deep/notes.txt",
+            "x/plans/open.md",
+            "x/\u{41f}\u{41b}\u{410}\u{41d}.md",
+            ".git/notes.txt",
+            "x/.git/refs/notes.txt",
+        ] {
+            fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            fs::write(root.join(name), "").unwrap();
+        }
+        assert_eq!(
+            present(&root, "notes.txt\n/plans/\nx/*.md\n").unwrap(),
+            [
+                "Notes.txt",
+                "Plans",
+                "a/b/notes.TXT",
+                "x/\u{41f}\u{41b}\u{410}\u{41d}.md"
+            ]
+            .map(PathBuf::from)
+        );
+        // The wider match replaces what is inside it. A missing name is no error.
+        assert_eq!(
+            present(&root, "**/b/notes.txt\na\nnone\n").unwrap(),
+            [Path::new("a")]
+        );
+        assert!(present(&root, "").unwrap().is_empty());
+        let stopped = Private(parse("a").unwrap()).present(&root, &AtomicBool::new(true));
+        assert_eq!(stopped.unwrap_err(), "Stopped");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_link_stands_for_its_target_but_never_for_the_project() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let root = base.join("project");
+        fs::create_dir_all(root.join("shut/in")).unwrap();
+        fs::create_dir(base.join("away")).unwrap();
+        for (to, name) in [
+            ("../away", "docs"),
+            ("missing", "gone"),
+            (".", "self"),
+            ("/", "all"),
+        ] {
+            symlink(to, root.join(name)).unwrap();
+        }
+        assert_eq!(present(&root, "docs\ngone\n").unwrap(), [base.join("away")]);
+        for list in ["self", "all"] {
+            assert!(
+                present(&root, list)
+                    .unwrap_err()
+                    .contains("holds this project")
+            );
+        }
+        // A link that is not private is not followed.
+        assert!(present(&root, "in/none").unwrap().is_empty());
+        // Root can search every folder, so this part needs an ordinary user.
+        let shut = root.join("shut");
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+        let searched = shut.read_dir().is_ok();
+        let found = present(&root, "secret-name").unwrap();
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(found.is_empty(), searched);
+    }
+}

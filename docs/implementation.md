@@ -362,13 +362,14 @@ Plan also accepts `git status` (short format), `git status -sb`, `git branch`, `
 
 [Native Git](../src/files/git.rs) accepts `git status --short`, `git diff [--stat] [--cached]`, `git log --oneline -n N` (up to 1,000 commits) and `git show --stat rev` for a plain ref or commit ID. Use a supervised, cancellable Git executable with fixed arguments, an isolated environment, no pager, hooks, optional locks, fsmonitor, submodule recursion, external diff or text conversion. Diff flags are not valid on status. Exclude hidden and sensitive paths before computing diffs. Require a self-contained `.git` directory at the project root; refuse linked worktrees, alternate stores, includes, process filters and oversized metadata scans. Use trusted repositories; filename filtering is not a secret scanner. Commit messages and ordinary source text can contain sensitive data. Person-initiated workbench actions remain separate.
 
-**Private files.** A person can list paths in `.moltignore` at the project root, by hand or from the Files panel. [`private.rs`](../src/files/private.rs) loads the list again for every native read and checkpoint. It can only withhold, and it is not a sandbox.
+**Private files.** A person can list paths in `.moltignore` at the project root, by hand or from the Files panel. [`private.rs`](../src/files/private.rs) loads the list again for every native read and checkpoint. It can only withhold.
 
 | Where | What a private mark does |
 | --- | --- |
 | Native reads, listings, search, Git status and diffs, the project’s `AGENTS.md` | Left out in every mode that shares them. In Plan these reads are the model’s only access to the project. |
 | New checkpoints, and **Undo this turn…** | No copy is kept, so neither can bring a private file back. If a command changes or creates one, the turn’s line names it as changed without a copy. |
-| A script the person approves, one Auto approves, any script in Full access | Nothing. It runs with the person’s permissions on every platform and can open the file. |
+| A script the person approves, one Auto approves, any script in Full access | On macOS and on Linux that allows it, the script and its children cannot open, change or delete the path, or change the list. Otherwise nothing: the script can open the file. |
+| The person’s own **Terminal** | Nothing. |
 | Commit messages, text already in a chat, earlier checkpoints, copies under another name | Nothing. |
 
 - **Syntax** is a strict part of `.gitignore`: one path per line, `#` comments, `*` within a name, `**` for any number of folders, and `\` before a special character. A slash before the end ties a path to the project folder; without one, the name is private anywhere. A match covers everything inside it. Reject `!`, `?`, `[`, `{`, `\` as a separator, and empty, `.` or `..` parts, rather than let a line quietly protect nothing.
@@ -376,7 +377,17 @@ Plan also accepts `git status` (short format), `git status -sb`, `git branch`, `
 - **Fail closed.** A list that is not a small regular UTF-8 file (8 KiB, 200 rules) or has a rejected line stops every native read and checkpoint. Name the line number, never its text.
 - A request for a private path returns a fixed `Not shared` result before the file system is touched, so it does not say whether the path exists. The turn continues. Listings, search and discovery omit private names.
 - A linked worktree also follows the list of its main checkout, because an uncommitted list does not reach a new worktree.
-- The list is project text, so it is never sent to the model or to Auto’s reviewer, and a script that edits it changes what is private.
+- The list is project text, so it is never sent to the model or to Auto’s reviewer. Where commands are kept out, a script cannot edit it. Elsewhere a script that edits it changes what is private.
+
+**Keeping commands out.** [`confine.rs`](../src/process/confine.rs) runs just before a model’s command starts, and only if the project has a list.
+
+- Molt decides what is private and gives the system exact, existing paths. The system never matches a rule. A private link stands for its target, and a folder Molt cannot search counts as private. Skip `.git`. More than 1,000 paths stop the command.
+- **Linux:** a user and mount namespace covers each path with an empty file or folder that has no permissions, mounted read-only, and drops the right to unmount it. Ubuntu refuses that to unknown programs, so the second way is `/usr/bin/bwrap` with the same mounts.
+- **macOS:** `/usr/bin/sandbox-exec` with a profile that allows everything except these paths. It also refuses to move the folders above them, because its rules go by path. Apple calls the tool deprecated.
+- **Windows:** none. An app container or a restricted token would need new permissions on the person’s files.
+- Before relying on either way, run `cat` on a throwaway file and require it to fail. A yes is remembered until Molt closes; a no is asked again, so a changed setting is noticed.
+- A failed command gets one fixed line that names no path and tells the model to ask the person.
+- An attempt that the block stops looks like a normal permission error, so tools report it in their own words.
 
 #### Project instructions
 

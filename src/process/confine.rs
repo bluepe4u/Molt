@@ -8,7 +8,7 @@ use crate::files::Private;
 use std::{
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 /// More paths than this would make every command slow to start.
@@ -48,25 +48,29 @@ impl Confine {
     /// Wraps a command that has not started. `scratch` is a folder only this
     /// command uses and that outlives its start.
     pub fn wrap(&self, cmd: Command, scratch: &Path) -> std::io::Result<Command> {
-        system::wrap(self, cmd, scratch)
+        system::wrap(self, cmd, scratch, WAY.load(Ordering::Relaxed))
     }
 }
 
-static WORKS: AtomicBool = AtomicBool::new(false);
+/// The first of `system::WAYS` that worked here. Zero until one has.
+static WAY: AtomicUsize = AtomicUsize::new(0);
 /// Whether this computer can keep commands out. Runs a real command against a
 /// real file, because support depends on the system's settings and not only on
 /// its version. Remembers a yes; asks again after a no. Call it on a worker.
 pub fn available() -> bool {
-    let works = known() || probe().unwrap_or(false);
-    WORKS.store(works, Ordering::Relaxed);
-    works
+    if !known() {
+        let works = |way: &usize| probe(*way).unwrap_or(false);
+        let way = system::WAYS.iter().copied().find(works).unwrap_or(0);
+        WAY.store(way, Ordering::Relaxed);
+    }
+    known()
 }
 /// The last answer, without asking again. For the window.
 pub fn known() -> bool {
-    WORKS.load(Ordering::Relaxed)
+    WAY.load(Ordering::Relaxed) > 0
 }
 
-fn probe() -> std::io::Result<bool> {
+fn probe(way: usize) -> std::io::Result<bool> {
     let folder = tempfile::tempdir()?;
     let root = folder.path().canonicalize()?;
     let (shut, open) = (root.join("shut"), root.join("open"));
@@ -78,18 +82,34 @@ fn probe() -> std::io::Result<bool> {
     };
     let mut cmd = Command::new("/bin/cat");
     cmd.args([&open, &shut]).current_dir(&root);
-    let out = confine
-        .wrap(cmd, &root)?
+    let out = system::wrap(&confine, cmd, &root, way)?
         .stdin(std::process::Stdio::null())
         .output()?;
     Ok(out.stdout == b"open" && !out.status.success())
+}
+
+/// Starts `cmd` through another program, with the same folder and environment.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn inside(mut outer: Command, cmd: &Command) -> Command {
+    outer.arg(cmd.get_program()).args(cmd.get_args());
+    if let Some(folder) = cmd.get_current_dir() {
+        outer.current_dir(folder);
+    }
+    for (key, value) in cmd.get_envs() {
+        match value {
+            Some(value) => outer.env(key, value),
+            None => outer.env_remove(key),
+        };
+    }
+    outer
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod system {
     use super::*;
 
-    pub fn wrap(_: &Confine, _: Command, _: &Path) -> std::io::Result<Command> {
+    pub const WAYS: &[usize] = &[];
+    pub fn wrap(_: &Confine, _: Command, _: &Path, _: usize) -> std::io::Result<Command> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 }
@@ -101,7 +121,8 @@ mod system {
 
     // Apple calls this program deprecated and its rule language private, but ships
     // both. `probe` notices if either stops working.
-    pub fn wrap(confine: &Confine, cmd: Command, _: &Path) -> std::io::Result<Command> {
+    pub const WAYS: &[usize] = &[1];
+    pub fn wrap(confine: &Confine, cmd: Command, _: &Path, _: usize) -> std::io::Result<Command> {
         let mut rules = String::from("(version 1)(allow default)");
         let mut names: Vec<OsString> = Vec::new();
         // Paths go in as parameters, so no name can be read as a rule.
@@ -137,21 +158,8 @@ mod system {
             rule("file-write-unlink", "literal", folder);
         }
         let mut outer = Command::new("/usr/bin/sandbox-exec");
-        outer
-            .args(names)
-            .args(["-p", &rules])
-            .arg(cmd.get_program())
-            .args(cmd.get_args());
-        if let Some(folder) = cmd.get_current_dir() {
-            outer.current_dir(folder);
-        }
-        for (key, value) in cmd.get_envs() {
-            match value {
-                Some(value) => outer.env(key, value),
-                None => outer.env_remove(key),
-            };
-        }
-        Ok(outer)
+        outer.args(names).args(["-p", &rules]);
+        Ok(inside(outer, &cmd))
     }
 }
 
@@ -172,9 +180,19 @@ mod system {
 
     const CAP_SYS_ADMIN: i32 = 21;
 
+    /// Directly first. Ubuntu refuses that to programs it does not know, but its
+    /// newer releases allow it to `bwrap`, which most of their desktops have.
+    pub const WAYS: &[usize] = &[DIRECT, 2];
+    const DIRECT: usize = 1;
+
     /// Covers each private path with an empty file or folder that nobody may
     /// open, in a view of the disk that only this command and its children have.
-    pub fn wrap(confine: &Confine, mut cmd: Command, scratch: &Path) -> Result<Command> {
+    pub fn wrap(
+        confine: &Confine,
+        mut cmd: Command,
+        scratch: &Path,
+        way: usize,
+    ) -> Result<Command> {
         let (file, folder) = (scratch.join("private-file"), scratch.join("private-folder"));
         for blank in [&file, &folder] {
             if !blank.exists() {
@@ -189,6 +207,22 @@ mod system {
                 }
                 fs::set_permissions(blank, Permissions::from_mode(0o000))?;
             }
+        }
+        if way != DIRECT {
+            let mut outer = Command::new("/usr/bin/bwrap");
+            outer.args(["--cap-drop", "ALL", "--dev-bind", "/", "/"]);
+            for path in &confine.private {
+                let blank = if path.is_dir() { &folder } else { &file };
+                outer.arg("--ro-bind").args([blank, path]);
+            }
+            for list in &confine.lists {
+                outer.arg("--ro-bind").args([list, list]);
+            }
+            if let Some(folder) = cmd.get_current_dir() {
+                outer.arg("--chdir").arg(folder);
+            }
+            outer.arg("--");
+            return Ok(inside(outer, &cmd));
         }
         let name = |path: &Path| CString::new(path.as_os_str().as_bytes()).map_err(Error::other);
         let mut covers = Vec::new();
@@ -259,5 +293,24 @@ mod system {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// Both ways must hold where they work. Only one of them is used at a time, so
+    /// the tests that run whole commands never see the other.
+    #[test]
+    fn each_way_that_starts_also_blocks() {
+        let mut worked = 0;
+        for &way in system::WAYS {
+            match probe(way) {
+                Ok(true) => worked += 1,
+                other => eprintln!("NOT TESTED: way {way} is not available here: {other:?}"),
+            }
+        }
+        assert_eq!(worked > 0, available());
     }
 }

@@ -4,7 +4,7 @@ use molt::{
     agent::{Completion, Policy, Reply, Session},
     process::confine,
 };
-use std::{fs, os::unix::fs::symlink, path::Path, process::Command, sync::atomic::AtomicBool};
+use std::{fs, os::unix::fs::symlink, path::Path, sync::atomic::AtomicBool};
 
 const NOTE: &str = "[Molt: the person marked some paths private in .moltignore.";
 
@@ -47,17 +47,12 @@ fn attempt(root: &Path, policy: Policy, script: &str) -> Result<String, String> 
 fn run(root: &Path, script: &str) -> String {
     attempt(root, Policy::Manual, script).unwrap()
 }
-/// A computer without support runs these tests as "nothing is blocked", so say
-/// which one this was and never pass quietly where support is certain.
+/// A computer without support has nothing to test, but a green CI run must mean
+/// that the block was tried.
 fn supported() -> bool {
     let yes = confine::available();
-    let expected = cfg!(target_os = "macos")
-        || cfg!(target_os = "linux")
-            && Command::new("unshare")
-                .args(["-Urm", "mount", "--bind", "/tmp", "/tmp"])
-                .output()
-                .is_ok_and(|out| out.status.success());
-    assert_eq!(yes, expected, "this computer can block, but Molt does not");
+    let certain = cfg!(target_os = "macos") || std::env::var_os("CI").is_some();
+    assert!(yes || !certain, "commands are not kept from private files");
     if !yes {
         eprintln!("NOT TESTED: this computer cannot keep commands from private files");
     }
