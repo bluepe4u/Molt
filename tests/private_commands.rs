@@ -75,7 +75,7 @@ fn a_command_cannot_open_change_or_remove_private_files() {
             chmod -R 700 copy; rm -rf copy
             echo x > sub/Notes.txt; echo x >> sub/plans/deep/a.md; echo x > sub/plans/new
             chmod 777 sub/Notes.txt sub/plans; cat sub/Notes.txt
-            rm -rf sub/Notes.txt sub/plans; mv sub/Notes.txt moved; mv sub/plans moved2
+            rm -rf sub/Notes.txt sub/plans; mv sub/Notes.txt moved; mv sub/plans moved2; rmdir moved2
             ln sub/Notes.txt hard; cat hard; ln -s sub/Notes.txt soft; cat soft
             mv sub other; cat other/Notes.txt other/plans/deep/a.md; mv other sub
             echo > .moltignore; rm -f .moltignore; mv .moltignore list
@@ -146,26 +146,61 @@ fn a_private_link_protects_what_it_leads_to() {
 }
 
 #[test]
+fn a_private_path_behind_a_linked_folder_is_closed_too() {
+    if !supported() {
+        return;
+    }
+    let (root, away) = (project(), tempfile::tempdir().unwrap());
+    let real = away.path().canonicalize().unwrap();
+    fs::create_dir_all(real.join("one/two")).unwrap();
+    for name in ["secret.txt", "one/two/deep.txt"] {
+        fs::write(real.join(name), "hush-away").unwrap();
+    }
+    fs::write(real.join("fine.txt"), "fine-text").unwrap();
+    symlink(&real, root.path().join("alias")).unwrap();
+    // Links in a circle must neither hang the search nor hide a file from it.
+    symlink(root.path(), real.join("one/back")).unwrap();
+    symlink("turn", root.path().join("turn")).unwrap();
+    let list = "/alias/secret.txt\nalias/**/deep.txt\nturn/x\n";
+    fs::write(root.path().join(".moltignore"), list).unwrap();
+    let out = run(
+        root.path(),
+        &format!(
+            "cat alias/fine.txt alias/secret.txt alias/one/two/deep.txt
+            cd '{}'; cat secret.txt one/two/deep.txt; exit 3",
+            real.display()
+        ),
+    );
+    assert!(out.contains("fine-text"), "{out}");
+    assert!(!out.contains("hush") && out.contains(NOTE), "{out}");
+}
+
+fn git(root: &Path, args: &[&str]) {
+    let mut cmd = std::process::Command::new("git");
+    // This process may itself run inside a shell with its own Git settings.
+    for (key, _) in std::env::vars().filter(|(key, _)| key.starts_with("GIT_")) {
+        cmd.env_remove(key);
+    }
+    let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    let out = cmd.args(who).args(args).current_dir(root).output();
+    assert!(out.unwrap().status.success(), "{args:?}");
+}
+/// A task worktree of a project whose list and private files were never committed.
+fn worktree(main: &Path, task: &Path) {
+    git(main, &["init", "-q"]);
+    git(main, &["add", "open.txt"]);
+    git(main, &["commit", "-qm", "one"]);
+    git(main, &["worktree", "add", "-q", task.to_str().unwrap()]);
+}
+
+#[test]
 fn a_task_worktree_cannot_reach_the_private_files_of_its_main_checkout() {
     if !supported() {
         return;
     }
     let (main, tasks) = (project(), tempfile::tempdir().unwrap());
-    let git = |args: &[&str]| {
-        let mut cmd = std::process::Command::new("git");
-        // This process may itself run inside a shell with its own Git settings.
-        for (key, _) in std::env::vars().filter(|(key, _)| key.starts_with("GIT_")) {
-            cmd.env_remove(key);
-        }
-        let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
-        let out = cmd.args(who).args(args).current_dir(main.path()).output();
-        assert!(out.unwrap().status.success(), "{args:?}");
-    };
     let task = tasks.path().join("task");
-    git(&["init", "-q"]);
-    git(&["add", "open.txt"]);
-    git(&["commit", "-qm", "one"]);
-    git(&["worktree", "add", "-q", task.to_str().unwrap()]);
+    worktree(main.path(), &task);
     let root = main.path().canonicalize().unwrap();
     let script = format!(
         "cat open.txt; cd '{}'; cat sub/Notes.txt sub/plans/deep/a.md; rm .moltignore; exit 3",
@@ -174,6 +209,69 @@ fn a_task_worktree_cannot_reach_the_private_files_of_its_main_checkout() {
     let out = run(&task, &script);
     assert!(out.contains("open-text") && !out.contains("hush"), "{out}");
     untouched(main.path());
+}
+
+/// Molt looks for the private paths again before each command, so no command may
+/// change what the next search finds.
+#[test]
+fn a_command_cannot_open_the_way_for_the_next_one() {
+    if !supported() {
+        return;
+    }
+    for (first, in_worktree) in [
+        ("mv sub other", false),
+        ("mv sub/inner other; mv sub other2", false),
+        ("rm away alias", false),
+        ("ln -sfn /tmp away; ln -sfn /tmp alias", false),
+        ("mv ../outside ../outside2", false),
+        ("cd ..; mv project p2; mkdir project", false),
+        (
+            "cd ..; mv project p2; mkdir project; cp p2/.moltignore project",
+            false,
+        ),
+        ("rm -f .git; : > .git", true),
+        ("echo 'gitdir: /nowhere/.git/worktrees/x' > .git", true),
+        ("mv ../project/.git ../project/git", true),
+        ("mv ../project ../p2", true),
+        (
+            "mv ../project ../p2; mkdir -p ../project/.git/worktrees/task",
+            true,
+        ),
+        (
+            "rm ../project/away ../project/alias; echo nothing > .moltignore",
+            true,
+        ),
+    ] {
+        let base = tempfile::tempdir().unwrap();
+        let at = |name: &str| base.path().join(name);
+        fs::create_dir_all(at("project/sub/inner")).unwrap();
+        fs::create_dir_all(at("outside/in")).unwrap();
+        for name in [
+            "project/sub/inner/a",
+            "project/sub/b",
+            "outside/c",
+            "outside/in/d",
+        ] {
+            fs::write(at(name), "hush").unwrap();
+        }
+        fs::write(at("project/open.txt"), "open-text").unwrap();
+        symlink("../outside/c", at("project/away")).unwrap();
+        symlink("../outside/in", at("project/alias")).unwrap();
+        let list = "/sub/inner/a\n/sub/b\n/away\n/alias/d\n";
+        fs::write(at("project/.moltignore"), list).unwrap();
+        let mut root = at("project");
+        if in_worktree {
+            worktree(&root, &at("task"));
+            root = at("task");
+        }
+        let _ = attempt(&root, Policy::FullAccess, first);
+        // Every file wherever it is now. An ordinary command may still run.
+        let next = "cd ..; find . -type f ! -path '*/.git/*' -exec cat {} +; exit 3";
+        match attempt(&root, Policy::FullAccess, next) {
+            Ok(out) => assert!(!out.contains("hush"), "after {first:?}: {out}"),
+            Err(error) => assert!(error.starts_with("Command not run. "), "{first:?}: {error}"),
+        }
+    }
 }
 
 #[test]

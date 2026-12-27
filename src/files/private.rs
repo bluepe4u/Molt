@@ -1,10 +1,11 @@
 //! Paths the person marked private in the project's `.moltignore`.
 //!
 //! Molt's own reads, search, Git reads and checkpoints leave them out. The list
-//! can only withhold, never share, and it does not confine a shell script.
+//! can only withhold, never share. `process::confine` keeps commands out of them.
 use super::{LIMIT, read};
 use icu_normalizer::ComposingNormalizerBorrowed;
 use std::{
+    collections::HashSet,
     io::ErrorKind,
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -222,6 +223,15 @@ impl Rule {
         self.settle(&mut next);
         next
     }
+    /// What is left of a match once a link is followed. A rule for every folder
+    /// means every folder of the project, so only a rule that names the way to the
+    /// link goes on behind it.
+    fn follow(&self, mut at: Vec<bool>) -> Vec<bool> {
+        if self.folded.first() == Some(&Part::Any) {
+            at[..2].fill(false);
+        }
+        at
+    }
     fn covers(&self, path: &[Vec<char>]) -> bool {
         let mut at = self.start();
         path.iter().any(|name| {
@@ -305,6 +315,14 @@ fn own(root: &Path) -> Result<Vec<Rule>, String> {
         .map_err(|e| format!("Cannot use {LIST}: {}.", e.trim_end_matches('.')))?;
     parse(&text)
 }
+/// Nobody can open such a path: it is gone, or a link to nothing or to itself.
+fn nowhere(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ELOOP) {
+        return true;
+    }
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
 // A task worktree starts from a commit, so a list that was never committed is
 // missing there. The checkout it came from still has it.
 pub(crate) fn main_checkout(root: &Path) -> Option<PathBuf> {
@@ -319,12 +337,16 @@ pub(crate) fn main_checkout(root: &Path) -> Option<PathBuf> {
 }
 
 impl Private {
-    /// The files the rules came from.
-    pub(crate) fn lists(root: &Path) -> Vec<PathBuf> {
+    /// The files the rules came from, with the one that ties a task worktree to
+    /// its main checkout.
+    pub(crate) fn sources(root: &Path) -> Vec<PathBuf> {
+        let main = main_checkout(root);
+        let link = main.as_ref().map(|_| root.join(".git"));
         std::iter::once(root.to_path_buf())
-            .chain(main_checkout(root))
+            .chain(main)
             .map(|folder| folder.join(LIST))
             .filter(|list| list.symlink_metadata().is_ok_and(|meta| meta.is_file()))
+            .chain(link)
             .collect()
     }
     /// Fails closed: a list that cannot be read or understood is an error, never
@@ -390,17 +412,31 @@ impl Private {
     pub fn covers(&self, path: &Path) -> bool {
         self.rule(path).is_some()
     }
-    /// Every path under `root` that the list covers right now, by the exact name
-    /// the system uses. A private folder stands for everything in it, and a
-    /// private link for the place it leads to. A folder that cannot be searched
-    /// counts as private, because nobody can say what is in it.
+    /// Every path the list covers right now, by the exact name the system uses. A
+    /// private folder stands for everything in it, and a private link for the
+    /// place it leads to. A folder that cannot be searched counts as private,
+    /// because nobody can say what is in it.
     pub(crate) fn present(&self, root: &Path, stop: &AtomicBool) -> Result<Vec<PathBuf>, String> {
         let mut found = Vec::new();
         let start = self.0.iter().map(|rule| (rule, rule.start())).collect();
-        let mut folders: Vec<(PathBuf, Vec<Progress>)> = vec![(root.into(), start)];
-        while let Some((folder, rules)) = folders.pop() {
+        let mut folders: Vec<(PathBuf, Vec<Progress>, bool)> = vec![(root.into(), start, false)];
+        // Links can lead in circles. Behind one, take each step of a rule only once
+        // in each folder.
+        let mut taken = HashSet::new();
+        while let Some((folder, mut rules, linked)) = folders.pop() {
             if stop.load(Ordering::Relaxed) {
                 return Err("Stopped".into());
+            }
+            if linked {
+                for (rule, at) in &mut rules {
+                    for (i, on) in at.iter_mut().enumerate().filter(|(_, on)| **on) {
+                        *on = taken.insert((folder.clone(), std::ptr::from_ref(*rule), i));
+                    }
+                }
+                rules.retain(|(_, at)| at.contains(&true));
+                if rules.is_empty() {
+                    continue;
+                }
             }
             let entries = match folder
                 .read_dir()
@@ -421,26 +457,44 @@ impl Private {
                     continue;
                 }
                 let name = fold(&name.to_string_lossy()).chars().collect::<Vec<_>>();
-                let deeper = rules
+                let mut deeper = rules
                     .iter()
                     .map(|(rule, at)| (*rule, rule.step(at, &name)))
                     .filter(|(_, at)| at.contains(&true))
                     .collect::<Vec<_>>();
-                if deeper.iter().any(|(_, at)| at.last() == Some(&true)) {
-                    match entry.path().canonicalize() {
-                        Ok(real) => found.push(real),
-                        // A link that leads nowhere, or a file that is already gone.
-                        Err(e) if e.kind() == ErrorKind::NotFound => (),
-                        Err(e) => return Err(format!("Cannot find a private file: {e}.")),
+                let private = deeper.iter().any(|(_, at)| at.last() == Some(&true));
+                let kind = entry.file_type();
+                let link = kind.as_ref().is_ok_and(|kind| kind.is_symlink());
+                if link && !private {
+                    for (rule, at) in &mut deeper {
+                        *at = rule.follow(std::mem::take(at));
                     }
-                } else if !deeper.is_empty() && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                    folders.push((entry.path(), deeper));
+                    deeper.retain(|(_, at)| at.contains(&true));
+                }
+                if deeper.is_empty() {
+                    continue;
+                }
+                if !private && !link {
+                    if kind.is_ok_and(|kind| kind.is_dir()) {
+                        folders.push((entry.path(), deeper, linked));
+                    }
+                    continue;
+                }
+                match entry.path().canonicalize() {
+                    Ok(real) if private => found.push(real),
+                    Ok(real) if real.is_dir() => folders.push((real, deeper, true)),
+                    Ok(_) => (),
+                    Err(e) if nowhere(&e) => (),
+                    Err(e) => return Err(format!("Cannot find a private file: {e}.")),
                 }
             }
         }
         found.sort();
         found.dedup_by(|path, folder| path.starts_with(folder));
         Ok(found)
+    }
+    pub(crate) fn texts(&self) -> Vec<String> {
+        self.0.iter().map(|rule| rule.text.clone()).collect()
     }
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -515,8 +569,33 @@ mod tests {
             symlink(to, root.join(name)).unwrap();
         }
         assert_eq!(present(&root, "docs\ngone\n").unwrap(), [base.join("away")]);
-        // A link that is not private is not followed.
-        assert!(present(&root, "in/none").unwrap().is_empty());
+        // Behind a link, only a rule that names the way there goes on. A name for
+        // every folder means the project's own folders.
+        for name in ["away/x/key", "away/key", "project/shut/in/key"] {
+            fs::create_dir_all(base.join(name).parent().unwrap()).unwrap();
+            fs::write(base.join(name), "").unwrap();
+        }
+        for (to, name) in [("..", "away/up"), ("self", "self"), (".", "shut/again")] {
+            let at = if name == "away/up" { &base } else { &root };
+            symlink(to, at.join(name)).unwrap();
+        }
+        let away = |names: &[&str]| names.iter().map(|n| base.join(n)).collect::<Vec<_>>();
+        assert_eq!(
+            present(&root, "/docs/key\nself/a\n").unwrap(),
+            away(&["away/key"])
+        );
+        assert_eq!(
+            present(&root, "docs/**/key").unwrap(),
+            [
+                away(&["away/key", "away/x/key"]),
+                vec!["shut/in/key".into()]
+            ]
+            .concat()
+        );
+        assert_eq!(
+            present(&root, "key\n**/again/*/key").unwrap(),
+            [Path::new("shut/in/key")]
+        );
         // Root can search every folder, so this part needs an ordinary user.
         let shut = root.join("shut");
         fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();

@@ -6,43 +6,92 @@
 //! and a program that already runs outside it can still open the files.
 use crate::files::{LIST, Private, main_checkout};
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 
 /// More paths than this would make every command slow to start.
 const MOST: usize = 1000;
 /// Told to the model when a command may have met the block.
-pub(crate) const NOTE: &str = "[Molt: the person marked some paths private in .moltignore. Commands cannot open, change or delete them. If the task needs one, ask the person. Do not try another way.]";
+pub(crate) const NOTE: &str = "[Molt: the person marked some paths private in .moltignore. Commands cannot open, change or delete them, or move the folders above them. If the task needs one, ask the person. Do not try another way.]";
 
 /// What a command must not touch, found just before it starts.
 #[derive(Debug)]
-#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) struct Confine {
     /// Cannot be opened, changed or deleted. Canonical, none inside another.
     private: Vec<PathBuf>,
-    /// The lists themselves can be read but not changed.
-    lists: Vec<PathBuf>,
+    /// The lists, and what leads Molt to them, can be read but not changed.
+    sources: Vec<PathBuf>,
+    /// The project, and the main checkout of a task worktree.
+    homes: Vec<PathBuf>,
+}
+
+/// What Molt already knows about a project. Every search starts from names, so on
+/// its own it would lose a file once a command moves the project or deletes a link.
+struct Seen {
+    homes: Vec<Home>,
+    rules: Vec<String>,
+    private: Vec<PathBuf>,
+}
+/// A folder and which one it is, whatever its name.
+type Home = (PathBuf, Option<(u64, u64)>);
+
+fn seen() -> MutexGuard<'static, BTreeMap<PathBuf, Seen>> {
+    static SEEN: Mutex<BTreeMap<PathBuf, Seen>> = Mutex::new(BTreeMap::new());
+    SEEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+fn home(folder: PathBuf) -> Home {
+    #[cfg(unix)]
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        folder.metadata().ok().map(|meta| (meta.dev(), meta.ino()))
+    };
+    #[cfg(not(unix))]
+    let id = None;
+    (folder, id)
 }
 
 impl Confine {
     /// `None` when the project has no list, or when this computer cannot enforce
     /// one. Fails closed on a list that cannot be used.
     pub fn find(root: &Path, stop: &AtomicBool) -> Result<Option<Self>, String> {
-        let rules = match Private::load(root) {
-            Ok(rules) if rules.is_empty() => return Ok(None),
+        let main = main_checkout(root);
+        let homes = std::iter::once(root.into()).chain(main.clone());
+        let homes = homes.map(home).collect::<Vec<_>>();
+        if seen().get(root).is_some_and(|seen| seen.homes != homes) {
+            return Err("This project’s folder or its main checkout was moved or replaced, so Molt can’t tell which files are private. Put it back, or restart Molt if you meant to.".into());
+        }
+        let list = match Private::load(root) {
+            Ok(list) if list.is_empty() => {
+                seen().remove(root);
+                return Ok(None);
+            }
             _ if !available() => return Ok(None),
-            rules => rules?,
+            list => list?,
         };
-        let mut private = rules.present(root, stop)?;
+        let mut private = list.present(root, stop)?;
         // A task worktree has no copy of an uncommitted file, but a command there
         // can reach the one in the main checkout.
-        if let Some(main) = main_checkout(root) {
-            private.extend(Private::load(&main)?.present(&main, stop)?);
-            private.sort();
-            private.dedup_by(|path, folder| path.starts_with(folder));
+        if let Some(main) = &main {
+            private.extend(Private::load(main)?.present(main, stop)?);
         }
+        let rules = list.texts();
+        let mut seen = seen();
+        // Only the person can take a rule away. Until then, what was private stays so.
+        if let Some(before) = seen.get(root)
+            && before.rules.iter().all(|rule| rules.contains(rule))
+        {
+            let there = |path: &&PathBuf| path.symlink_metadata().is_ok();
+            private.extend(before.private.iter().filter(there).cloned());
+        }
+        private.sort();
+        private.dedup_by(|path, folder| path.starts_with(folder));
         if private.iter().any(|path| root.starts_with(path)) {
             return Err(format!(
                 "A private path in {LIST} is or leads to a folder that holds this project."
@@ -53,9 +102,32 @@ impl Confine {
                 "More than {MOST} private paths. List their folders instead."
             ));
         }
-        let mut lists = Private::lists(root);
-        lists.retain(|list| !private.iter().any(|path| list.starts_with(path)));
-        Ok(Some(Self { private, lists }))
+        let mut sources = Private::sources(root);
+        sources.retain(|file| !private.iter().any(|path| file.starts_with(path)));
+        let confine = Self {
+            private: private.clone(),
+            sources,
+            homes: homes.iter().map(|(folder, _)| folder.clone()).collect(),
+        };
+        let known = Seen {
+            homes,
+            rules,
+            private,
+        };
+        seen.insert(root.into(), known);
+        Ok(Some(confine))
+    }
+    /// The folders that lead to those paths, outermost first. Moving one would
+    /// give a private file a name that the list does not have.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn above(&self) -> Vec<&Path> {
+        let paths = self.private.iter().chain(&self.sources);
+        let mut above = paths
+            .flat_map(|path| path.ancestors().skip(1))
+            .collect::<Vec<_>>();
+        above.sort();
+        above.dedup();
+        above
     }
     /// Wraps a command that has not started. `scratch` is a folder only this
     /// command uses and that outlives its start.
@@ -90,7 +162,8 @@ fn probe(way: usize) -> std::io::Result<bool> {
     std::fs::write(&open, "open")?;
     let confine = Confine {
         private: vec![shut.clone()],
-        lists: vec![],
+        sources: vec![],
+        homes: vec![root.clone()],
     };
     let mut cmd = Command::new("/bin/cat");
     cmd.args([&open, &shut]).current_dir(&root);
@@ -157,20 +230,11 @@ mod system {
                 path,
             );
         }
-        for list in &confine.lists {
-            rule("file-write*", "literal", list);
+        for file in &confine.sources {
+            rule("file-write*", "literal", file);
         }
-        // The rules go by path. Moving a folder above a private file would leave
-        // them pointing at nothing.
-        let mut above = confine
-            .private
-            .iter()
-            .chain(&confine.lists)
-            .flat_map(|path| path.ancestors().skip(1))
-            .collect::<Vec<_>>();
-        above.sort();
-        above.dedup();
-        for folder in above {
+        // The rules go by path, so this also keeps them true for the command itself.
+        for folder in confine.above() {
             rule("file-write-unlink", "literal", folder);
         }
         let mut outer = Command::new("/usr/bin/sandbox-exec");
@@ -214,6 +278,9 @@ mod system {
         if way != DIRECT {
             let mut outer = Command::new("/usr/bin/bwrap");
             outer.args(["--cap-drop", "ALL", "--dev-bind", "/", "/"]);
+            for folder in held(confine) {
+                outer.arg("--dev-bind").args([folder, folder]);
+            }
             for path in &confine.private {
                 if path.is_dir() {
                     outer.args(["--perms", "0000", "--tmpfs"]).arg(path);
@@ -222,8 +289,8 @@ mod system {
                     outer.arg("--ro-bind").args([&blank, path]);
                 }
             }
-            for list in &confine.lists {
-                outer.arg("--ro-bind").args([list, list]);
+            for file in &confine.sources {
+                outer.arg("--ro-bind").args([file, file]);
             }
             if let Some(folder) = cmd.get_current_dir() {
                 outer.arg("--chdir").arg(folder);
@@ -232,13 +299,19 @@ mod system {
             return Ok(inside(outer, &cmd));
         }
         let name = |path: &Path| CString::new(path.as_os_str().as_bytes()).map_err(Error::other);
-        let mut covers = Vec::new();
-        for path in &confine.private {
-            let from = (!path.is_dir()).then(|| name(&blank)).transpose()?;
-            covers.push((from, name(path)?));
+        let mut mounts = Vec::new();
+        for folder in held(confine) {
+            mounts.push((Mount::Itself, name(folder)?));
         }
-        for list in &confine.lists {
-            covers.push((Some(name(list)?), name(list)?));
+        for path in &confine.private {
+            let cover = match path.is_dir() {
+                true => Mount::Empty,
+                false => Mount::ReadOnly(name(&blank)?),
+            };
+            mounts.push((cover, name(path)?));
+        }
+        for file in &confine.sources {
+            mounts.push((Mount::ReadOnly(name(file)?), name(file)?));
         }
         // SAFETY: plain system calls without arguments.
         let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
@@ -250,9 +323,25 @@ mod system {
         // SAFETY: runs in the child between fork and exec, where only system calls
         // are allowed. Every string it needs was made above.
         unsafe {
-            cmd.pre_exec(move || enter(&maps, &covers));
+            cmd.pre_exec(move || enter(&maps, &mounts));
         }
         Ok(cmd)
+    }
+
+    /// A folder that something is mounted on cannot be moved or deleted. Leave out
+    /// the project and the folders around it: programs could then no longer move or
+    /// link files between it and their caches. `find` notices if one of them moves.
+    fn held(confine: &Confine) -> impl Iterator<Item = &Path> {
+        let around = |folder: &&Path| confine.homes.iter().any(|home| home.starts_with(folder));
+        confine.above().into_iter().filter(move |f| !around(f))
+    }
+    enum Mount {
+        /// The same folder again, with everything in it.
+        Itself,
+        /// An empty folder in memory that nobody may open.
+        Empty,
+        /// This file, which cannot be changed.
+        ReadOnly(CString),
     }
 
     fn done(result: i64) -> Result<i64> {
@@ -262,7 +351,7 @@ mod system {
             Ok(result)
         }
     }
-    fn enter(maps: &[(&CStr, String)], covers: &[(Option<CString>, CString)]) -> Result<()> {
+    fn enter(maps: &[(&CStr, String)], mounts: &[(Mount, CString)]) -> Result<()> {
         // SAFETY: system calls on valid, NUL-terminated strings that outlive them.
         unsafe {
             let root = libc::geteuid() == 0;
@@ -274,16 +363,23 @@ mod system {
                 libc::close(fd as i32);
                 written?;
             }
-            for (from, to) in covers {
+            for (mount, to) in mounts {
                 let to = to.as_ptr();
-                // Without a file to show, this is a folder: an empty one in memory.
-                let Some(from) = from else {
-                    let (kind, mode) = (c"tmpfs".as_ptr(), c"mode=000".as_ptr());
-                    let locked = libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV;
-                    done(libc::mount(kind, to, kind, locked, mode.cast()).into())?;
-                    continue;
+                let from = match mount {
+                    Mount::Itself => {
+                        let all = libc::MS_BIND | libc::MS_REC;
+                        done(libc::mount(to, to, null(), all, null()).into())?;
+                        continue;
+                    }
+                    Mount::Empty => {
+                        let (kind, mode) = (c"tmpfs".as_ptr(), c"mode=000".as_ptr());
+                        let locked = libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV;
+                        done(libc::mount(kind, to, kind, locked, mode.cast()).into())?;
+                        continue;
+                    }
+                    Mount::ReadOnly(from) => from.as_ptr(),
                 };
-                done(libc::mount(from.as_ptr(), to, null(), libc::MS_BIND, null()).into())?;
+                done(libc::mount(from, to, null(), libc::MS_BIND, null()).into())?;
                 let read_only = libc::mount_attr {
                     attr_set: libc::MOUNT_ATTR_RDONLY,
                     attr_clr: 0,
