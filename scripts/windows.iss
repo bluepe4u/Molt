@@ -22,6 +22,11 @@ Source: "payload\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Name: "{userprograms}\Molt"; Filename: "{app}\molt.exe"; AppUserModelID: "bluepe4u.Molt"; IconFilename: "{app}\molt.exe"
 
 [Code]
+const
+  Busy = 'Molt is open. Quit Molt, then try again.';
+  Expected = '{#GetSHA256OfFile("payload\molt.exe")}';
+  Failed = 'Molt was not installed. Quit Molt, then run Setup again.';
+
 var
   ProgramVerified: Boolean;
 
@@ -47,8 +52,6 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
-const
-  Busy = 'Molt is open. Quit Molt, then try again.';
 begin
   { ssInstall precedes all changes. Abort here exits Setup with a failure. }
   if CurStep = ssInstall then
@@ -66,9 +69,6 @@ end;
   Gate Installed apps on the actual bytes, before Inno writes the entry.
   Raising an exception in AfterInstall would still let Setup continue. }
 function VerifyProgram: Boolean;
-const
-  Expected = '{#GetSHA256OfFile("payload\molt.exe")}';
-  Failed = 'Molt was not installed. Quit Molt, then run Setup again.';
 begin
   try
     ProgramVerified :=
