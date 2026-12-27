@@ -1,6 +1,6 @@
 # 0.8 development qualification
 
-This is not a release sign-off. A source build, a CI artifact and a publisher-signed release are different things. Keep the exact revision with each result.
+This is not a release sign-off. A source build, a CI artifact and a publisher-signed release are different things. Keep the exact revision with each result. What is left to do, in order, is in the [release checklist](releases/0.8.0-checklist.md).
 
 ## Public packaging gate (Pass 5)
 

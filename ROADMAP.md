@@ -109,7 +109,7 @@ Include a read-only preview of the next model input and attachments. Add recover
 
 [Package instructions](docs/install.md) · [Implementation contract](docs/implementation.md#08--install-and-access)
 
-[Public packaging qualification and open gates](docs/qualification-08.md) · [Windows #2](https://github.com/bluepe4u/Molt/issues/2) · [Linux #3](https://github.com/bluepe4u/Molt/issues/3)
+[Public packaging qualification and open gates](docs/qualification-08.md) · [Release checklist](docs/releases/0.8.0-checklist.md) · [Windows #2](https://github.com/bluepe4u/Molt/issues/2) · [Linux #3](https://github.com/bluepe4u/Molt/issues/3)
 
 - **Pass 5 · Required before distribution:** review [visual fixtures and interaction results](docs/qualification-08.md#public-packaging-gate-pass-5), run the signed-candidate matrix and record native accessibility, launch and upgrade evidence on macOS, Windows and Linux. Keep the release blocked until all three qualify.
 - Check Pip’s raised claw, face and laptop prompt at tab, launcher and Dock sizes on light and dark backgrounds. Verify that opening the app preserves its installed identity and that subdirectory previews use the same favicon.
