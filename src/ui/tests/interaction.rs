@@ -96,6 +96,15 @@ impl Window {
             .unwrap_or_else(|| panic!("unnamed {:?} at {:?}", node.role(), node.bounds()))
             .into()
     }
+    fn tab_to(&mut self, label: &str) {
+        for _ in 0..40 {
+            if self.focused() == label {
+                return;
+            }
+            self.press(Key::Tab, Modifiers::NONE);
+        }
+        panic!("Tab never reached {label}");
+    }
     fn restored(&mut self) {
         assert!(self.app.dialog.is_none());
         assert_eq!(self.focused(), "Message");
@@ -1208,7 +1217,13 @@ fn idle_note_stays_until_closed_and_never_touches_the_draft() {
             let text = "Chats idle for 1 day leave this list. Search still finds them.";
             assert!(said(&mut w, text).is_some());
 
-            w.click_button(button);
+            if size == COMPACT {
+                w.click_button(button);
+            } else {
+                // Enter on the focused button must not also send the draft.
+                w.tab_to(button);
+                w.press(Key::Enter, Modifiers::NONE);
+            }
             assert_eq!(w.app.prefs.idle_note, IdleNote::Seen);
             if button == "Change days" {
                 assert!(w.app.dialog == Some(Dialog::Settings) && w.app.page == Page::General);
@@ -1221,6 +1236,22 @@ fn idle_note_stays_until_closed_and_never_touches_the_draft() {
             assert!(w.app.chats[&second].settled);
         }
     }
+}
+
+#[test]
+fn opening_a_chat_from_the_sidebar_with_enter_does_not_send_its_draft() {
+    let mut w = Window::new(DESKTOP);
+    let mut chat = crate::Chat::new(w.app.session().cwd().to_owned());
+    chat.title = "Saved draft".into();
+    chat.draft = "not sent yet".into();
+    let id = w.app.insert_chat(chat);
+    w.settle();
+    w.tab_to("Saved draft");
+    w.press(Key::Enter, Modifiers::NONE);
+    w.settle();
+    assert_eq!(w.app.active, id);
+    assert!(w.app.workers.is_empty() && w.app.chats[&id].session.history.is_empty());
+    assert_eq!(w.app.chats[&id].draft, "not sent yet");
 }
 
 #[test]

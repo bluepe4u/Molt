@@ -447,8 +447,11 @@ impl Molt {
         let galley = ui
             .painter()
             .layout(note, FontId::proportional(12.), c.muted, width - 24.);
-        let height = galley.size().y + 78.;
-        let r = Rect::from_min_size(pos2(10., bottom - height), vec2(width, height - 4.));
+        let height = galley.size().y + 84.;
+        let r = Rect::from_min_max(
+            pos2(10., bottom - height + 6.),
+            pos2(10. + width, bottom - 4.),
+        );
         ui.painter().rect_filled(r, 8., c.raised);
         let mut card = space(ui, r.shrink2(vec2(12., 9.)));
         card.spacing_mut().item_spacing.y = 5.;

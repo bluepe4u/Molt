@@ -37,6 +37,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 - **Full access** is now hard to miss. While it is on, the top of the chat and the message box carry a solid **Full access** label, the message box has a coral outline, and the line below it says that commands run without asking. The sidebar marks every chat that has it, even inside a folded group. What Full access allows and how you turn it on are unchanged.
 - **Settings → Appearance → Theme** now offers **System** next to Dark and Light. New installs follow the system. Existing ones keep the theme they had.
 - The first time chats leave the sidebar because they were idle for three days, a note there says so and that **Search** still finds them. After an upgrade from 0.7 that can be on the first launch. It stays until you close it and doesn’t come back. **Change days** opens the setting.
+- Opening a chat from the sidebar with the keyboard no longer sends the draft saved in it.
 - Undo queue stays in place when a command review arrives, including during a click. The gesture cannot switch to Edit.
 
 - ChatGPT plan handles streams that finish individual output items without repeating them at completion. A preview alone still cannot finish a reply. Failed streams identify the event number and stage without exposing their contents.
