@@ -222,7 +222,7 @@ fn a_command_cannot_open_the_way_for_the_next_one() {
         ("mv sub other", false),
         ("mv sub/inner other; mv sub other2", false),
         ("rm away alias", false),
-        ("ln -sfn /tmp away; ln -sfn /tmp alias", false),
+        ("ln -sfn /nowhere away; ln -sfn /nowhere alias", false),
         ("mv ../outside ../outside2", false),
         ("cd ..; mv project p2; mkdir project", false),
         (
