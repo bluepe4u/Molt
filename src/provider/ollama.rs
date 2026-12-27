@@ -378,6 +378,49 @@ mod tests {
         }
     }
     #[test]
+    fn repeated_keys_in_any_ollama_frame_end_the_turn() {
+        let mut call = frame();
+        call["done"] = json!(false);
+        call.as_object_mut().unwrap().remove("done_reason");
+        let result = json!({"done":true,"done_reason":"stop","message":{"role":"assistant"}});
+        // The same metadata on different lines is fine. Repeating it on
+        // either line is ambiguous, even though the decoder ignores it.
+        let line = |frame: &Value, fields: &str| frame.to_string().replacen('{', fields, 1);
+        let good = r#"{"model":"fixture","#;
+        let original = format!("{}\n{}", line(&call, good), line(&result, good));
+        let mut s = Session::new(std::env::temp_dir());
+        s.model = Model::new(Provider::Ollama);
+        s.submit("task".into(), None);
+        assert!(s.receive(parse(&original).map(Reply::Model)).is_none());
+        assert_eq!(s.review().unwrap().command, "echo hello");
+
+        for duplicate in [
+            r#"{"model":"fixture","model":"fixture","#,
+            r#"{"\u006dodel":"other","model":"fixture","#,
+        ] {
+            for (first, last) in [(duplicate, good), (good, duplicate), (duplicate, duplicate)] {
+                let bad = format!("{}\n{}", line(&call, first), line(&result, last));
+                assert_eq!(
+                    parse(&bad).unwrap_err(),
+                    "Expected a complete Ollama answer or a single shell request.",
+                    "{bad}"
+                );
+            }
+        }
+        for bad in [
+            line(&frame(), r#"{"id":"y","id":"x","#),
+            frame()
+                .to_string()
+                .replace(r#""command":"#, r#""command":"y","command":"#),
+        ] {
+            assert_eq!(
+                parse(&bad).unwrap_err(),
+                "Expected a complete Ollama answer or a single shell request.",
+                "{bad}"
+            );
+        }
+    }
+    #[test]
     fn positional_arrays_cannot_supply_a_shell_call() {
         let good = frame();
         let message = &good["message"];

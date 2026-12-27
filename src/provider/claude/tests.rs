@@ -127,6 +127,48 @@ fn only_first_party_subscription_status_without_key_billing_is_accepted() {
 }
 
 #[test]
+fn repeated_keys_in_any_claude_frame_end_the_turn() {
+    use crate::agent::{Reply, Session};
+    let mut s = Session::new(std::env::temp_dir());
+    s.model = Model::new(Provider::ClaudeCode).with_id(MODEL);
+    s.submit("task".into(), Some(Consent::ClaudePlan));
+    assert!(
+        s.receive(parse(FRAMES, MODEL, true).map(Reply::Model))
+            .is_none()
+    );
+    assert_eq!(s.review().unwrap().command, "echo offline");
+
+    let (before, result) = FRAMES.trim_end().rsplit_once('\n').unwrap();
+    let command = r#""command":"echo offline""#;
+    assert_eq!(before.matches(command).count(), 1);
+    assert_eq!(result.matches(command).count(), 1);
+    // Keep the last values equal so comparing input and structured_output
+    // after parsing into a Value would miss the ambiguity.
+    for first in [command, r#""command":"other""#] {
+        let duplicate = format!("{first},{command}");
+        let duplicate = duplicate.as_str();
+        for (input, output) in [
+            (duplicate, command),
+            (command, duplicate),
+            (duplicate, duplicate),
+        ] {
+            let bad = format!(
+                "{}\n{}",
+                before.replace(command, input),
+                result.replace(command, output)
+            );
+            assert_eq!(parse(&bad, MODEL, true).unwrap_err(), INVALID, "{bad}");
+        }
+    }
+    for key in ["subtype", "utilization", "tool_use_id", "provider"] {
+        let field = format!(r#""{key}":"#);
+        let bad = FRAMES.replacen(&field, &format!("{field}null,{field}"), 1);
+        assert_ne!(bad, FRAMES);
+        assert_eq!(parse(&bad, MODEL, true).unwrap_err(), INVALID, "{key}");
+    }
+}
+
+#[test]
 fn positional_arrays_cannot_supply_a_decision_or_usage() {
     // Change both copies so equality with the helper input still holds.
     let decision = r#"{"kind":"shell","command":"echo offline","timeout_s":10}"#;
