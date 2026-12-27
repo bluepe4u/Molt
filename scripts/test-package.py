@@ -132,7 +132,8 @@ def exercise(folder, tmp, *, signed=False):
         check(digest(binary) == info['executable_sha256'], 'wrong executable')
         for file in ['LICENSE', 'docs/install.md', 'assets/OFL.txt',
                      'assets/ebgaramond-OFL.txt', 'assets/playball-OFL.txt',
-                     'assets/zen-OFL.txt', 'assets/notoemoji-OFL.txt']:
+                     'assets/zen-OFL.txt', 'assets/notoemoji-OFL.txt',
+                     'assets/notosymbols-OFL.txt']:
             check(digest(docs / Path(file).name) == digest(Path(file)), 'missing or altered notice')
         version = sp.check_output([binary, '--version'], timeout=10, text=True).strip()
         if sys.platform != 'win32':
