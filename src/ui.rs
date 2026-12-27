@@ -943,6 +943,7 @@ impl Molt {
         let c = self.palette();
         let size = self.prefs.font as f32;
         let to_end = Id::new(("latest", self.active));
+        let held = Id::new(("held", self.active));
         let follow = ui
             .data_mut(|data| data.remove_temp::<bool>(to_end))
             .unwrap_or(false);
@@ -951,9 +952,8 @@ impl Molt {
                 && ui.input(|i| i.modifiers.command && i.key_pressed(Key::End)));
         let result = ScrollArea::vertical()
             .id_salt(("history", self.active))
-            .stick_to_bottom(true)
             .auto_shrink([false, false])
-            .show_named(&mut space(ui, r), "conversation", |ui| {
+            .show_following(&mut space(ui, r), "conversation", held, |ui| {
                 ui.set_max_width(r.width());
                 let compact = self.prefs.compact;
                 ui.spacing_mut().item_spacing.y = if compact { 2. } else { 4. };
@@ -1104,6 +1104,7 @@ impl Molt {
                                                 reply::output(ui, view);
                                             }
                                         });
+                                    scroll::row_ends(ui);
                                 }
                             }
                             Role::Notice => {

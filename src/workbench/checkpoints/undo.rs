@@ -107,32 +107,13 @@ impl Undo {
     }
     pub(in crate::workbench) fn apply(self, root: &Path, store: &Path) -> Result<(), String> {
         repository(root)?;
+        let file = location(root, store)?;
+        let _alone = lock(&file);
         if plan(root, store, self.turn)? != self {
             return Err("Something changed since this review. Nothing was undone. Choose Undo this turn again to see the files as they are now.".into());
         }
         let none = |e: String| format!("Nothing was undone. {e}");
-        let ready = (self.steps.iter())
-            .map(|step| step.prepare(root).map(|tmp| (step, tmp)))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(none)?;
-        // Keep what this removes before removing it.
-        let file = location(root, store)?;
-        let mut data = journal(root, &file)?;
-        data.points.insert(
-            0,
-            Point {
-                label: "Undo of a turn".into(),
-                when: molt::now(),
-                files: self.steps.clone(),
-                skipped: 0,
-                uncopied: Vec::new(),
-                joined: 0,
-                turn: None,
-                undid: Some(self.turn),
-            },
-        );
-        data.trim();
-        data.save(&file).map_err(none)?;
+        let (mut data, ready) = self.start(root, &file).map_err(none)?;
         let mut done = Vec::new();
         let mut fault = None;
         for (step, tmp) in ready {
@@ -143,6 +124,7 @@ impl Undo {
             done.push(step.path.clone());
         }
         let count = done.len();
+        data.points[0].open = None;
         data.points[0].files.truncate(count);
         if count == 0 {
             data.points.remove(0);
@@ -150,6 +132,7 @@ impl Undo {
         if let Some(c) = data.turns.iter_mut().find(|c| c.turn == self.turn) {
             c.undone.retain(|p| !done.contains(p));
             c.undone.extend(done);
+            c.cut &= fault.is_some();
         }
         let saved = data.save(&file);
         if let Some(e) = fault {
@@ -164,6 +147,112 @@ impl Undo {
         }
         saved
             .map_err(|e| format!("The files are back, but Molt could not note it in the chat. {e}"))
+    }
+    /// Keeps what this removes, and then writes every replacement beside its
+    /// place. No project file changes yet.
+    fn start(&self, root: &Path, file: &Path) -> Result<(Journal, Vec<Ready<'_>>), String> {
+        let old = journal(root, file)?;
+        let mut data = old.clone();
+        // On disk before the first file with this ID exists. If Molt is killed,
+        // that is how the next start knows which files are its own.
+        let id = Uuid::new_v4();
+        data.points.insert(
+            0,
+            Point {
+                label: "Undo of a turn".into(),
+                when: molt::now(),
+                files: self.steps.clone(),
+                skipped: 0,
+                uncopied: Vec::new(),
+                joined: 0,
+                turn: None,
+                undid: Some(self.turn),
+                open: Some(id),
+            },
+        );
+        data.trim();
+        data.save(file)?;
+        let steps = self.steps.iter().enumerate();
+        let ready = steps
+            .map(|(n, step)| Ok((step, step.prepare(root, Some(&waiting(id, n)))?)))
+            .collect::<Result<Vec<_>, String>>();
+        ready.map(|ready| (data, ready)).inspect_err(|_| {
+            // Without room even for this, the next read closes the point.
+            let _ = old.save(file);
+        })
+    }
+}
+type Ready<'a> = (&'a Change, Option<tempfile::NamedTempFile>);
+
+/// The name of the file that waits to replace the one of step `n`.
+fn waiting(id: Uuid, n: usize) -> String {
+    format!(".molt-undo-{}-{n}.tmp", id.simple())
+}
+/// Closes the record of an undo that never finished, for example because Molt
+/// was killed: notes which files are back, and deletes the ones that still
+/// waited. Returns whether there was one. The caller makes sure that none runs.
+pub(super) fn settle(root: &Path, data: &mut Journal) -> bool {
+    // A folder that is away says nothing about its files.
+    if root.canonicalize().as_deref().ok() != Some(root) {
+        return false;
+    }
+    let mut found = false;
+    let Journal { points, turns, .. } = data;
+    points.retain_mut(|point| {
+        let Some(id) = point.open.take() else {
+            return true;
+        };
+        found = true;
+        for (n, step) in point.files.iter().enumerate() {
+            sweep(root, step, &waiting(id, n));
+        }
+        // Keep the copy of every file that is no longer as the turn left it.
+        let all = point.files.len();
+        let mut back = Vec::new();
+        point.files.retain(|step| {
+            let now = look(root, &step.path);
+            if now.as_ref() == Ok(&step.after) {
+                back.push(step.path.clone());
+            }
+            now.as_ref() != Ok(&step.before)
+        });
+        let cut = point.files.len() < all;
+        if cut {
+            point.label.push_str(", cut off");
+        }
+        if let Some(c) = turns.iter_mut().find(|c| Some(c.turn) == point.undid) {
+            c.undone.retain(|p| !back.contains(p));
+            c.undone.extend(back);
+            c.cut = cut;
+        }
+        !point.files.is_empty()
+    });
+    found
+}
+/// Deletes the file that waited for one step. The name alone is not enough: it
+/// must also hold what Molt was writing, as far as it got.
+fn sweep(root: &Path, step: &Change, name: &str) {
+    let Some(image) = step.after.as_ref().filter(|_| eligible(&step.path)) else {
+        return;
+    };
+    // It waits in the nearest folder that existed then.
+    let mut dir = root.to_owned();
+    let mut below = step.path.parent().into_iter().flat_map(Path::components);
+    loop {
+        let full = dir.join(name);
+        if matches!(bytes(&full), Ok(Some((b, _))) if image.text.as_bytes().starts_with(&b)) {
+            let _ = fs::remove_file(full);
+        }
+        let Some(part) = below.next() else {
+            return;
+        };
+        dir.push(part);
+        if !dir
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && !linked(&m))
+        {
+            return;
+        }
     }
 }
 
@@ -591,6 +680,197 @@ mod tests {
         f.undo(4).unwrap();
         assert!(text(r, "dir/new.txt").is_none());
         assert_eq!(f.turn(4).undone, 2);
+    }
+
+    /// Everything in the project except Git's folder, in order.
+    fn names(root: &Path) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut dirs = vec![root.to_owned()];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.strip_prefix(root).unwrap().to_owned();
+                if name == Path::new(".git") {
+                    continue;
+                }
+                if path.is_dir() && !path.is_symlink() {
+                    dirs.push(path);
+                } else {
+                    found.push(name.to_str().unwrap().replace('\\', "/"));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+    impl Fixture {
+        /// Leaves an undo as a kill would after `count` files, and returns the
+        /// temporary files that still wait.
+        fn kill(&self, start: usize, count: usize) -> Vec<PathBuf> {
+            let undo = self.plan(start).unwrap();
+            let file = location(&self.root, &self.vault).unwrap();
+            let (_, ready) = undo.start(&self.root, &file).unwrap();
+            let mut left = Vec::new();
+            for (n, (step, tmp)) in ready.into_iter().enumerate() {
+                if n < count {
+                    step.write(&self.root, tmp).unwrap();
+                } else if let Some(tmp) = tmp {
+                    left.push(tmp.keep().unwrap().1);
+                }
+            }
+            left
+        }
+    }
+
+    #[test]
+    fn an_undo_that_was_killed_is_noted_and_cleaned_up_at_any_point() {
+        let files = ["a.txt", "b.txt", "locked.txt"];
+        // Two edits, one of them to a read-only file, a deleted folder and two
+        // new files. The kill comes after each number of them.
+        for count in 0..=5 {
+            let f = Fixture::new(&files);
+            let r = f.root.as_path();
+            put(r, "old/deep/one é.txt", &"é".repeat(9_000));
+            run(r, &["add", "--", "old"]).unwrap();
+            // Windows drops the read-only mark when a file takes its place.
+            let lock = |on: bool| {
+                if cfg!(windows) {
+                    return;
+                }
+                let path = r.join("locked.txt");
+                let mut bits = path.metadata().unwrap().permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                bits.set_readonly(on);
+                fs::set_permissions(path, bits).unwrap();
+            };
+            lock(true);
+            let before = names(r);
+            f.command(0, 1, |r| {
+                lock(false);
+                put(r, "a.txt", "two\n");
+                put(r, "locked.txt", "two\n");
+                fs::remove_dir_all(r.join("old")).unwrap();
+                put(r, "new/one.txt", "new\n");
+                put(r, "two.txt", "new\n");
+            });
+            // The person's own files, one with a name like Molt's.
+            put(r, ".tmpA1b2C3", "one\n");
+            put(r, ".molt-undo-mine-0.tmp", "one\n");
+            assert_eq!(f.turn(0).files.len(), 5);
+            let left = f.kill(0, count);
+            assert_eq!(left.len(), 3_usize.saturating_sub(count));
+            assert!(left.iter().all(|p| p.exists()));
+            assert_eq!(f.turn(0).undone, 0, "nothing noted yet");
+
+            let turns = turns(&settled(r, &f.vault).unwrap());
+            assert!(left.iter().all(|p| !p.exists()), "{count}: {left:?}");
+            let turn = &turns[0];
+            assert_eq!((turn.undone, turn.cut), (count, count < 5));
+            let points = load(r, &f.vault).unwrap();
+            let kept = points.iter().find(|p| p.undid.is_some());
+            assert_eq!(kept.map_or(0, |p| p.files.len()), count);
+            assert!(kept.is_none_or(|p| p.label.ends_with(", cut off") == (count < 5)));
+            // Settled once. Reading again changes nothing.
+            let file = location(r, &f.vault).unwrap();
+            let saved = fs::read(&file).unwrap();
+            load(r, &f.vault).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), saved);
+
+            if count < 5 {
+                f.undo(0).unwrap();
+            }
+            let turn = f.turn(0);
+            assert_eq!((turn.undone, turn.files.len(), turn.cut), (5, 5, false));
+            assert_eq!(text(r, "locked.txt").unwrap(), "one\n");
+            let bits = r.join("locked.txt").metadata().unwrap().permissions();
+            assert!(bits.readonly() || cfg!(windows));
+            let mut after = before.clone();
+            after.extend([".molt-undo-mine-0.tmp".into(), ".tmpA1b2C3".into()]);
+            after.sort();
+            assert_eq!(names(r), after, "{count}");
+            lock(false);
+        }
+    }
+
+    #[test]
+    fn cleaning_up_after_a_kill_deletes_only_what_molt_wrote() {
+        let f = Fixture::new(&["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]);
+        let r = f.root.as_path();
+        f.command(0, 1, |r| {
+            for name in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"] {
+                put(r, name, "two\n");
+            }
+        });
+        let left = f.kill(0, 1);
+        assert_eq!(left.len(), 4);
+        // Half-written, changed by someone else, longer, and a folder.
+        fs::write(&left[0], "on").unwrap();
+        fs::write(&left[1], "mine\n").unwrap();
+        fs::write(&left[2], "one\nand more\n").unwrap();
+        fs::remove_file(&left[3]).unwrap();
+        fs::create_dir(&left[3]).unwrap();
+        // Edits after the kill: one to a file that was back, one to another.
+        put(r, "a.txt", "PERSON\n");
+        put(r, "e.txt", "PERSON\n");
+        let turns = turns(&settled(r, &f.vault).unwrap());
+        let there = left.iter().map(|p| p.exists()).collect::<Vec<_>>();
+        assert_eq!(there, [false, true, true, true]);
+        assert_eq!(fs::read_to_string(&left[1]).unwrap(), "mine\n");
+        assert_eq!((turns[0].undone, turns[0].cut), (0, true));
+        // What the undo replaced in an edited file keeps its copy.
+        let points = load(r, &f.vault).unwrap();
+        let kept = points[0].files.iter().map(|c| c.path.clone());
+        assert_eq!(
+            kept.collect::<Vec<_>>(),
+            [Path::new("a.txt"), Path::new("e.txt")]
+        );
+        f.undo(0).unwrap();
+        for name in ["a.txt", "e.txt"] {
+            assert_eq!(text(r, name).unwrap(), "PERSON\n");
+        }
+        assert_eq!((f.turn(0).undone, f.turn(0).cut), (3, false));
+    }
+
+    #[test]
+    fn a_folder_that_is_away_keeps_its_unfinished_undo() {
+        let f = Fixture::new(&["a.txt", "b.txt"]);
+        let r = f.root.as_path();
+        f.command(0, 1, |r| {
+            put(r, "a.txt", "two\n");
+            put(r, "b.txt", "two\n");
+        });
+        let left = f.kill(0, 1);
+        let away = r.with_extension("away");
+        fs::rename(r, &away).unwrap();
+        settled(r, &f.vault).unwrap();
+        fs::rename(&away, r).unwrap();
+        assert!(left[0].exists() && !f.turn(0).cut);
+        // The next command settles it too, so its own changes stay apart.
+        let turns = f.command(4, 5, |r| put(r, "b.txt", "three\n"));
+        assert!(!left[0].exists());
+        assert!(turns[0].cut && turns[0].undone == 1);
+        assert_eq!((turns[1].files.len(), turns[1].lost), (1, false));
+    }
+
+    #[test]
+    fn nothing_changes_when_a_replacement_cannot_be_prepared() {
+        let f = Fixture::new(&["a.txt", "b.txt"]);
+        let r = f.root.as_path();
+        for n in 0..POINTS {
+            f.write(n * 4, n * 4 + 1, &format!("{n}\n"));
+        }
+        let start = (POINTS - 1) * 4;
+        let mut undo = f.plan(start).unwrap();
+        // Not as the review saw it, so the second replacement is refused.
+        let mut other = undo.steps[0].clone();
+        other.path = "b.txt".into();
+        undo.steps.push(other);
+        let file = location(r, &f.vault).unwrap();
+        let (saved, files) = (fs::read(&file).unwrap(), names(r));
+        assert!(undo.start(r, &file).is_err());
+        // Not even the oldest checkpoint gave way.
+        assert_eq!(fs::read(&file).unwrap(), saved);
+        assert_eq!(names(r), files);
     }
 
     #[test]

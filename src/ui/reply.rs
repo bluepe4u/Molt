@@ -241,6 +241,9 @@ fn disclosure(
     {
         open = !open;
         ui.data_mut(|d| d.insert_temp(id, open));
+        if open {
+            scroll::row_opened(ui, rect.top());
+        }
     }
     let at = rect.left_center() + vec2(8., 0.);
     if let Some(mark) = mark {
@@ -298,6 +301,9 @@ pub(super) fn turn_changes(
     let label = match (n, turn.undone) {
         (0, _) => "No file changes found".to_owned(),
         (n, undone) if undone == n => format!("Undone · {} · {names}", count(n)),
+        (n, undone) if turn.cut => {
+            format!("Undo cut off · {undone} of {} undone · {names}", count(n))
+        }
         (n, undone) if undone > 0 => format!("{undone} of {} undone · {names}", count(n)),
         (n, _) if turn.created > 0 => {
             format!("{} changed, {} new · {names}", count(n), turn.created)
@@ -337,6 +343,12 @@ pub(super) fn turn_changes(
                 ask = Some(TurnAsk::Recovery);
             }
         });
+        if turn.cut && turn.undone < n {
+            weak(
+                ui,
+                "The undo stopped before it finished, for example because Molt was closed. Undo again to return the rest.",
+            );
+        }
         if !known {
             weak(
                 ui,
@@ -369,6 +381,7 @@ pub(super) fn turn_changes(
                 "Text files before and after this turn’s commands. Hidden, private, binary and large files have no copy. Files that Git ignores are not checked. Other edits made while a command ran are included.",
             );
         });
+    scroll::row_ends(ui);
     ask
 }
 

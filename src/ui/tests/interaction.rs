@@ -2625,6 +2625,120 @@ fn a_finished_turn_lists_what_it_changed_and_opens_the_diff() {
     }
 }
 
+/// At the end of a chat, the row that opens must not leave the view.
+#[test]
+fn an_opened_row_stays_in_view_at_the_end_of_the_chat() {
+    let shows = |out: &FullOutput, text: &str| {
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text().contains(text)))
+    };
+    // The first line of a text, wherever it wraps.
+    let place = |out: &FullOutput, start: &str| {
+        let hit = out.shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text().starts_with(start) => {
+                Some((t.pos.y, s.clip_rect.y_range()))
+            }
+            _ => None,
+        });
+        let (y, clip) = hit.unwrap_or_else(|| panic!("missing {start}"));
+        assert!(clip.contains(y), "{start} is clipped");
+        y
+    };
+    for size in [DESKTOP, vec2(810., 580.)] {
+        let mut w = Window::new(size);
+        let id = w.app.active;
+        let rows = if size == DESKTOP { 9 } else { 2 };
+        let long = (0..200).map(|n| format!("line {n}\n")).collect::<String>();
+        let mut push = |role: &str, text: &str| {
+            let entry = serde_json::from_value(json!({"role":role, "text":text})).unwrap();
+            w.app.chats[0].session.history.push(entry);
+        };
+        push("user", "first task");
+        push("assistant", &"An earlier paragraph.\n\n".repeat(30));
+        push("command", "make files");
+        push("output", &long);
+        push("assistant", "Done with files.");
+        push("user", "second task");
+        for n in 0..rows {
+            push("command", &format!("check {n}"));
+            push("output", &long);
+        }
+        push("assistant", "All done.");
+        w.app.chats[0].turn_starts = vec![0, 5];
+        w.app.turns =
+            crate::workbench::Turns::fixture(id, 0, &[2]).with_file("made.txt", &long, false);
+        w.settle();
+
+        let line = "1 file changed · made.txt";
+        let view = |w: &mut Window| {
+            let out = w.render(vec![]);
+            let below = bounds(&out, "unchanged").top();
+            (out, below)
+        };
+        for (row, inside) in [
+            (line, "Undo this turn…"),
+            ("make files", "Command"),
+            ("check 0", "Command"),
+        ] {
+            let closed = w.control(row);
+            w.click_button(row);
+            w.settle();
+            let (out, below) = view(&mut w);
+            // Both are where the person can see and press them.
+            let (top, detail) = (place(&out, row), place(&out, inside));
+            assert!(top < detail && detail < below, "{size:?} {row}");
+            assert!(top <= closed.center().y, "{size:?} {row} moved down");
+            // The end is far below now, unless the row still fits above it.
+            assert!(
+                shows(&out, "Jump to latest") || row == "check 0",
+                "{size:?} {row}"
+            );
+            w.click_button(row);
+            w.settle();
+            w.app.focus = false;
+            w.press(Key::End, Modifiers::COMMAND);
+            w.settle();
+            assert!(
+                !shows(&w.render(vec![]), "Jump to latest"),
+                "{size:?} {row}"
+            );
+        }
+        // The last row opens completely, and the chat keeps following its end.
+        let last = format!("check {}", rows - 1);
+        w.click_button(&last);
+        w.settle();
+        let (out, below) = view(&mut w);
+        assert!(bounds(&out, "All done.").bottom() < below, "{size:?}");
+        w.control(&last);
+        assert!(!shows(&out, "Jump to latest"));
+        let entry = serde_json::from_value(json!({"role":"notice", "text":"NEWEST"})).unwrap();
+        w.app.chats[0].session.history.push(entry);
+        w.settle();
+        assert!(shows(&w.render(vec![]), "NEWEST"));
+
+        // An undo that never finished says so on the line, and how to go on.
+        w.app.chats[0].session.history.truncate(5);
+        w.app.chats[0].turn_starts = vec![0];
+        w.app.turns =
+            crate::workbench::Turns::fixture(id, 0, &[2]).with_file("made.txt", "x", true);
+        w.settle();
+        let line = "Undo cut off · 0 of 1 file undone · made.txt";
+        if !shows(&w.render(vec![]), "Undo this turn…") {
+            w.click_button(line);
+            w.settle();
+        }
+        let (out, below) = view(&mut w);
+        for text in [
+            line,
+            "The undo stopped before it finished",
+            "Undo this turn…",
+        ] {
+            assert!(place(&out, text) < below, "{size:?} {text}");
+        }
+    }
+}
+
 #[test]
 fn a_turn_with_an_uncovered_command_is_marked_incomplete() {
     let mut w = Window::new(DESKTOP);
