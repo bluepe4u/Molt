@@ -17,7 +17,18 @@ impl NamedScroll for ScrollArea {
         name: &str,
         contents: impl FnOnce(&mut Ui) -> R,
     ) -> ScrollAreaOutput<R> {
-        let output = self.scroll_source(sources(ui)).show(ui, contents);
+        let mut start = Pos2::ZERO;
+        let output = self.scroll_source(sources(ui)).show(ui, |ui| {
+            start = ui.min_rect().min;
+            contents(ui)
+        });
+        // egui moves a view to its end, or back inside shorter contents, only
+        // after drawing it. Without another frame the last lines stay hidden
+        // until the next event, such as after a resize.
+        let drawn = output.inner_rect.min - start;
+        if (output.state.offset - drawn).abs().max_elem() > 0.5 {
+            ui.ctx().request_repaint();
+        }
         accessible(ui, name, output)
     }
 }
