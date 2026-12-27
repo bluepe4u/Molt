@@ -651,9 +651,24 @@ impl Molt {
     fn appearance(&mut self, ui: &mut Ui) {
         section(ui, "Window and messages");
         group(ui, |ui| {
-            setting(ui, "Theme", "", |ui| {
-                if let Some(i) = segments(ui, &["Dark", "Light"], usize::from(self.prefs.light)) {
-                    self.prefs.light = i == 1;
+            let now = if self.prefs.light { "Light" } else { "Dark" };
+            let note = if self.prefs.follow_system && self.appearance.unavailable(ui.ctx()) {
+                format!("No system setting found. Staying {now}.")
+            } else {
+                String::new()
+            };
+            setting(ui, "Theme", &note, |ui| {
+                let active = if self.prefs.follow_system {
+                    0
+                } else {
+                    1 + usize::from(self.prefs.light)
+                };
+                if let Some(i) = segments(ui, &["System", "Dark", "Light"], active) {
+                    self.prefs.follow_system = i == 0;
+                    if i > 0 {
+                        self.prefs.light = i == 2;
+                    }
+                    ui.ctx().request_repaint();
                 }
             });
             setting(ui, "Message spacing", "", |ui| {

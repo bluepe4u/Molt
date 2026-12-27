@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use molt::{agent, files, now, process, provider};
+mod appearance;
 mod art;
 mod inbox;
 mod live;
@@ -225,6 +226,11 @@ struct Preferences {
     turn_budgets: TurnBudgets,
     #[serde(default)]
     notifications: notifications::Settings,
+    // A missing preference denotes an existing profile, which keeps its choice.
+    #[serde(default)]
+    follow_system: bool,
+    // The theme in use. While following the system it is the last one reported,
+    // so the next launch and older builds open in it.
     light: bool,
     reduced: bool,
     font: u8,
@@ -257,6 +263,7 @@ impl Default for Preferences {
         Self {
             turn_budgets: Default::default(),
             notifications: Default::default(),
+            follow_system: true,
             light: false,
             reduced: false,
             font: 14,
@@ -355,6 +362,7 @@ enum Dialog {
 }
 struct Molt {
     notifications: notifications::Notifications,
+    appearance: appearance::Appearance,
     chats: IndexMap<ChatId, Chat>,
     active: ChatId,
     workers: BTreeMap<ChatId, Worker>,
@@ -393,6 +401,7 @@ impl Molt {
         art::fonts(ctx);
         let mut app = Self {
             notifications: Default::default(),
+            appearance: Default::default(),
             chats: IndexMap::new(),
             active: ChatId::nil(),
             workers: BTreeMap::new(),
@@ -1079,7 +1088,24 @@ impl Molt {
             self.dirty();
         }
     }
+    // Before anything is painted, so no frame mixes two themes.
+    fn follow_system(&mut self, ctx: &Context) {
+        if !self.prefs.follow_system {
+            self.appearance = Default::default();
+            return;
+        }
+        let Some(theme) = self.appearance.theme(ctx) else {
+            return;
+        };
+        let light = theme == Theme::Light;
+        if light != self.prefs.light {
+            self.prefs.light = light;
+            art::style(ctx, light);
+            self.dirty();
+        }
+    }
     fn show(&mut self, ctx: &Context) {
+        self.follow_system(ctx);
         if let Some(start) = self.splash {
             let t = start.elapsed().as_secs_f32();
             if t < 1.9

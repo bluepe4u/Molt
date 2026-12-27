@@ -1646,6 +1646,75 @@ fn save_messages_needs_confirmation_and_exports_no_draft_attachments_or_tool_dat
     assert!(w.app.workers.is_empty());
 }
 
+// Shown is all this covers. tests/full_access.rs covers what it allows.
+#[test]
+fn full_access_is_marked_in_the_chat_and_the_sidebar() {
+    use crate::Policy;
+    let marks = |w: &mut Window| {
+        w.settle();
+        let frame = w.render(vec![]);
+        let screen = Rect::from_min_size(Pos2::ZERO, w.size);
+        let found: Vec<_> = places(&frame, "Full access").collect();
+        assert!(found.iter().all(|r| screen.contains_rect(*r)), "{found:?}");
+        found
+    };
+    for size in [COMPACT, DESKTOP] {
+        for light in [false, true] {
+            let mut w = Window::new(size);
+            w.app.prefs.light = light;
+            crate::art::style(&w.ctx, light);
+            let id = w.app.active;
+            for policy in [Policy::Manual, Policy::Auto, Policy::Plan, Policy::ChatOnly] {
+                w.app.chats[&id].session.policy = policy;
+                assert!(marks(&mut w).is_empty(), "{policy:?}");
+            }
+            // An empty chat, a long title and an open drawer all keep the marks.
+            w.app.chats[&id].draft.clear();
+            w.app.chats[&id].session.policy = Policy::FullAccess;
+            assert_eq!(marks(&mut w).len(), 3);
+            w.app.chats[&id].title = "東京 a very long title that cannot fit ".repeat(6);
+            assert_eq!(marks(&mut w).len(), 3);
+            w.app.activity();
+            w.settle();
+            let frame = w.render(vec![]);
+            let header = widget(&frame, "Full access is on");
+            for label in ["Session menu", "Approval mode: Full access"] {
+                assert!(!header.intersects(widget(&frame, label)), "{label}");
+            }
+            let drawer = sidebar_width(size.x, true, Some(true)) > 0.;
+            assert_eq!(marks(&mut w).len(), 2 + usize::from(drawer));
+            w.app.close_drawer();
+            // While it works the marks stay and the menu is locked, as before.
+            w.app.chats[&id].session.submit("fixture".into(), None);
+            let _tx = followup::worker(&mut w.app, true);
+            assert_eq!(marks(&mut w).len(), 3);
+            let header = marks(&mut w)[1].center();
+            w.click(header);
+            assert!(w.app.dialog.is_none());
+            // From another chat, and with its group folded, the sidebar still says so.
+            w.app.new_chat(std::env::temp_dir());
+            assert_eq!(w.app.session().policy, Policy::Manual);
+            assert_eq!(marks(&mut w).len(), 1);
+            w.click_button("Collapse Working");
+            assert_eq!(marks(&mut w).len(), 1);
+            w.control("Expand Working, Full access inside");
+            w.app.workers.clear();
+            w.app.collapsed.insert(std::env::temp_dir());
+            assert_eq!(marks(&mut w).len(), 1);
+            // Revoking from the header clears every mark.
+            w.app.collapsed.clear();
+            w.app.select(id);
+            w.click_button("Full access is on");
+            assert!(w.app.dialog == Some(Dialog::Policy));
+            let frame = w.render(vec![]);
+            let manual = bounds(&frame, "Manual").center();
+            w.click(manual);
+            assert_eq!(w.app.session().policy, Policy::Manual);
+            assert!(marks(&mut w).is_empty());
+        }
+    }
+}
+
 // UI03/06/09/12/18, alongside packaging_first_run_without_providers (UI01).
 // These are synthetic egui events, not evidence of OS or spoken accessibility.
 fn qualification_cells(case: &str, check: impl Fn(&mut Window)) {
