@@ -1065,7 +1065,7 @@ impl Molt {
                                     if partial.is_some() {
                                         reply::interrupted(ui, c);
                                     }
-                                    let shown = ScrollArea::vertical()
+                                    ScrollArea::vertical()
                                         .id_salt("command-detail")
                                         .stick_to_bottom(live.or(partial).is_some())
                                         .max_height(height)
@@ -1099,16 +1099,6 @@ impl Molt {
                                                 reply::output(ui, view);
                                             }
                                         });
-                                    // The box scrolls to its end one frame after it grows.
-                                    // Without that frame steady output keeps its last line cut.
-                                    let id = ui.id().with("command-height");
-                                    let height = shown.content_size.y;
-                                    let before = ui.data_mut(|d| {
-                                        std::mem::replace(d.get_temp_mut_or(id, height), height)
-                                    });
-                                    if live.is_some() && height > before {
-                                        ui.ctx().request_repaint();
-                                    }
                                 }
                             }
                             Role::Notice => {
