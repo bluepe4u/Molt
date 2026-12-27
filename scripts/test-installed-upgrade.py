@@ -131,7 +131,7 @@ def payload(folder):
     return {p.relative_to(folder): package.digest(p) for p in folder.rglob('*') if p.is_file()}
 
 
-def install(app, build, env):
+def install(app, build):
     print(f'Installing {build.version} in {app}')
     with tempfile.TemporaryDirectory(dir=app.parent) as temp:
         stage = Path(temp)
@@ -139,7 +139,7 @@ def install(app, build, env):
             # The only Windows payload besides the program is the current recipe's notices.
             package.notices(stage / 'docs')
             expected = payload(stage) | {EXE: build.executable_sha256}
-            sp.run([build.installer, *SILENT], env=env, check=True, timeout=120)
+            sp.run([build.installer, *SILENT], check=True, timeout=120)
             windows_entries(app, build.version)
         else:
             sp.run(['ditto', '-x', '-k', build.installer, stage], check=True)
@@ -163,9 +163,9 @@ def install(app, build, env):
     print(f'PASS {build.version} installed identity, executable and file inventory')
 
 
-def uninstall(app, env):
+def uninstall(app):
     if WINDOWS:
-        sp.run([app / 'unins000.exe', *SILENT], env=env, check=True, timeout=120)
+        sp.run([app / 'unins000.exe', *SILENT], check=True, timeout=120)
         upgrade.until('uninstaller cleanup', lambda: not app.exists())
         windows_entries(app)
     else:
@@ -284,7 +284,30 @@ def negative_checks(tmp, before, after, new, backup, original):
     must_fail('wrong backup with identical sessions', check_backup, wrong, original)
 
 
-def trial(tmp, old, new, server):
+@contextmanager
+def temporary_home(tmp):
+    home = tmp / 'home'
+    profile = home / '.molt'
+    profile.mkdir(parents=True)
+    if not WINDOWS:
+        yield home
+        return
+
+    # Overriding USERPROFILE for Inno also redirects LocalAppData and the Start
+    # menu. Keep their real defaults and expose only our disposable data at
+    # the runner's otherwise absent profile path, including during uninstall.
+    link = Path.home() / '.molt'
+    require(not os.path.lexists(link), 'Refusing an existing Molt profile')
+    sp.run(['cmd.exe', '/d', '/c', 'mklink', '/J', link, profile], check=True, timeout=15)
+    try:
+        require(link.is_junction() and link.samefile(profile), 'Wrong profile junction')
+        yield home
+    finally:
+        if link.is_junction():
+            link.rmdir()
+
+
+def trial(tmp, home, old, new, server):
     if WINDOWS:
         app = Path(os.environ['LOCALAPPDATA']) / 'Programs/Molt'
         windows_entries(app)
@@ -292,18 +315,15 @@ def trial(tmp, old, new, server):
         app = Path.home() / 'Applications/Molt.app'
     require(not app.exists() and not app.is_symlink(), 'Already installed')
     app.parent.mkdir(parents=True, exist_ok=True)
-    home = tmp / 'home'
     profile = home / '.molt'
     project = tmp / 'Offline Project'
-    home.mkdir()
     project.mkdir()
     (project / 'example.txt').write_text('unchanged\n')
     initial = tree(project), project.stat().st_mtime_ns
     env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), CFFIXED_USER_HOME=str(home),
                MOLT_REDUCED_MOTION='1')
-    install(app, old, env)
+    install(app, old)
     shutil.copyfile(app / EXE, tmp / 'stale')
-    profile.mkdir()
     seed = prepare(project)
     (profile / 'sessions.json').write_text(json.dumps(dict(schema=1, data=seed)), encoding='utf-8')
     (profile / 'note.txt').write_text('keep me too\n')
@@ -314,6 +334,8 @@ def trial(tmp, old, new, server):
     shutil.copytree(profile, backup)
 
     def quiet():
+        if WINDOWS:
+            require((Path.home() / '.molt').samefile(profile), 'Lost profile junction')
         require(server.calls == 0, f'Unexpected Ollama connections: {server.calls}')
         require(not (tmp / 'replayed').exists(), 'Saved command ran')
         require((tree(project), project.stat().st_mtime_ns) == initial, 'Project changed')
@@ -322,7 +344,7 @@ def trial(tmp, old, new, server):
 
     quiet()
     print('PASS installed 0.7 saved synthetic turns, drafts and settings. Whole profile backed up.')
-    install(app, new, env)
+    install(app, new)
     require(tree(profile) == original, 'Upgrade touched the profile')
     quiet()
     first = open_and_save(app, project, env, observe=10)
@@ -336,10 +358,10 @@ def trial(tmp, old, new, server):
     negative_checks(tmp, before, second, new, backup, original)
 
     upgraded = tree(profile)
-    uninstall(app, env)
+    uninstall(app)
     require(tree(profile) == upgraded, 'Uninstall touched the profile')
     quiet()
-    install(app, old, env)
+    install(app, old)
     require(tree(profile) == upgraded, 'Reinstall touched the profile')
     profile.rename(tmp / 'upgraded')
     shutil.copytree(backup, profile)
@@ -353,7 +375,7 @@ def trial(tmp, old, new, server):
             # Windows can deny reads of session.lock while Molt holds it.
             sessions = profile / 'sessions.json'
             live = sessions.read_bytes()
-            result = sp.run([new.installer, *SILENT, '/RESTARTEXITCODE=42'], env=env, timeout=120)
+            result = sp.run([new.installer, *SILENT, '/RESTARTEXITCODE=42'], timeout=120)
             binary = app / EXE
             versions = {b.executable_sha256: b.version for b in (old, new)}
             found = versions.get(package.digest(binary), 'unknown') if binary.exists() else 'missing'
@@ -369,13 +391,13 @@ def trial(tmp, old, new, server):
         # A normal 0.7 close rewrites the snapshot and the lock timestamp.
         require({p: f[2] for p, f in closed.items()} == {p: f[2] for p, f in saved.items()},
                 'Busy install changed profile contents')
-        install(app, new, env)
+        install(app, new)
         require(tree(profile) == closed, 'Normal retry touched the profile')
         check_saved(before, open_and_save(app, project, env))
         quiet()
         print('PASS Windows normal upgrade after busy attempt')
     final = tree(profile)
-    uninstall(app, env)
+    uninstall(app)
     require(tree(profile) == final, 'Final removal touched the profile')
     quiet()
     print('PASS no shell marker, Ollama connection or project change')
@@ -393,7 +415,8 @@ def main():
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                trial(tmp, old, new, server)
+                with temporary_home(tmp) as home:
+                    trial(tmp, home, old, new, server)
             finally:
                 server.shutdown()
                 thread.join()
