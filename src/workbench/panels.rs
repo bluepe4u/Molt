@@ -84,10 +84,9 @@ pub(super) fn review(
     let terminal = matches!(action, Action::Terminal(..));
     let literal = format!("{}\n\n{}", root.display(), action.describe());
     let font = FontId::monospace(12.5);
+    let folder_readable = !terminal || crate::agent::reviewable_folder(root);
     let readable = !terminal
-        || (root
-            .to_str()
-            .is_some_and(|s| !s.chars().any(char::is_control))
+        || (folder_readable
             && ui.fonts_mut(|f| {
                 literal
                     .chars()
@@ -123,7 +122,11 @@ pub(super) fn review(
             if !readable {
                 ui.colored_label(
                     c.accent,
-                    "Cannot display the full command or path. Run disabled.",
+                    if folder_readable {
+                        "Cannot display the full command or path. Run disabled."
+                    } else {
+                        "Cannot display the folder path exactly. Run disabled."
+                    },
                 );
             }
             Frame::new()
@@ -137,13 +140,15 @@ pub(super) fn review(
                         .max_height((ui.available_height() - 60.).max(48.))
                         .show_named(ui, "action review", |ui| {
                             if let Action::Terminal(cwd, script) = action {
+                                crate::ui::lookalike_note(ui, &literal, c);
                                 crate::ui::risk_chips(ui, &crate::agent::risks(script, cwd));
                             }
-                            ui.add(
-                                Label::new(RichText::new(&literal).font(font))
-                                    .selectable(true)
-                                    .wrap(),
-                            );
+                            let text = if terminal {
+                                crate::ui::literal(&literal, &font, c).into()
+                            } else {
+                                WidgetText::from(RichText::new(&literal).font(font))
+                            };
+                            ui.add(Label::new(text).selectable(true).wrap());
                         });
                 });
             ui.add_space(3.);

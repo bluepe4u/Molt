@@ -145,6 +145,10 @@ fn unreviewable(c: char) -> bool {
 pub fn reviewable_script(script: &str) -> bool {
     !script.trim().is_empty() && script.len() <= MAX_SCRIPT && !script.chars().any(unreviewable)
 }
+/// The folder is part of the same decision, so its whole path must be readable too.
+pub fn reviewable_folder(path: &std::path::Path) -> bool {
+    path.to_str().is_some_and(|s| !s.chars().any(hidden))
+}
 
 fn valid_command(script: &str, timeout_s: u64, max_s: u64) -> bool {
     (1..=max_s).contains(&timeout_s) && reviewable_script(script)
@@ -1052,7 +1056,7 @@ impl Session {
                     (Some(p), Some(reason)) => return self.refuse(p, reason),
                     (Some(mut p), None) => {
                         self.refusals = 0;
-                        if self.cwd.to_str().is_some_and(|s| !s.chars().any(hidden)) {
+                        if reviewable_folder(&self.cwd) {
                             if let Some(request) = self.inspection(&p) {
                                 self.remember(p.memory);
                                 self.history.push(Entry {
