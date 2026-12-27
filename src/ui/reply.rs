@@ -297,9 +297,13 @@ pub(super) fn turn_changes(
         }
         (n, _) => format!("{} changed · {names}", count(n)),
     };
-    let note = partial.then_some("May be incomplete");
+    let note = match turn.uncopied.len() {
+        // Known, and named below.
+        n if n > 0 && known => Some(format!("{n} more without a copy")),
+        _ => partial.then(|| "May be incomplete".to_owned()),
+    };
     let tips = ["Show what this turn changed", "Hide what this turn changed"];
-    if !disclosure(ui, &label, note, Some(Icon::File), tips, c) {
+    if !disclosure(ui, &label, note.as_deref(), Some(Icon::File), tips, c) {
         return None;
     }
     let mut ask = None;

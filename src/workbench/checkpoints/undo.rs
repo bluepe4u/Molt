@@ -1,9 +1,9 @@
 //! Returns the files of one turn to how they were before it, after one review.
 use super::*;
 
-const EDITED: &str = "edited since this turn";
+const EDITED: &str = "changed since this turn";
 const MIXED: &str = "also edited by something else during this turn";
-const NO_COPY: &str = "no copy from before the change";
+const NO_COPY: &str = "changed, but has no copy";
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Undo {
@@ -288,7 +288,7 @@ mod tests {
         let undo = f.plan(0).unwrap();
         let review = undo.describe();
         for name in ["b.txt", "new.txt", "c.txt"] {
-            assert!(review.contains(&format!("  {name} · edited since this turn\n")));
+            assert!(review.contains(&format!("  {name} · changed since this turn\n")));
         }
         // Between the review and the click, any difference refuses the whole undo.
         let edits: [(&str, Option<&str>); 4] = [
@@ -325,7 +325,7 @@ mod tests {
         let turn = f.turn(0);
         assert_eq!((turn.undone, turn.files.len()), (2, 5));
         let error = f.plan(0).unwrap_err();
-        assert!(error.starts_with("Nothing to undo.") && error.contains("c.txt · edited"));
+        assert!(error.starts_with("Nothing to undo.") && error.contains("c.txt · changed"));
     }
 
     #[test]
@@ -382,8 +382,8 @@ mod tests {
         }
         // The older turn cannot take back what a later one changed again.
         let review = f.plan(0).unwrap().describe();
-        assert!(review.contains("  a.txt · edited since this turn\n"));
-        assert!(review.contains("  new 3.txt · edited since this turn\n"));
+        assert!(review.contains("  a.txt · changed since this turn\n"));
+        assert!(review.contains("  new 3.txt · changed since this turn\n"));
         f.undo(100).unwrap();
         assert_eq!(text(r, "a.txt").unwrap(), "step 10\n");
         assert_eq!(text(r, "new 3.txt").unwrap(), "new\n");
@@ -419,10 +419,10 @@ mod tests {
         let undo = f.plan(0).unwrap();
         let review = undo.describe();
         for line in [
-            "  .github/ci.yml · no copy from before the change\n",
-            "  logo.png · no copy from before the change\n",
-            "  icon.png · no copy from before the change\n",
-            "  c.txt · no copy from before the change\n",
+            "  .github/ci.yml · changed, but has no copy\n",
+            "  logo.png · changed, but has no copy\n",
+            "  icon.png · changed, but has no copy\n",
+            "  c.txt · changed, but has no copy\n",
             "  b.txt · also edited by something else during this turn\n",
         ] {
             assert!(review.contains(line), "{line}\n{review}");
@@ -505,7 +505,7 @@ mod tests {
         fs::rename(r.join("dir"), &outside).unwrap();
         symlink(&outside, r.join("dir")).unwrap();
         let undo = f.plan(0).unwrap();
-        assert!(undo.describe().contains("  dir/in.txt · edited since"));
+        assert!(undo.describe().contains("  dir/in.txt · changed since"));
         undo.apply(r, &f.vault).unwrap();
         let bits = r.join("a.txt").metadata().unwrap().permissions().mode();
         assert_eq!(bits & 0o777, 0o644);

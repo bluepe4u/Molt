@@ -418,7 +418,7 @@ impl Molt {
             "Require Git checkpoints before commands",
         );
         if self.overlay.checkpoint {
-            ui.weak("Requires a Git root. Captures eligible tracked text only. A failed capture prevents launch.");
+            ui.weak("Requires a Git root. Copies text files that Git doesn’t ignore. A failed capture prevents launch.");
         } else {
             ui.weak("No automatic backup. Works with or without Git.");
         }
