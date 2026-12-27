@@ -5,6 +5,7 @@ pub use api::{PlanAction, PlanStatus, plan_connection};
 mod claude;
 pub use claude::{ClaudeAction, claude_connection};
 mod ollama;
+mod unique;
 use crate::{
     agent::{Delta, Limits, Sink},
     process::{Watch, capture, capture_live},

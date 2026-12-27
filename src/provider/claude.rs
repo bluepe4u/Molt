@@ -267,7 +267,7 @@ fn parse(raw: &str, model: &str, structured: bool) -> Result<Completion, String>
     let mut pending_id = None;
     let mut reply = None;
     for line in raw.lines() {
-        let event: Value = serde_json::from_str(line).map_err(|_| INVALID)?;
+        let event = unique::parse(line).map_err(|_| INVALID)?;
         if !event["parent_tool_use_id"].is_null() {
             return Err(INVALID.into());
         }
