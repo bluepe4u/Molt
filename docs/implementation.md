@@ -197,7 +197,7 @@ Serialize exports and manual backup actions on the existing locked storage worke
 
 ## 0.6 — recovery and parallel projects
 
-- Opt in per desktop chat, off on restart. Capture eligible tracked text **after** approval but before the shell, then compare against disk even on cancellation. Keep bounded local before/after records outside the project, model input, chat exports and session backups. Skip hidden, sensitive-name, output, linked, special and oversized files. Fail closed on capture failure. Do not treat checkpoints as a sandbox, Git index backup or protection for new/untracked files. Show the literal differences, project and path before a one-file restore. Require the current file to match the observed post-image, including permissions. No force or implicit cleanup.
+- Opt in per desktop chat, off on restart. Capture eligible tracked text **after** approval but before the shell, then compare against disk even on cancellation. Keep bounded local before/after records outside the project, model input, chat exports and session backups. Skip hidden, private, sensitive-name, output, linked, special and oversized files. Fail closed on capture failure. Do not treat checkpoints as a sandbox, Git index backup or protection for new/untracked files. Show the literal differences, project and path before a one-file restore. Require the current file to match the observed post-image, including permissions. No force or implicit cleanup.
 - Keep Git and recovery writes person-operated, confirmed once and off the render thread. Serialize overlapping desktop writers without disabling independent chat workers. Hunk actions revalidate the reviewed diff, send one selected text patch to Git on stdin and affect only the index. Mark unresolved paths. Never feed a workbench change to the model automatically.
 - A new task worktree starts on a new `molt/<task>` branch at a specified commit, not from uncommitted files. Open it as a new chat, record assigned branch/parent for Activity and restart. Cleanup must validate repository identity, location, branch and clean state (including ignored/untracked files), retain the branch and never force removal. A chat fork retains accepted history but no live state, replay authority, approval, consent or duplicate usage. Verify only with disposable fixtures, including two concurrent worktrees, cancellation, restart, stale restore and dirty cleanup.
 
@@ -343,6 +343,22 @@ The [matcher](../src/files.rs) accepts `pwd`, `ls [path]`, `cat file`, `head -n 
 Plan also accepts `git status` (short format), `git status -sb`, `git branch`, `git branch --show-current`, `git branch -a` and `git log --oneline [-N]` (default 20). Construct fixed Git arguments; never forward free-form options or branch names. All normal Git restrictions apply.
 
 [Native Git](../src/files/git.rs) accepts `git status --short`, `git diff [--stat] [--cached]`, `git log --oneline -n N` (up to 1,000 commits) and `git show --stat rev` for a plain ref or commit ID. Use a supervised, cancellable Git executable with fixed arguments, an isolated environment, no pager, hooks, optional locks, fsmonitor, submodule recursion, external diff or text conversion. Diff flags are not valid on status. Exclude hidden and sensitive paths before computing diffs. Require a self-contained `.git` directory at the project root; refuse linked worktrees, alternate stores, includes, process filters and oversized metadata scans. Use trusted repositories; filename filtering is not a secret scanner. Commit messages and ordinary source text can contain sensitive data. Person-initiated workbench actions remain separate.
+
+**Private files.** A person can list paths in `.moltignore` at the project root, by hand or from the Files panel. [`private.rs`](../src/files/private.rs) loads the list again for every native read and checkpoint. It can only withhold, and it is not a sandbox.
+
+| Where | What a private mark does |
+| --- | --- |
+| Native reads, listings, search, Git status and diffs | Left out in every mode that shares them. In Plan these reads are the model’s only access to the project. |
+| New checkpoints | Left out, so Recovery and the list of changed files do not cover them. |
+| A script the person approves, one Auto approves, any script in Full access | Nothing. It runs with the person’s permissions on every platform and can open the file. |
+| Commit messages, text already in a chat, earlier checkpoints, copies under another name | Nothing. |
+
+- **Syntax** is a strict part of `.gitignore`: one path per line, `#` comments, `*` within a name, `**` for any number of folders, and `\` before a special character. A slash before the end ties a path to the project folder; without one, the name is private anywhere. A match covers everything inside it. Reject `!`, `?`, `[`, `{`, `\` as a separator, and empty, `.` or `..` parts, rather than let a line quietly protect nothing.
+- **Matching** ignores case and Unicode form on every platform, because macOS and Windows open a file under another spelling. Git’s own matching does that for ASCII only, so with any other letter in the list, ask Git for the names first, match those here and exclude each one exactly.
+- **Fail closed.** A list that is not a small regular UTF-8 file (8 KiB, 200 rules) or has a rejected line stops every native read and checkpoint. Name the line number, never its text.
+- A request for a private path returns a fixed `Not shared` result before the file system is touched, so it does not say whether the path exists. The turn continues. Listings, search and discovery omit private names.
+- A linked worktree also follows the list of its main checkout, because an uncommitted list does not reach a new worktree.
+- The list is project text, so it is never sent to the model or to Auto’s reviewer, and a script that edits it changes what is private.
 
 Verify with [disposable native reads](../tests/reads.rs), [public loop tests](../tests/harness.rs), offline provider frames, UI switching and schema-1 upgrade fixtures. No live account or real workspace is required.
 

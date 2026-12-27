@@ -31,7 +31,7 @@ Survey figures come from Stack Overflow's 2026 Developer Survey, [published AI d
 6. **Cost: partly.** [Per-message budgets](../README.md#message-budgets) cap calls and estimated dollars, and usage is shown by model. The dollar cap is checked after each call, so one call can pass it. Whether Molt uses fewer tokens than other harnesses is not measured.
 7. **Extending: missing.** One shell and no MCP or Skills is a [product choice](PRODUCT.md#outside-the-scope-today). The shell can still run any installed command-line tool. High demand is a reason to revisit the open question there, not to add a second tool in passing.
 8. **Control: met.** Manual is the default and needs a decision for each exact script. Plan never runs one. A waiting review has no timer that approves it. Two limits remain: [approval is not a sandbox](SECURITY.md#risks-accepted-today), and in opt-in Auto one wrong verdict can do damage.
-9. **Privacy: partly.** Native reads skip a [fixed list of sensitive names](../src/files.rs), and commands do not inherit common credential variables. A person cannot add their own paths, and an approved script can read anything they can.
+9. **Privacy: partly.** Native reads skip a [fixed list of sensitive names](../src/files.rs), and commands do not inherit common credential variables. A person can [mark more paths private](../README.md#keep-files-private), but an approved script can still read anything they can.
 10. **Undo: partly.** [Recovery](../README.md#recover-a-file-or-isolate-a-task) restores one tracked text file at a time and is off by default in Manual. New and untracked files are not covered, which is the loss Codex 9203 describes. Nothing rewinds the conversation with the files.
 
 ## Build next

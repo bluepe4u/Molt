@@ -211,6 +211,20 @@ Automatic sharing is **on for new desktop profiles, off on upgrade**. It also ap
 
 [Native reads](docs/implementation.md#native-project-reads) include `pwd`, `ls`, `cat`, `head`, `tail`, a single `sed` line range, literal `grep` search, and selected Git status, diff, log and show requests. Molt answers exact forms without evaluating a shell script. Molt excludes common credential filenames and withholds detected private-key blocks. This is **not a secret scanner**: ordinary files, patches and commit messages can still reveal sensitive data. Use Chat only for sensitive projects.
 
+### Keep files private
+
+Open **Files** in the workbench and use the lock beside a file or folder. Molt adds the path to `.moltignore` in the project, which you can also edit yourself:
+
+```text
+/plans/
+notes.txt
+*.csv
+```
+
+`/plans/` is one folder in the project root. A name without a slash is private in every folder. `*` stands for any part of a name. If Molt can’t understand a line, it stops its own reads and checkpoints and tells you which line to fix.
+
+Molt then leaves those paths out of its own reads, search, Git reads and new checkpoints. **It does not block commands.** A command can still open a private file if you approve it, if **Auto** approves it, or in **Full access**. For the strongest protection use **Plan**, where the model can only use Molt’s own reads, or **Chat only**, which sends no project data. Text already in a chat, earlier checkpoints and files you add to a draft yourself are not affected.
+
 ### How Plan explores a project
 
 Ask a question such as “Trace how this project loads settings and plan a migration.” The model uses the same `shell` tool, but Molt recognizes each supported request and returns the result **without starting a shell**. For example, the model could locate source files with `find . -name '*.rs'`, search with `rg -n 'struct Settings' src`, then read `sed -n '30,95p' src/settings.rs`. It can also inspect Git status, branches, diffs and recent commits at a self-contained Git root.
@@ -335,7 +349,7 @@ A failed workspace action stays in its folder’s drawer. Read or select the ful
 - **Conversation menu → Fork conversation:** copy settled history and accepted context into a new chat in the **same folder**, not a new checkout. Drafts, spending totals, pending commands and consent do not carry over. For simultaneous edits use separate worktrees. Molt blocks overlapping shell writers in this window, not external editors or other programs.
 - **Changes → Working diff / Staged:** stage or unstage one hunk of a modified regular text file. Review the literal patch and confirm it once. Refresh if the diff changes. Unresolved merges are marked in Status; resolve them before committing.
 
-**Recovery limits:** local plaintext in `~/.molt/checkpoints-*.json`, shared by project path, separate from chat exports and backups. Up to 8 completed checkpoints or 8 MiB of changed text per folder. Past 8, ones that changed nothing are dropped first. Capture is limited to 2,048 tracked entries, 128 KiB per file and 4 MiB of eligible text per side. Hidden, linked, binary, build and common secret-name files are excluded; arbitrary source can still contain secrets. New or untracked files, directory removal, Git history and external side effects are not covered. Clear unwanted copies in Recovery before removing a worktree. [Safety and storage details](docs/implementation.md#06--recovery-and-parallel-projects).
+**Recovery limits:** local plaintext in `~/.molt/checkpoints-*.json`, shared by project path, separate from chat exports and backups. Up to 8 completed checkpoints or 8 MiB of changed text per folder. Past 8, ones that changed nothing are dropped first. Capture is limited to 2,048 tracked entries, 128 KiB per file and 4 MiB of eligible text per side. Hidden, private, linked, binary, build and common secret-name files are excluded; arbitrary source can still contain secrets. New or untracked files, directory removal, Git history and external side effects are not covered. Clear unwanted copies in Recovery before removing a worktree. [Safety and storage details](docs/implementation.md#06--recovery-and-parallel-projects).
 
 ## Troubleshooting
 
