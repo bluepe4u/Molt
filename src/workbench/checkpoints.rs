@@ -70,7 +70,9 @@ impl Point {
     }
 }
 /// A point as the journal stores it. Created files are kept apart, so a build
-/// that does not know them can still read the rest.
+/// that does not know them can still read the rest. Each keeps its place in the
+/// list: a joined point can change one file twice, and their order decides
+/// whether something else edited it in between.
 #[derive(Serialize, Deserialize)]
 struct Saved {
     label: String,
@@ -80,7 +82,7 @@ struct Saved {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn: Option<(Uuid, usize)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    created: Vec<(PathBuf, Image)>,
+    created: Vec<(usize, PathBuf, Image)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     uncopied: Vec<PathBuf>,
     #[serde(default)]
@@ -101,13 +103,17 @@ impl From<Saved> for Point {
             before: Some(e.before),
             after: e.after,
         });
-        let created = p.created.into_iter().map(|(path, image)| Change {
-            path,
-            before: None,
-            after: Some(image),
-        });
+        let mut files = edits.collect::<Vec<_>>();
+        for (place, path, image) in p.created {
+            let change = Change {
+                path,
+                before: None,
+                after: Some(image),
+            };
+            files.insert(place.min(files.len()), change);
+        }
         Self {
-            files: edits.chain(created).collect(),
+            files,
             label: p.label,
             when: p.when,
             skipped: p.skipped,
@@ -121,19 +127,20 @@ impl From<Saved> for Point {
 impl From<Point> for Saved {
     fn from(p: Point) -> Self {
         let (mut files, mut created) = (Vec::new(), Vec::new());
-        for Change {
-            path,
-            before,
-            after,
-        } in p.files
-        {
+        for change in p.files {
+            let place = files.len() + created.len();
+            let Change {
+                path,
+                before,
+                after,
+            } = change;
             match (before, after) {
                 (Some(before), after) => files.push(Edit {
                     path,
                     before,
                     after,
                 }),
-                (None, Some(image)) => created.push((path, image)),
+                (None, Some(image)) => created.push((place, path, image)),
                 (None, None) => (),
             }
         }

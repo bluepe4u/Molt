@@ -394,6 +394,32 @@ mod tests {
     }
 
     #[test]
+    fn joined_commands_keep_their_order_on_disk() {
+        let f = Fixture::new(&["a.txt"]);
+        let r = f.root.as_path();
+        // Created by the turn, edited by the person, deleted by the turn.
+        f.command(0, 1, |r| put(r, "new.txt", "turn\n"));
+        put(r, "new.txt", "PERSON\n");
+        f.command(0, 3, |r| fs::remove_file(r.join("new.txt")).unwrap());
+        for n in 0..POINTS {
+            f.command(0, 5 + n * 2, |r| put(r, "a.txt", &format!("step {n}\n")));
+        }
+        let points = load(r, &f.vault).unwrap();
+        let kept = points.last().unwrap();
+        let twice = kept.files.iter().filter(|c| c.path == Path::new("new.txt"));
+        let twice = twice.map(|c| (c.before.is_some(), c.after.is_some()));
+        assert!(kept.joined > 0 && twice.eq([(false, true), (true, false)]));
+        // The same text again, but this file is the person's.
+        put(r, "new.txt", "turn\n");
+        let review = f.plan(0).unwrap().describe();
+        let stays = "  new.txt · also edited by something else during this turn\n";
+        assert!(review.contains(stays), "{review}");
+        f.undo(0).unwrap();
+        assert_eq!(text(r, "new.txt").unwrap(), "turn\n");
+        assert_eq!(text(r, "a.txt").unwrap(), "one\n");
+    }
+
+    #[test]
     fn unclear_files_stay_and_an_unknown_start_refuses() {
         let f = Fixture::new(&["a.txt", "b.txt", "c.txt"]);
         let r = f.root.as_path();
