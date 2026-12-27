@@ -122,6 +122,8 @@ uv run bench/pilot.py report --log ~/pilot.jsonl
 - **A second attempt** under scoring rule 4: start the relay with the same log and only that run name plus `-2`, such as `cargo-flight-dispatch-molt-2`, then `run` again.
 - **It stops by itself** when the relay stops, or when the relay passed on no call of a run. That happens when the spending cap is reached.
 
+The report follows the scoring rules below. It compares only the tasks that all three finished without being cut off by the relay, and names the others. Money that the relay booked counts even for a run without a result.
+
 The script gives Codex a placeholder key, because Codex insists on one. The relay drops it and adds the real key itself. Never put the real key in the environment.
 
 Molt's runner also saves every request it makes, byte for byte, in the trial's `agent/molt/requests/` folder. Molt lets the model edit its own working context, and `history.json` shows the whole conversation, not what an edit left in it. Only these files show what each call was given, so keep them after a paid run.

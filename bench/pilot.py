@@ -173,57 +173,93 @@ def run(ports, log):
         if not relay_answers(port):
             sys.exit(f"The relay stopped during {task}. Check its log before going on.")
         # Without this, a reached spending cap would fail every remaining run.
-        if refused := sorted(set(names) - totals(log).keys()):
+        last = read_log(log)[1]
+        cut = [n for n in names if cut_off(JOBS / n, result(JOBS, n), last.get(n))]
+        if cut:
             sys.exit(
-                f"The relay passed on no call of {', '.join(refused)}. Either an install failed, "
-                "or the spending cap is reached and runs of the task before may be cut off too."
+                f"The relay passed on no call of {', '.join(cut)}, or refused a later one. "
+                "The spending cap is reached, or an install failed."
             )
 
 
 COUNTS = ["calls", "error_calls", "input", "cached_input", "output", "cost_usd"]
+CAP_REACHED = "Shared spending cap would be exceeded"
 
 
-def totals(log):
+def read_log(log):
+    """The relay's totals per run, and the last call of each run that it passed on."""
     text = io.StringIO()
     # The relay holds the lock while it runs. Reading does not need it.
-    with open(log, "rb") as rows, contextlib.redirect_stdout(text):
-        gateway.print_totals(rows)
-    return {row["run"]: row for row in map(json.loads, text.getvalue().splitlines())}
+    with open(log, "rb") as rows:
+        with contextlib.redirect_stdout(text):
+            gateway.print_totals(rows)
+        last = {row["run"]: row for row in gateway.records(rows)}
+    return {row["run"]: row for row in map(json.loads, text.getvalue().splitlines())}, last
+
+
+def cut_off(folder, trial, last):
+    """Whether the relay ended this run. It does not log the calls that it refuses."""
+    if last is None:
+        return True
+    error = trial["exception_info"] or {}
+    limited = error.get("exception_type") == "ApiRateLimitError" or "HTTP 429" in (
+        error.get("exception_message") or ""
+    )
+    # Freehand tells Harbor nothing, but its own log has the relay's words.
+    said = any(CAP_REACHED in p.read_text() for p in folder.glob("*/agent/harness/log/stderr.log"))
+    return said or (limited and last["upstream_status"] == 200)
+
+
+def minutes(trial):
+    times = trial["agent_execution"] or {}
+    if not times.get("started_at") or not times.get("finished_at"):
+        return "?"
+    start, end = (datetime.fromisoformat(times[key]) for key in ("started_at", "finished_at"))
+    return f"{(end - start).total_seconds() / 60:.1f}"
 
 
 def report(log):
-    counted = totals(log)
+    """Scoring rules 1 to 6. Money that the relay booked always counts, with or without a result."""
+    counted, last = read_log(log)
+    folders = {p.name for p in JOBS.iterdir() if p.is_dir()} if JOBS.is_dir() else set()
     print("| Run | Reward | Ended | Minutes | Calls | Failed | Uncached | Cached | Output | USD |")
     print("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
-    sums = {harness: [0, Decimal(0)] for harness in HARNESSES}
-    for folder in sorted(p for p in JOBS.iterdir() if p.is_dir() and RUN.fullmatch(p.name)):
-        trial = result(JOBS, folder.name)
-        # The relay logs nothing for a run whose every call it refused.
-        row = counted.get(folder.name) or dict.fromkeys(COUNTS, 0)
-        if not trial:
-            print(f"| {folder.name} | no result |" + " |" * 8)
-            continue
-        times = trial["agent_execution"] or {}
-        minutes = "?"
-        if times.get("started_at") and times.get("finished_at"):
-            start, end = (datetime.fromisoformat(times[k]) for k in ("started_at", "finished_at"))
-            minutes = f"{(end - start).total_seconds() / 60:.1f}"
-        uncached = row["input"] - row["cached_input"]
+    tasks = {}
+    for name in sorted(filter(RUN.fullmatch, folders | counted.keys())):
+        row = counted.get(name) or dict.fromkeys(COUNTS, 0)
+        cost, trial = Decimal(row["cost_usd"]), result(JOBS, name)
+        score, ended, took, solved = "", "no result", "", None
+        if trial:
+            score, ended, took = reward(trial), ending(trial), minutes(trial)
+            if cut_off(JOBS / name, trial, last.get(name)):
+                ended += ", cut off by the relay"
+            else:
+                solved = score == 1
         cells = [
-            folder.name, reward(trial), ending(trial), minutes, row["calls"], row["error_calls"],
-            uncached, row["cached_input"], row["output"], f"{Decimal(row['cost_usd']):.2f}",
+            name, score, ended, took, row["calls"], row["error_calls"],
+            row["input"] - row["cached_input"], row["cached_input"], row["output"], f"{cost:.2f}",
         ]  # fmt: skip
         print(f"| {' | '.join(map(str, cells))} |")
-        match = RUN.fullmatch(folder.name)
-        solved, cost = sums[match["harness"]]
-        # Rule 4: the second attempt counts for the score, and both for the cost.
-        if not Path(JOBS, f"{folder.name}-2").is_dir():
-            solved += reward(trial) == 1
-        sums[match["harness"]] = [solved, cost + Decimal(row["cost_usd"])]
-    print()
-    for harness, (solved, cost) in sums.items():
-        each = f"${cost / solved:.2f} per solved task" if solved else "nothing solved"
-        print(f"{harness}: {solved} solved, ${cost:.2f}, {each}")
+        match = RUN.fullmatch(name)
+        # Rule 4: "-2" sorts last, so the second attempt decides. Both attempts cost money.
+        runs = tasks.setdefault(match["task"], {})
+        spent = runs.get(match["harness"], (None, Decimal(0)))[1]
+        runs[match["harness"]] = (solved, spent + cost)
+    # Rule 5: compare only what all three finished.
+    compared = [
+        task for task, runs in tasks.items()
+        if all(runs.get(harness, (None,))[0] is not None for harness in HARNESSES)
+    ]  # fmt: skip
+    print(f"\nCompared: {', '.join(compared) or 'nothing'}")
+    if left_out := [task for task in dict.fromkeys([*TASKS, *tasks]) if task not in compared]:
+        print(f"Not finished by all three, so not compared: {', '.join(left_out)}")
+    for harness in HARNESSES:
+        solved = sum(tasks[task][harness][0] for task in compared)
+        cost = sum((tasks[task][harness][1] for task in compared), Decimal(0))
+        total = sum((runs[harness][1] for runs in tasks.values() if harness in runs), Decimal(0))
+        each = f"${cost / solved:.2f} per solved task" if solved else "no cost per solved task"
+        print(f"{harness}: {solved} of {len(compared)} solved for ${cost:.2f}, {each}.", end=" ")
+        print(f"All its runs: ${total:.2f}")
 
 
 class FakeOpenAI(BaseHTTPRequestHandler):
@@ -297,7 +333,7 @@ def rehearse():
                 sys.exit("The relay does not answer.")
             for _ in side_by_side(ports, folder, folder / "jobs", LIMITS[2:]):
                 pass
-    counted, problems = totals(log), list(set(FakeOpenAI.problems))
+    counted, problems = read_log(log)[0], list(set(FakeOpenAI.problems))
     for name in names:
         row = counted.get(name, {})
         found = {key: row.get(key) for key in ("calls", "estimates", "input", "output")}
