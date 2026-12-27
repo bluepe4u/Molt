@@ -178,6 +178,38 @@ fn chip(ui: &Ui, hit: &Response, reduced: bool, c: Palette) -> Color32 {
     }
     c.muted.lerp_to_gamma(c.ink, hover)
 }
+/// Solid accent behind the words marks a chat with Full access. Nothing else uses it.
+fn access_tag(p: &Painter, at: Pos2, anchor: Align2, c: Palette) -> Rect {
+    let label = p.layout_no_wrap(
+        crate::Policy::FullAccess.label().into(),
+        FontId::proportional(10.5),
+        c.bg,
+    );
+    let r = anchor.anchor_size(at, vec2(label.size().x + 10., 14.));
+    p.rect_filled(r, 4., c.accent);
+    p.galley(r.center() - label.size() * 0.5, label, c.bg);
+    r
+}
+/// The shield and the mode's name. The composer and the header share one look.
+fn access_button(ui: &Ui, hit: &Response, reduced: bool, c: Palette) {
+    let p = ui.painter();
+    let fill = if hit.is_pointer_button_down_on() {
+        c.accent.lerp_to_gamma(c.ink, 0.3)
+    } else {
+        c.accent
+            .lerp_to_gamma(c.ink, 0.15 * chip_hover(ui, hit, reduced))
+    };
+    p.rect_filled(hit.rect, 7., fill);
+    let left = hit.rect.left_center();
+    icon(p, left + vec2(13., 0.), Icon::Shield, c.bg);
+    text(
+        p,
+        left + vec2(26., 0.),
+        crate::Policy::FullAccess.label(),
+        12.,
+        c.bg,
+    );
+}
 fn openai_icon(p: &Painter, dot: Pos2, c: Palette) {
     for n in 0..6 {
         let v = Vec2::angled(n as f32 * std::f32::consts::TAU / 6.) * 3.5;
@@ -770,9 +802,20 @@ impl Molt {
         }
         let chat = &self.chats[&self.active];
         let empty = chat.session.history.is_empty();
-        let width = (main.right() - 120. - x).max(0.);
-        let r = Rect::from_min_size(pos2(x, 6.), vec2(width, 50.));
+        let mut width = (main.right() - 120. - x).max(0.);
         let p = ui.painter();
+        let access = (chat.session.policy == crate::Policy::FullAccess).then(|| {
+            let label = p.layout_no_wrap(
+                chat.session.policy.label().into(),
+                FontId::proportional(12.),
+                c.bg,
+            );
+            let size = vec2(label.size().x + 36., 26.);
+            let r = Rect::from_min_size(pos2(main.right() - 126. - size.x, 18.), size);
+            width = (r.left() - 10. - x).max(0.);
+            r
+        });
+        let r = Rect::from_min_size(pos2(x, 6.), vec2(width, 50.));
         if !empty {
             name_line(
                 p,
@@ -807,6 +850,18 @@ impl Molt {
                 Dialog::Session,
                 Rect::from_center_size(menu, Vec2::splat(28.)),
             )
+        }
+        if let Some(r) = access {
+            // Same menu and same lock as the shield in the composer.
+            let hit = row(ui, "access-header", r, !self.running(self.active));
+            named_button(ui, &hit, "Full access is on");
+            access_button(ui, &hit, self.reduced(), c);
+            if hit
+                .on_hover_text(crate::Policy::FullAccess.description(self.prefs.share_reads))
+                .clicked()
+            {
+                self.popup(Dialog::Policy, r);
+            }
         }
         if !self.session().has_project() {
             if glyph(
@@ -1274,7 +1329,11 @@ impl Molt {
             r,
             16.,
             c.raised,
-            Stroke::new(1_f32, c.edge.lerp_to_gamma(c.faint, 0.82 * focus)),
+            if self.session().policy == crate::Policy::FullAccess {
+                Stroke::new(1_f32 + 0.5 * focus, c.accent)
+            } else {
+                Stroke::new(1_f32, c.edge.lerp_to_gamma(c.faint, 0.82 * focus))
+            },
             StrokeKind::Inside,
         );
         let mut inner = r - layout::EDITOR_INSET;
@@ -1514,25 +1573,26 @@ impl Molt {
         let rect = Rect::from_min_size(pos2(access_left, y - 13.), vec2(policy_width, 26.));
         let access = row(ui, "access", rect, project && !self.running(self.active));
         named_button(ui, &access, &format!("Approval mode: {}", policy.label()));
-        let control = chip(ui, &access, reduced, c);
         if policy == crate::Policy::FullAccess {
-            p.rect_stroke(rect, 6., Stroke::new(1_f32, c.accent), StrokeKind::Inside);
-        }
-        let tint = if !project {
-            c.muted
-        } else if policy == crate::Policy::Manual {
-            control
+            access_button(ui, &access, reduced, c);
         } else {
-            c.accent
-        };
-        icon(&p, rect.left_center() + vec2(11., 0.), Icon::Shield, tint);
-        text(
-            &p,
-            rect.left_center() + vec2(24., 0.),
-            policy.label(),
-            12.,
-            tint,
-        );
+            let control = chip(ui, &access, reduced, c);
+            let tint = if !project {
+                c.muted
+            } else if policy == crate::Policy::Manual {
+                control
+            } else {
+                c.accent
+            };
+            icon(&p, rect.left_center() + vec2(11., 0.), Icon::Shield, tint);
+            text(
+                &p,
+                rect.left_center() + vec2(24., 0.),
+                policy.label(),
+                12.,
+                tint,
+            );
+        }
         if access
             .on_hover_text(policy.description(self.prefs.share_reads))
             .clicked()
@@ -1627,6 +1687,18 @@ impl Molt {
             })
             .clicked();
         let m = &self.session().meter;
+        let routine = if running {
+            "Esc stops"
+        } else if self.session().model.provider.protocol().is_some() {
+            "API billing · Confirm before sending"
+        } else if !self.session().history.is_empty() {
+            "Enter sends · Shift+Enter new line"
+        } else if ui.ctx().os() == os::OperatingSystem::Mac {
+            "Enter sends · ⌘Enter sends in background · Shift+Enter new line"
+        } else {
+            "Enter sends · Ctrl+Enter sends in background · Shift+Enter new line"
+        };
+        let unattended;
         let hint = if self.chats[&self.active].retired {
             "Removed worktree · history only"
         } else if self.workspace_locked() {
@@ -1643,18 +1715,11 @@ impl Molt {
             "Select a supported provider in a new chat"
         } else if let Some(action) = &self.bench.confirm {
             action.review_hint()
-        } else if running {
-            "Esc stops"
-        } else if self.session().model.provider.protocol().is_some() {
-            "API billing · Confirm before sending"
-        } else if self.session().history.is_empty() {
-            if ui.ctx().os() == os::OperatingSystem::Mac {
-                "Enter sends · ⌘Enter sends in background · Shift+Enter new line"
-            } else {
-                "Enter sends · Ctrl+Enter sends in background · Shift+Enter new line"
-            }
+        } else if policy == crate::Policy::FullAccess {
+            unattended = format!("Commands run without asking · {routine}");
+            &unattended
         } else {
-            "Enter sends · Shift+Enter new line"
+            routine
         };
         let usage = format!("{} tokens   ·   {}s", m.tokens, m.elapsed_s);
         let stats_width = if m.calls > 0 {
@@ -1957,6 +2022,7 @@ mod tests {
         let (ctx, mut app) = fixture();
         // Native integrations may report the OS appearance after Molt::new,
         // then change it while the composer still has focus.
+        app.prefs.follow_system = false;
         for light in [false, true, false] {
             app.prefs.light = light;
             crate::art::style(&ctx, light);
@@ -1980,6 +2046,51 @@ mod tests {
                     output.viewport_output[&ViewportId::ROOT].repaint_delay,
                     std::time::Duration::MAX
                 );
+            }
+        }
+    }
+    #[test]
+    fn system_theme_is_followed_only_when_chosen_and_never_sets_a_timer() {
+        let (ctx, mut app) = fixture();
+        // A new install follows the system, and starts dark if it says nothing.
+        assert!(app.prefs.follow_system && !app.prefs.light);
+        for intro in [true, false] {
+            for (system_theme, light) in [
+                (Some(Theme::Light), true),
+                (None, true),
+                (Some(Theme::Dark), false),
+                (None, false),
+                (Some(Theme::Light), true),
+                (Some(Theme::Dark), false),
+            ] {
+                app.splash = intro.then(std::time::Instant::now);
+                let mut draw = || {
+                    let input = RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(810., 580.))),
+                        system_theme,
+                        ..Default::default()
+                    };
+                    ctx.run(input, |ctx| app.show(ctx))
+                };
+                // The first frame after a change is already in the new theme.
+                let first = draw();
+                let fill = first.shapes.iter().find_map(|s| match &s.shape {
+                    Shape::Rect(r) if r.fill != Color32::TRANSPARENT => Some(r.fill),
+                    _ => None,
+                });
+                assert_eq!(fill, Some(colors(light).bg), "{system_theme:?}");
+                assert_eq!(ctx.style().visuals.dark_mode, !light);
+                assert!(!ctx.style().visuals.text_cursor.blink);
+                if !intro {
+                    for _ in 0..20 {
+                        draw();
+                    }
+                    assert_eq!(
+                        draw().viewport_output[&ViewportId::ROOT].repaint_delay,
+                        std::time::Duration::MAX
+                    );
+                }
+                assert_eq!(app.prefs.light, light);
             }
         }
     }
@@ -2290,6 +2401,9 @@ mod tests {
             frame(app, ctx, vec![]);
         }
         let pos = center(&frame(app, ctx, vec![]), label);
+        click_at(app, ctx, pos);
+    }
+    fn click_at(app: &mut Molt, ctx: &Context, pos: Pos2) {
         for pressed in [true, false] {
             frame(
                 app,
@@ -2346,7 +2460,10 @@ mod tests {
         assert_ne!(id, app.active);
         assert_eq!(app.session().policy, crate::Policy::Manual);
         app.select(id);
-        click(&mut app, &ctx, "Full access");
+        // The shield in the composer is the last of the three places it shows.
+        let shown = frame(&mut app, &ctx, vec![]);
+        let shield = places(&shown, "Full access").last().unwrap().center();
+        click_at(&mut app, &ctx, shield);
         click(&mut app, &ctx, "Manual");
         assert_eq!(app.session().policy, crate::Policy::Manual);
     }
@@ -2989,22 +3106,24 @@ mod tests {
         assert!(app.chats[1].title.is_empty());
     }
     fn bounds(output: &FullOutput, label: &str) -> Rect {
-        output
-            .shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                Shape::Text(t) if t.galley.text() == label => {
-                    let r = Rect::from_min_size(t.pos, t.galley.size());
-                    assert!(
-                        s.clip_rect.expand(1.).contains_rect(r),
-                        "{label}: {r:?} clipped by {:?}",
-                        s.clip_rect
-                    );
-                    Some(r)
-                }
-                _ => None,
-            })
+        places(output, label)
+            .next()
             .unwrap_or_else(|| panic!("Missing: {label}"))
+    }
+    /// Every place that shows this text, in painting order.
+    fn places(output: &FullOutput, label: &str) -> impl Iterator<Item = Rect> {
+        output.shapes.iter().filter_map(move |s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == label => {
+                let r = Rect::from_min_size(t.pos, t.galley.size());
+                assert!(
+                    s.clip_rect.expand(1.).contains_rect(r),
+                    "{label}: {r:?} clipped by {:?}",
+                    s.clip_rect
+                );
+                Some(r)
+            }
+            _ => None,
+        })
     }
     #[test]
     fn review_footer_and_git_tabs_fit_with_the_drawer() {
@@ -3481,11 +3600,20 @@ mod tests {
         click(&mut app, &ctx, "Settings");
         click(&mut app, &ctx, "Appearance");
         click(&mut app, &ctx, "Light");
-        assert!(app.prefs.light);
+        assert!(app.prefs.light && !app.prefs.follow_system);
         click(&mut app, &ctx, "Compact");
         assert!(app.prefs.compact);
         click(&mut app, &ctx, "Dark");
-        assert!(!app.prefs.light);
+        assert!(!app.prefs.light && !app.prefs.follow_system);
+        click(&mut app, &ctx, "Light");
+        click(&mut app, &ctx, "System");
+        assert!(app.prefs.follow_system);
+        // Nothing is reported in this test, so the theme stays and says why.
+        assert!(app.prefs.light);
+        bounds(
+            &frame(&mut app, &ctx, vec![]),
+            "No system setting found. Staying Light.",
+        );
     }
     #[test]
     fn legacy_session_keeps_draft_and_does_not_fall_back() {

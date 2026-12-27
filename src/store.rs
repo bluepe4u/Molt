@@ -919,6 +919,40 @@ mod tests {
         assert_eq!(restored.chats[2].session.policy, Policy::ChatOnly);
     }
     #[test]
+    fn upgrades_keep_the_chosen_theme_and_new_installs_follow_the_system() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let new = load(dir).unwrap().prefs;
+        assert!(new.follow_system && !new.light);
+        for light in [false, true] {
+            let mut snapshot = Snapshot {
+                chats: vec![Chat::new(dir.into())],
+                ..Default::default()
+            };
+            snapshot.prefs.light = light;
+            let mut data = serde_json::to_value(&snapshot).unwrap();
+            data["prefs"]
+                .as_object_mut()
+                .unwrap()
+                .remove("follow_system");
+            fs::write(
+                dir.join("sessions.json"),
+                serde_json::json!({"schema":1,"data":data}).to_string(),
+            )
+            .unwrap();
+            let mut old = load(dir).unwrap();
+            assert!(!old.prefs.follow_system);
+            assert_eq!(old.prefs.light, light);
+            // Following is saved, and earlier builds still find the theme in use.
+            old.prefs.follow_system = true;
+            write(dir, &old).unwrap();
+            assert!(load(dir).unwrap().prefs.follow_system);
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(dir.join("sessions.json")).unwrap()).unwrap();
+            assert_eq!(saved["data"]["prefs"]["light"], light);
+        }
+    }
+    #[test]
     fn upgrade_is_repeatable_and_future_data_is_never_overwritten() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
