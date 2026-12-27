@@ -206,9 +206,14 @@ pub(super) fn recovery(
     ui: &mut Ui,
     points: &[Point],
     pending: Option<&Pending>,
+    note: Option<&str>,
     confirm: &mut Option<Action>,
     busy: bool,
 ) {
+    if let Some(note) = note {
+        ui.add(Label::new(note).wrap().selectable(true));
+        ui.separator();
+    }
     if let Some(copy) = pending {
         if busy {
             ui.weak("Checkpoint in progress…");
@@ -246,14 +251,29 @@ pub(super) fn recovery(
         ui.push_id((idx, point.when), |ui| {
             ui.strong(&point.label);
             let minutes = molt::now().saturating_sub(point.when) / 60;
+            let files = point.files.iter().filter(|f| f.visible());
             ui.small(format!(
                 "{minutes} min ago · {} changed · {} skipped",
-                point.files.len(),
+                files.clone().count(),
                 point.skipped
             ));
-            for file in &point.files {
-                ui.collapsing(file.path.display().to_string(), |ui| {
-                    if ui.button("Restore this file…").clicked() {
+            if point.joined > 0 {
+                ui.small(format!(
+                    "Includes {} earlier command{} of this turn",
+                    point.joined,
+                    if point.joined == 1 { "" } else { "s" }
+                ));
+            }
+            // A joined point can list one file twice.
+            for (n, file) in files.enumerate() {
+                let title = CollapsingHeader::new(file.path.display().to_string());
+                title.id_salt((n, &file.path)).show(ui, |ui| {
+                    let label = if file.created() {
+                        "Delete this new file…"
+                    } else {
+                        "Restore this file…"
+                    };
+                    if ui.button(label).clicked() {
                         *confirm = Some(Action::Restore(file.clone()));
                     }
                     ui.weak("− before / + after");

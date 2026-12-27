@@ -108,7 +108,10 @@ fn checkpoint_exclusions_restore_stale_delete_and_forget() {
     capture.finish().unwrap();
     let points = checkpoints::load(r, &f.vault).unwrap();
     let point = &points[0];
-    assert_eq!(point.files.len(), 2);
+    // The untracked file is covered as well. A changed secret has no copy.
+    assert_eq!(point.files.len(), 3);
+    assert_eq!(point.files[2].path, Path::new("untracked.txt"));
+    assert_eq!(point.uncopied, [Path::new(".env")]);
     assert_eq!(point.skipped, 9);
     let edit = &point.files[1];
     assert!(edit.preview().contains("- one\n+ two"));
