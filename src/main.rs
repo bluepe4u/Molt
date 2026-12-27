@@ -1000,7 +1000,9 @@ impl Molt {
         if let Some(action) = self.bench.submitted.take() {
             let unsafe_target = match &action {
                 Action::Terminal(folder, script) => {
-                    folder != &root || !agent::reviewable_script(script)
+                    folder != &root
+                        || !agent::reviewable_folder(folder)
+                        || !agent::reviewable_script(script)
                 }
                 Action::Remove(tree, _) => {
                     self.occupied(&tree.parent)

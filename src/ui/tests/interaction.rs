@@ -1434,6 +1434,118 @@ fn review_invalid_edit_is_blocked_and_valid_save_needs_run_once() {
     );
 }
 
+/// Whether the button is there and can be pressed.
+fn enabled(output: &FullOutput, label: &str) -> bool {
+    let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+    let node = tree.nodes.iter().find(|(_, n)| n.label() == Some(label));
+    !node.expect("missing button").1.is_disabled()
+}
+
+#[test]
+fn lookalike_spaces_are_named_in_both_reviews_and_nothing_is_replaced() {
+    let note = "Marked: not ordinary spaces (U+00A0, U+3000). The shell may read them differently.";
+    let script = "echo a\u{a0}b\u{3000}c";
+    for light in [false, true] {
+        let mut w = reviewing();
+        w.app.prefs.light = light;
+        crate::art::style(&w.ctx, light);
+        let noted = |out: &FullOutput| places(out, note).next().is_some();
+        w.settle();
+        assert!(!noted(&w.render(vec![])));
+        let call = w.app.session().review().unwrap().call;
+        w.app.chats[0].session.edit(call, script.into()).unwrap();
+        w.settle();
+        let out = w.render(vec![]);
+        assert!(bounds(&out, note).bottom() < bounds(&out, script).top());
+        assert!(bounds(&out, script).bottom() < bounds(&out, "Deny").top());
+        let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+        assert!(tree.nodes.iter().any(|(_, n)| n.value() == Some(script)));
+        assert!(enabled(&out, "Run once"));
+        w.click_button("Run once");
+        assert_eq!(w.app.session().history.last().unwrap().text, script);
+
+        let mut w = Window::new(COMPACT);
+        w.app.prefs.light = light;
+        crate::art::style(&w.ctx, light);
+        w.app.work(&w.ctx, View::Terminal);
+        for (script, marked) in [("echo a b\tc", false), (script, true)] {
+            let root = w.app.session().cwd().to_owned();
+            w.app.bench.confirm = Some(crate::workbench::Action::Terminal(root, script.into()));
+            w.settle();
+            let out = w.render(vec![]);
+            assert_eq!(noted(&out), marked);
+            assert!(enabled(&out, "Run once"));
+            assert!(w.app.bench.terminals.running().next().is_none());
+        }
+    }
+}
+
+#[test]
+fn an_emoji_selector_shows_no_box_in_answers_but_still_blocks_both_reviews() {
+    let script = "echo ⚠\u{fe0f}";
+    let mut w = Window::new(COMPACT);
+    w.app.chats[0].session.history.push(
+        serde_json::from_value(
+            json!({"role":"assistant","text":"## Done ✔\u{fe0f}\n⚠\u{fe0f} Careful"}),
+        )
+        .unwrap(),
+    );
+    w.settle();
+    let out = w.render(vec![]);
+    bounds(&out, "Done ✔");
+    bounds(&out, "⚠ Careful");
+
+    let mut w = reviewing();
+    let call = w.app.session().review().unwrap().call;
+    w.app.chats[0].session.edit(call, script.into()).unwrap();
+    w.settle();
+    let out = w.render(vec![]);
+    bounds(&out, script);
+    bounds(&out, "Unsupported characters. Run disabled.");
+    assert!(!enabled(&out, "Run once"));
+
+    let mut w = Window::new(COMPACT);
+    w.app.work(&w.ctx, View::Terminal);
+    let root = w.app.session().cwd().to_owned();
+    w.app.bench.confirm = Some(crate::workbench::Action::Terminal(root, script.into()));
+    w.settle();
+    assert!(!enabled(&w.render(vec![]), "Run once"));
+}
+
+#[test]
+fn terminal_refuses_a_folder_it_cannot_show_exactly() {
+    let refusal = "Cannot display the folder path exactly. Run disabled.";
+    for (name, readable) in [
+        ("project", true),
+        ("proj\u{200b}ect", false),
+        ("\u{202e}tcejorp", false),
+        ("proj\u{ad}ect", false),
+    ] {
+        let mut w = Window::new(COMPACT);
+        let root = std::env::temp_dir().join(name);
+        w.app.chats[0].session = crate::Session::new(root.clone());
+        w.app.work(&w.ctx, View::Terminal);
+        let action = || crate::workbench::Action::Terminal(root.clone(), "echo fixture".into());
+        w.app.bench.confirm = Some(action());
+        w.settle();
+        let out = w.render(vec![]);
+        assert_eq!(enabled(&out, "Run once"), readable, "{name:?}");
+        assert_eq!(places(&out, refusal).next().is_none(), readable);
+        if readable {
+            continue;
+        }
+        let run = bounds(&out, "Run once").center();
+        w.click(run);
+        assert!(w.app.bench.confirm.is_some());
+        // The host refuses it too, whatever the review allowed.
+        w.app.bench.confirm = None;
+        w.app.bench.submitted = Some(action());
+        w.render(vec![]);
+        assert!(w.app.bench.submitted.is_none());
+        assert!(w.app.bench.terminals.running().next().is_none());
+    }
+}
+
 #[test]
 fn command_hints_wrap_without_changing_literal_review_or_decisions() {
     // Synthetic text only: never approve the example.
