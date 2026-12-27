@@ -437,3 +437,85 @@ fn missing_paths_and_invalid_branch_names_have_actionable_messages() {
     };
     assert!(branches.lines().any(|line| line == "* deep-test"));
 }
+#[test]
+fn private_files_are_never_copied_into_a_checkpoint() {
+    let f = Fixture::new();
+    let r = &f.root;
+    fs::create_dir(r.join("plans")).unwrap();
+    for name in ["plans/a.txt", "notes.txt"] {
+        fs::write(r.join(name), "hush before\n").unwrap();
+    }
+    run(r, &["add", "--", "plans", "notes.txt"]).unwrap();
+    fs::write(r.join(".moltignore"), "/Plans\nnotes.txt\n").unwrap();
+    let copies = || {
+        fs::read_dir(&f.vault)
+            .unwrap()
+            .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect::<String>()
+    };
+    let capture = f.capture();
+    assert!(copies().contains("one") && !copies().contains("hush"));
+    for name in ["plans/a.txt", "notes.txt", "text.txt"] {
+        fs::write(r.join(name), "hush after\n").unwrap();
+    }
+    capture.finish().unwrap();
+    let points = checkpoints::load(r, &f.vault).unwrap();
+    let paths = points[0].files.iter().map(|c| c.path.as_path());
+    assert_eq!(paths.collect::<Vec<_>>(), [Path::new("text.txt")]);
+    assert_eq!(copies().matches("hush").count(), 1);
+    // A list that cannot be used stops the command, not the protection.
+    fs::write(r.join(".moltignore"), "notes.txt\n!notes.txt\n").unwrap();
+    let failed = Capture::begin(r, &f.vault, "broken".into(), &AtomicBool::new(false));
+    assert!(failed.is_err_and(|e| e.starts_with(".moltignore, line 2: ")));
+    assert!(!copies().contains("broken"));
+}
+#[test]
+fn marking_a_file_changes_only_the_list_and_refuses_an_unusable_one() {
+    let f = Fixture::new();
+    let r = &f.root;
+    let list = r.join(".moltignore");
+    let mark = |path: &str, folder, private| {
+        Action::Private(Mark {
+            path: path.into(),
+            folder,
+            private,
+            back: View::Changes,
+        })
+        .apply(r, None)
+        .map(|_| ())
+    };
+    mark("text.txt", false, true).unwrap();
+    let text = fs::read_to_string(&list).unwrap();
+    assert!(text.starts_with("# ") && text.ends_with("\n/text.txt\n"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Readable like any project file, then left as the person set it.
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&list), mode(&r.join("text.txt")));
+        fs::set_permissions(&list, fs::Permissions::from_mode(0o600)).unwrap();
+        mark("plans", true, true).unwrap();
+        assert_eq!(mode(&list), 0o600);
+        mark("plans", true, false).unwrap();
+    }
+    assert_eq!(fs::read_to_string(&list).unwrap(), text);
+    let private = files::Private::load(r).unwrap();
+    assert!(private.listed(Path::new("text.txt")));
+    mark("text.txt", false, false).unwrap();
+    assert!(!fs::read_to_string(&list).unwrap().contains("text"));
+    fs::write(&list, "?.txt\n").unwrap();
+    assert!(mark("text.txt", false, true).is_err());
+    assert_eq!(fs::read_to_string(&list).unwrap(), "?.txt\n");
+    #[cfg(unix)]
+    {
+        let outside = f.vault.join("list");
+        fs::write(&outside, "a.txt\n").unwrap();
+        fs::remove_file(&list).unwrap();
+        std::os::unix::fs::symlink(&outside, &list).unwrap();
+        assert!(mark("text.txt", false, true).is_err());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "a.txt\n");
+    }
+    // Nothing is left behind, and Git sees no other change.
+    let status = run(r, &["status", "--porcelain"]).unwrap();
+    assert_eq!(status, "?? .moltignore\n");
+}

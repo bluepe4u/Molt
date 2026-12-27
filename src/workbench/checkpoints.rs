@@ -248,6 +248,7 @@ impl Capture {
         repository(root)?;
         let file = location(root, store)?;
         journal(root, &file)?;
+        let private = crate::files::Private::load(root)?;
         let pending = file.with_extension("pending.json");
         if pending.try_exists().map_err(fail)? {
             return Err(
@@ -276,7 +277,7 @@ impl Capture {
                 return Err("Resolve conflicts before capturing a checkpoint.".into());
             }
             let path = PathBuf::from(name);
-            if !entry.starts_with("100") || !eligible(&path) {
+            if !entry.starts_with("100") || !eligible(&path) || private.covers(&path) {
                 skipped += 1;
                 continue;
             }

@@ -1,5 +1,5 @@
 //! The native Git subset has no free-form argv, repository discovery or shell.
-use super::{LIMIT, checked, linked, number, read};
+use super::{LIMIT, Private, checked, linked, number, read};
 use crate::{process::capture, provider::executable};
 use std::{
     fs,
@@ -32,6 +32,7 @@ fn revision(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_./-".contains(&c))
 }
 
+const NAMES: usize = 1024 * 1024;
 const UNSAFE: &str = "Native Git reads require a self-contained repository at the project root without links, includes or process filters.";
 
 // Git can open files independently of the host. Refuse redirected metadata,
@@ -123,8 +124,76 @@ impl Query {
             _ => return None,
         }))
     }
-    pub(super) fn run(self, root: &Path, stop: &AtomicBool) -> Result<String, String> {
+    pub(super) fn run(
+        self,
+        root: &Path,
+        private: &Private,
+        stop: &AtomicBool,
+    ) -> Result<String, String> {
         repository(root, stop)?;
+        let mut exclude = Vec::new();
+        if !matches!(self.0, Kind::Log(_) | Kind::Branches { .. }) {
+            // Exclude before diffing, including cached/deleted files and parents.
+            for pattern in std::iter::once(".*").chain(super::SENSITIVE.iter().copied()) {
+                let spec = format!(":(exclude,glob,icase)**/{pattern}");
+                exclude.push(format!("{spec}/**"));
+                exclude.push(spec);
+            }
+            exclude.extend(private.pathspecs());
+            if private.beyond_ascii() {
+                let names = self.names(root, &exclude, stop)?;
+                for name in names.into_iter().filter(|n| private.covers(Path::new(n))) {
+                    exclude.push(format!(":(exclude,literal){name}"));
+                }
+            }
+        }
+        let out = capture(
+            self.command(root, &exclude, false)?,
+            None,
+            LIMIT,
+            Duration::from_secs(10),
+            stop,
+        )
+        .map_err(|e| e.to_string())?;
+        if !out.status.success() || out.stdout.contains('\0') {
+            return Err("Native Git read unavailable.".into());
+        }
+        Ok(out.stdout)
+    }
+    // Git ignores case and Unicode form only for ASCII, so `планы.txt` would miss
+    // `Планы.txt`. Ask it for the names first and match those here instead.
+    fn names(
+        &self,
+        root: &Path,
+        exclude: &[String],
+        stop: &AtomicBool,
+    ) -> Result<Vec<String>, String> {
+        const FAILED: &str = "Native Git read unavailable: cannot check private names.";
+        let out = capture(
+            self.command(root, exclude, true)?,
+            None,
+            NAMES,
+            Duration::from_secs(10),
+            stop,
+        )
+        .map_err(|e| e.to_string())?;
+        let text = &out.stdout;
+        if !out.status.success()
+            || text.contains('\u{fffd}')
+            || !(text.is_empty() || text.ends_with('\0'))
+        {
+            return Err(FAILED.into());
+        }
+        text.split_terminator('\0')
+            .map(|row| match self.0 {
+                Kind::Status { .. } => row.get(3..),
+                _ => row.splitn(3, '\t').nth(2),
+            })
+            .map(|name| name.map(str::to_owned).ok_or_else(|| FAILED.into()))
+            .collect()
+    }
+    /// `names` lists the same files, one NUL-terminated row each, without contents.
+    fn command(&self, root: &Path, exclude: &[String], names: bool) -> Result<Command, String> {
         let mut cmd = Command::new(executable("git")?);
         let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
         cmd.current_dir(root)
@@ -158,7 +227,6 @@ impl Query {
         for key in ["core.attributesFile", "core.excludesFile", "mailmap.file"] {
             cmd.arg("-c").arg(format!("{key}={null}"));
         }
-        let paths = !matches!(self.0, Kind::Log(_) | Kind::Branches { .. });
         let branch_query = matches!(self.0, Kind::Branches { .. });
         // status has no diff drivers and rejects diff-only flags.
         const DIFF: [&str; 3] = ["--no-ext-diff", "--no-textconv", "--ignore-submodules=all"];
@@ -171,19 +239,21 @@ impl Query {
                 }
             }
             Kind::Status { branch } => {
-                cmd.args([
-                    "status",
-                    "--short",
-                    "--ignore-submodules=all",
-                    "--no-renames",
-                ]);
-                if branch {
+                cmd.args(["status", "--ignore-submodules=all", "--no-renames"]);
+                cmd.args(if names {
+                    &["--porcelain", "-z"][..]
+                } else {
+                    &["--short"]
+                });
+                if branch && !names {
                     cmd.arg("--branch");
                 }
             }
             Kind::Diff { stat, cached } => {
                 cmd.arg("diff").args(DIFF).arg("--no-renames");
-                if stat {
+                if names {
+                    cmd.args(["--numstat", "-z"]);
+                } else if stat {
                     cmd.arg("--stat");
                 }
                 if cached {
@@ -196,14 +266,14 @@ impl Query {
                     .args(DIFF)
                     .arg("--no-notes");
             }
-            Kind::Show(rev) => {
-                cmd.args([
-                    "show",
-                    "--stat",
-                    "--format=medium",
-                    "--no-notes",
-                    "--no-renames",
-                ])
+            Kind::Show(ref rev) => {
+                cmd.args(["show", "--no-notes", "--no-renames"]);
+                cmd.args(if names {
+                    // Unlike a plain name list, this follows --stat for merges.
+                    &["--numstat", "-z", "--format="][..]
+                } else {
+                    &["--stat", "--format=medium"]
+                })
                 .args(DIFF)
                 .arg(format!("{rev}^{{commit}}"));
             }
@@ -211,18 +281,7 @@ impl Query {
         if !branch_query {
             cmd.arg("--");
         }
-        if paths {
-            // Exclude before diffing, including cached/deleted files and parents.
-            for pattern in std::iter::once(".*").chain(super::SENSITIVE.iter().copied()) {
-                let exclude = format!(":(exclude,glob,icase)**/{pattern}");
-                cmd.arg(&exclude).arg(format!("{exclude}/**"));
-            }
-        }
-        let out =
-            capture(cmd, None, LIMIT, Duration::from_secs(10), stop).map_err(|e| e.to_string())?;
-        if !out.status.success() || out.stdout.contains('\0') {
-            return Err("Native Git read unavailable.".into());
-        }
-        Ok(out.stdout)
+        cmd.args(exclude);
+        Ok(cmd)
     }
 }
