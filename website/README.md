@@ -41,7 +41,7 @@ The size is **not** measured from the instrumented test renderer. On 2026-12-19 
 
 ## Provider guide
 
-`#providers` shows setup instructions for a subscription CLI, local Ollama, direct HTTPS or a loopback gateway. Selection only switches local panels. Never accept credentials, perform connection tests or initiate sign-in here. Keep instructions consistent with the default branch’s [model setup](https://github.com/bluepe4u/Molt#connect-a-model). Without JavaScript, all four paths remain readable.
+`#providers` shows setup instructions for a subscription, local Ollama, direct HTTPS or a loopback gateway. Selection only switches local panels. Never accept credentials, perform connection tests or initiate sign-in here. Keep instructions consistent with the default branch’s [model setup](https://github.com/bluepe4u/Molt#connect-a-model). Without JavaScript, all four paths remain readable.
 
 ## Local development
 
