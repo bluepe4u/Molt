@@ -23,14 +23,28 @@ app=""; wid=""
 cleanup() { kill $app "$wm" 2>/dev/null || true; rm -rf "$tmp"; }
 trap cleanup EXIT
 
+window_size() {
+  xdotool getwindowgeometry --shell "$wid" | awk -F= '/^WIDTH=/{w=$2} /^HEIGHT=/{h=$2} END{print w "x" h}'
+}
+
+check_visible() {
+  local size visible
+  # -screen clips the client rectangle to the root window. Compare that intersection with
+  # the full client size, since some xdotool versions count the frame offset twice.
+  size=$(window_size) && visible=$(import -window "$wid" -screen -silent -format '%wx%h' info:) || {
+    echo "FAIL could not measure the window on screen"; exit 1
+  }
+  [ "$visible" = "$size" ] || { echo "FAIL only $visible of the $size window is on screen"; exit 1; }
+}
+
 resize() {
   local want=$1 got=""
   [[ "$want" =~ ^[0-9]+x[0-9]+$ ]] || { echo "FAIL not a size: $want"; exit 2; }
   [ "${want%x*}" -le 1280 ] && [ "${want#*x}" -le 840 ] || { echo "FAIL $want exceeds the 1280x840 window limit"; exit 2; }
   xdotool windowsize "$wid" "${want%x*}" "${want#*x}"
   for _ in $(seq 20); do
-    got=$(xdotool getwindowgeometry --shell "$wid" | awk -F= '/^WIDTH=/{w=$2} /^HEIGHT=/{h=$2} END{print w "x" h}')
-    [ "$got" = "$want" ] && return
+    got=$(window_size)
+    if [ "$got" = "$want" ]; then check_visible; return; fi
     sleep 0.25
   done
   echo "FAIL the window is $got, not $want"; exit 1
@@ -48,6 +62,7 @@ open_window() {
   xdotool windowmove "$wid" 0 0 windowfocus --sync "$wid"
   resize 1280x840
   sleep 3
+  check_visible
 }
 
 close_window() {
@@ -73,7 +88,7 @@ for step in "$@"; do
     wait:*) sleep "$value" ;;
     resize:*) resize "$value" ;;
     restart) close_window; open_window ;;
-    shot:*) import -window root "$out/$value.png"; echo "shot $out/$value.png" ;;
+    shot:*) check_visible; import -window root "$out/$value.png"; echo "shot $out/$value.png" ;;
     *) echo "FAIL unknown step: $step"; exit 2 ;;
   esac
   sleep 0.5
