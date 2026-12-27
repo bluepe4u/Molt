@@ -42,5 +42,15 @@ jobs:
           if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
             choco install innosetup --version=6.4.3 --yes --no-progress
           }
+      # Same software OpenGL build as the Windows measurements in docs/performance.md.
+      - name: Prepare software OpenGL for the hosted Windows display
+        if: runner.os == 'Windows'
+        run: |
+          New-Item -ItemType Directory -Force target/mesa | Out-Null
+          Invoke-WebRequest https://github.com/pal1000/mesa-dist-win/releases/download/26.3.2/mesa3d-26.3.2-release-msvc.7z -OutFile target/mesa.7z
+          if ((Get-FileHash target/mesa.7z).Hash -ne 'c84f03ab5732298821e9d72c9d459f5301a1f1a98ce9a195f0e5fabfc8056d08') {
+            throw 'Wrong Mesa digest'
+          }
+          7z e target/mesa.7z 'x64/*.dll' -otarget/mesa -y
       - name: Upgrade and roll back using 0.7 packaged with today's recipe
         run: python -u scripts/test-installed-upgrade.py
