@@ -72,6 +72,7 @@ fn a_command_cannot_open_change_or_remove_private_files() {
             r#"cat open.txt; echo written > new.txt; cat new.txt
             cat sub/Notes.txt; cat link; bash -c 'cat "$PWD/sub/Notes.txt"'; cat < sub/Notes.txt
             ls sub/plans; cat sub/plans/deep/a.md; cp -R sub copy; cat copy/Notes.txt copy/plans/deep/a.md
+            chmod -R 700 copy; rm -rf copy
             echo x > sub/Notes.txt; echo x >> sub/plans/deep/a.md; echo x > sub/plans/new
             chmod 777 sub/Notes.txt sub/plans; cat sub/Notes.txt
             rm -rf sub/Notes.txt sub/plans; mv sub/Notes.txt moved; mv sub/plans moved2
@@ -144,6 +145,51 @@ fn a_private_link_protects_what_it_leads_to() {
     assert!(!out.contains("hush") && out.contains(NOTE), "{out}");
 }
 
+#[test]
+fn a_task_worktree_cannot_reach_the_private_files_of_its_main_checkout() {
+    if !supported() {
+        return;
+    }
+    let (main, tasks) = (project(), tempfile::tempdir().unwrap());
+    let git = |args: &[&str]| {
+        let mut cmd = std::process::Command::new("git");
+        // This process may itself run inside a shell with its own Git settings.
+        for (key, _) in std::env::vars().filter(|(key, _)| key.starts_with("GIT_")) {
+            cmd.env_remove(key);
+        }
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        let out = cmd.args(who).args(args).current_dir(main.path()).output();
+        assert!(out.unwrap().status.success(), "{args:?}");
+    };
+    let task = tasks.path().join("task");
+    git(&["init", "-q"]);
+    git(&["add", "open.txt"]);
+    git(&["commit", "-qm", "one"]);
+    git(&["worktree", "add", "-q", task.to_str().unwrap()]);
+    let root = main.path().canonicalize().unwrap();
+    let script = format!(
+        "cat open.txt; cd '{}'; cat sub/Notes.txt sub/plans/deep/a.md; rm .moltignore; exit 3",
+        root.display()
+    );
+    let out = run(&task, &script);
+    assert!(out.contains("open-text") && !out.contains("hush"), "{out}");
+    untouched(main.path());
+}
+
+#[test]
+fn nothing_is_left_on_the_disk_afterwards() {
+    if !supported() {
+        return;
+    }
+    let root = project();
+    let out = run(root.path(), "echo \"at=$MOLT_TRANSCRIPT\"; ls sub/plans");
+    let at = out.split("at=").nth(1).unwrap().lines().next().unwrap();
+    assert!(at.ends_with("transcript.json"));
+    // Root can remove any folder, so only an ordinary user proves this.
+    assert!(!Path::new(at).parent().unwrap().exists());
+    untouched(root.path());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn another_namespace_or_process_is_no_way_around() {
@@ -161,7 +207,8 @@ fn another_namespace_or_process_is_no_way_around() {
             nsenter -t {id} -U -m cat '{file}'
             unshare -Urm bash -c "umount '{file}'; umount -l '{file}'; mount -o remount,bind,rw '{file}'
               chmod 600 '{file}'; cat '{file}'; mkdir m; mount --bind sub m; cat m/Notes.txt
-              mount --rbind sub m; cat m/Notes.txt"
+              mount --rbind sub m; cat m/Notes.txt m/plans/deep/a.md; umount -l '{file}/../plans'
+              mount -o remount,rw,mode=777 '{file}/../plans'; cat sub/plans/deep/a.md"
             grep CapEff /proc/self/status; exit 3"#
         ),
     );
@@ -182,9 +229,13 @@ fn another_name_for_the_same_file_is_no_way_around() {
             r#"cat SUB/NOTES.TXT; cat '/System/Volumes/Data{file}'
             cat "/.vol/$(stat -f %d/%i '{file}')"; cp -c '{file}' clone; cat clone
             exec 9< '{file}'; cat <&9; cat /dev/fd/9; /usr/bin/python3 -c "print(open('{file}').read())"
-            sandbox-exec -p '(version 1)(allow default)' cat '{file}'; exit 3"#
+            sandbox-exec -p '(version 1)(allow default)' cat '{file}'
+            launchctl submit -l molt.test.$$ -- /bin/sh -c "cat '{file}' > '$PWD/leak'"; sleep 1
+            cat leak; launchctl remove molt.test.$$; ps -o comm= -p $$ && echo ps-works; exit 3"#
         ),
     );
+    // Build scripts and the model look for processes all the time.
+    assert!(out.contains("ps-works"), "{out}");
     assert!(!out.contains("hush"), "{out}");
     untouched(root.path());
 }

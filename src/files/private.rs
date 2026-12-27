@@ -307,7 +307,7 @@ fn own(root: &Path) -> Result<Vec<Rule>, String> {
 }
 // A task worktree starts from a commit, so a list that was never committed is
 // missing there. The checkout it came from still has it.
-fn main_checkout(root: &Path) -> Option<PathBuf> {
+pub(crate) fn main_checkout(root: &Path) -> Option<PathBuf> {
     let link = read(root, Path::new(".git"), LIMIT).ok()?;
     let link = root.join(link.trim_end().strip_prefix("gitdir: ")?);
     let trees = link.parent()?;
@@ -428,11 +428,6 @@ impl Private {
                     .collect::<Vec<_>>();
                 if deeper.iter().any(|(_, at)| at.last() == Some(&true)) {
                     match entry.path().canonicalize() {
-                        Ok(real) if root.starts_with(&real) => {
-                            return Err(format!(
-                                "A private link in {LIST} leads to a folder that holds this project."
-                            ));
-                        }
                         Ok(real) => found.push(real),
                         // A link that leads nowhere, or a file that is already gone.
                         Err(e) if e.kind() == ErrorKind::NotFound => (),
@@ -509,29 +504,17 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_private_link_stands_for_its_target_but_never_for_the_project() {
+    fn a_private_link_stands_for_its_target() {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().canonicalize().unwrap();
         let root = base.join("project");
         fs::create_dir_all(root.join("shut/in")).unwrap();
         fs::create_dir(base.join("away")).unwrap();
-        for (to, name) in [
-            ("../away", "docs"),
-            ("missing", "gone"),
-            (".", "self"),
-            ("/", "all"),
-        ] {
+        for (to, name) in [("../away", "docs"), ("missing", "gone")] {
             symlink(to, root.join(name)).unwrap();
         }
         assert_eq!(present(&root, "docs\ngone\n").unwrap(), [base.join("away")]);
-        for list in ["self", "all"] {
-            assert!(
-                present(&root, list)
-                    .unwrap_err()
-                    .contains("holds this project")
-            );
-        }
         // A link that is not private is not followed.
         assert!(present(&root, "in/none").unwrap().is_empty());
         // Root can search every folder, so this part needs an ordinary user.

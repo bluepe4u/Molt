@@ -2,6 +2,7 @@
 mod git;
 mod plan;
 mod private;
+pub(crate) use private::main_checkout;
 pub use private::{LIST, Private, entry as private_entry};
 use std::{
     fs,

@@ -4,7 +4,7 @@
 //! namespace on Linux, `sandbox-exec` on macOS. Windows has nothing comparable.
 //! It covers those paths only. It is not a sandbox for the rest of the computer,
 //! and a program that already runs outside it can still open the files.
-use crate::files::Private;
+use crate::files::{LIST, Private, main_checkout};
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -35,10 +35,22 @@ impl Confine {
             _ if !available() => return Ok(None),
             rules => rules?,
         };
-        let private = rules.present(root, stop)?;
+        let mut private = rules.present(root, stop)?;
+        // A task worktree has no copy of an uncommitted file, but a command there
+        // can reach the one in the main checkout.
+        if let Some(main) = main_checkout(root) {
+            private.extend(Private::load(&main)?.present(&main, stop)?);
+            private.sort();
+            private.dedup_by(|path, folder| path.starts_with(folder));
+        }
+        if private.iter().any(|path| root.starts_with(path)) {
+            return Err(format!(
+                "A private path in {LIST} is or leads to a folder that holds this project."
+            ));
+        }
         if private.len() > MOST {
             return Err(format!(
-                "More than {MOST} private files. List their folders instead."
+                "More than {MOST} private paths. List their folders instead."
             ));
         }
         let mut lists = Private::lists(root);
@@ -124,6 +136,10 @@ mod system {
     pub const WAYS: &[usize] = &[1];
     pub fn wrap(confine: &Confine, cmd: Command, _: &Path, _: usize) -> std::io::Result<Command> {
         let mut rules = String::from("(version 1)(allow default)");
+        // The system starts no program with extra rights in here. These two only
+        // list processes and never open a file they are given, so they stay out.
+        rules += "(allow process-exec* (with no-sandbox) \
+                  (literal \"/bin/ps\") (literal \"/usr/bin/top\"))";
         let mut names: Vec<OsString> = Vec::new();
         // Paths go in as parameters, so no name can be read as a rule.
         let mut rule = |deny: &str, kind: &str, path: &Path| {
@@ -168,13 +184,9 @@ mod system {
     use super::*;
     use std::{
         ffi::{CStr, CString},
-        fs::{self, OpenOptions, Permissions},
+        fs::OpenOptions,
         io::{Error, Result},
-        os::unix::{
-            ffi::OsStrExt,
-            fs::{OpenOptionsExt, PermissionsExt},
-            process::CommandExt,
-        },
+        os::unix::{ffi::OsStrExt, fs::OpenOptionsExt, process::CommandExt},
         ptr::null,
     };
 
@@ -193,27 +205,22 @@ mod system {
         scratch: &Path,
         way: usize,
     ) -> Result<Command> {
-        let (file, folder) = (scratch.join("private-file"), scratch.join("private-folder"));
-        for blank in [&file, &folder] {
-            if !blank.exists() {
-                if blank == &file {
-                    OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .mode(0o600)
-                        .open(blank)?;
-                } else {
-                    fs::create_dir(blank)?;
-                }
-                fs::set_permissions(blank, Permissions::from_mode(0o000))?;
-            }
-        }
+        let blank = scratch.join("private-file");
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o000)
+            .open(&blank)?;
         if way != DIRECT {
             let mut outer = Command::new("/usr/bin/bwrap");
             outer.args(["--cap-drop", "ALL", "--dev-bind", "/", "/"]);
             for path in &confine.private {
-                let blank = if path.is_dir() { &folder } else { &file };
-                outer.arg("--ro-bind").args([blank, path]);
+                if path.is_dir() {
+                    outer.args(["--perms", "0000", "--tmpfs"]).arg(path);
+                    outer.arg("--remount-ro").arg(path);
+                } else {
+                    outer.arg("--ro-bind").args([&blank, path]);
+                }
             }
             for list in &confine.lists {
                 outer.arg("--ro-bind").args([list, list]);
@@ -227,11 +234,11 @@ mod system {
         let name = |path: &Path| CString::new(path.as_os_str().as_bytes()).map_err(Error::other);
         let mut covers = Vec::new();
         for path in &confine.private {
-            let blank = if path.is_dir() { &folder } else { &file };
-            covers.push((name(blank)?, name(path)?));
+            let from = (!path.is_dir()).then(|| name(&blank)).transpose()?;
+            covers.push((from, name(path)?));
         }
         for list in &confine.lists {
-            covers.push((name(list)?, name(list)?));
+            covers.push((Some(name(list)?), name(list)?));
         }
         // SAFETY: plain system calls without arguments.
         let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
@@ -255,7 +262,7 @@ mod system {
             Ok(result)
         }
     }
-    fn enter(maps: &[(&CStr, String)], covers: &[(CString, CString)]) -> Result<()> {
+    fn enter(maps: &[(&CStr, String)], covers: &[(Option<CString>, CString)]) -> Result<()> {
         // SAFETY: system calls on valid, NUL-terminated strings that outlive them.
         unsafe {
             let root = libc::geteuid() == 0;
@@ -268,8 +275,15 @@ mod system {
                 written?;
             }
             for (from, to) in covers {
-                let bind = libc::MS_BIND;
-                done(libc::mount(from.as_ptr(), to.as_ptr(), null(), bind, null()).into())?;
+                let to = to.as_ptr();
+                // Without a file to show, this is a folder: an empty one in memory.
+                let Some(from) = from else {
+                    let (kind, mode) = (c"tmpfs".as_ptr(), c"mode=000".as_ptr());
+                    let locked = libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV;
+                    done(libc::mount(kind, to, kind, locked, mode.cast()).into())?;
+                    continue;
+                };
+                done(libc::mount(from.as_ptr(), to, null(), libc::MS_BIND, null()).into())?;
                 let read_only = libc::mount_attr {
                     attr_set: libc::MOUNT_ATTR_RDONLY,
                     attr_clr: 0,
@@ -279,7 +293,7 @@ mod system {
                 done(libc::syscall(
                     libc::SYS_mount_setattr,
                     libc::AT_FDCWD,
-                    to.as_ptr(),
+                    to,
                     0,
                     &read_only,
                     size_of::<libc::mount_attr>(),
