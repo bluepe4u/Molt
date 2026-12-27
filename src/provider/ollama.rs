@@ -20,7 +20,7 @@ fn tool(max_s: u64) -> Value {
 
 fn body(model: &Model, input: &Input) -> Value {
     let mut messages = vec![json!({"role":"system","content":RUNTIME})];
-    if let Some(text) = &input.project_instructions {
+    if let Some(text) = input.opening() {
         messages.push(json!({"role":"user","content":text}));
     }
     // Tool results are data. Never promote an editable role into a system message.

@@ -539,7 +539,7 @@ fn wait_for(w: &mut Window, label: &str) {
     }
 }
 #[test]
-fn context_page_says_whether_project_instructions_are_sent() {
+fn context_page_says_what_is_sent_about_the_project() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let file = root.join("AGENTS.md");
@@ -559,8 +559,18 @@ fn context_page_says_whether_project_instructions_are_sent() {
     std::fs::write(&file, "Run `make check`.").unwrap();
     open(&mut w);
     wait_for(&mut w, "17 bytes");
+    wait_for(&mut w, "System, common tools and top-level names.");
     inspect_input(&mut w);
     wait_for(&mut w, "Run `make check`.");
+    // The exact text, with the file that is there now.
+    wait_for(&mut w, "[Molt project snapshot]");
+    wait_for(&mut w, "Top level (no .git): AGENTS.md");
+    // A list Molt cannot use holds both back and names the line to fix.
+    let list = file.with_file_name(".moltignore");
+    std::fs::write(&list, "!AGENTS.md\n").unwrap();
+    open(&mut w);
+    wait_for(&mut w, "Names were left out. .moltignore, line 1");
+    std::fs::remove_file(&list).unwrap();
     std::fs::write(&file, [0xff]).unwrap();
     open(&mut w);
     wait_for(&mut w, "Cannot read as UTF-8 text");
@@ -576,7 +586,7 @@ fn context_page_says_whether_project_instructions_are_sent() {
     wait_for(&mut w, "17 bytes");
     w.app.chats[0].session.policy = crate::Policy::ChatOnly;
     open(&mut w);
-    wait_for(&mut w, "Chat only sends no project files.");
+    wait_for(&mut w, "Chat only sends nothing about the project.");
     assert!(w.app.workers.is_empty() && w.app.session().history.is_empty());
 }
 

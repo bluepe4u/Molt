@@ -27,7 +27,7 @@ pub(crate) struct Overlay {
     pub(super) models: setup::ModelPage,
     pub(super) focus_model_choice: bool,
     pub(super) data: Option<super::settings::DataAction>,
-    pub(super) instructions: super::settings::ProjectFile,
+    pub(super) project: super::settings::ProjectView,
 }
 impl Overlay {
     pub(crate) fn shutdown(&mut self) {
@@ -334,8 +334,8 @@ impl Molt {
             }
             _ => None,
         };
-        if session.sends_instructions(self.prefs.share_reads) {
-            ui.weak("Includes the project’s AGENTS.md if there is one.");
+        if session.sends_project(self.prefs.share_reads) {
+            ui.weak("Includes a short project snapshot, and AGENTS.md if there is one.");
         }
         match check.policy {
             Policy::FullAccess => {

@@ -2,7 +2,7 @@ use super::controls::*;
 use super::panels::{item, segments};
 use super::setup::ModelPage;
 use super::*;
-use crate::agent::{Details, Instructions, Limits, Meter};
+use crate::agent::{Details, Limits, Meter, Project, Session};
 use crate::provider::{Gateway, Protocol, Provider};
 use std::{
     collections::BTreeMap,
@@ -79,17 +79,18 @@ fn estimate_label(d: &Details) -> String {
     }
 }
 
-/// The project's AGENTS.md as the next request would carry it. Read off the drawing
-/// thread each time the Context page opens, and forgotten when it closes.
+/// The project snapshot and AGENTS.md as the next request would carry them. Read off the
+/// drawing thread each time the Context page opens, and forgotten when it closes.
 #[derive(Default)]
-pub(super) struct ProjectFile {
+pub(super) struct ProjectView {
     root: PathBuf,
-    rx: Option<mpsc::Receiver<Option<Instructions>>>,
-    found: Option<Option<Instructions>>,
+    rx: Option<mpsc::Receiver<Project>>,
+    found: Option<Project>,
 }
-impl ProjectFile {
+impl ProjectView {
     /// `None` while the read is still running.
-    fn get(&mut self, ctx: &eframe::egui::Context, root: &Path) -> Option<Option<&Instructions>> {
+    fn get(&mut self, ctx: &eframe::egui::Context, session: &Session) -> Option<&Project> {
+        let root = session.cwd();
         if self.root != root {
             let (tx, rx) = mpsc::channel();
             *self = Self {
@@ -97,9 +98,9 @@ impl ProjectFile {
                 rx: Some(rx),
                 found: None,
             };
-            let (root, ctx) = (root.to_owned(), ctx.clone());
+            let (read, ctx) = (session.project(), ctx.clone());
             std::thread::spawn(move || {
-                let _ = tx.send(Instructions::read(&root));
+                let _ = tx.send(read());
                 ctx.request_repaint();
             });
         }
@@ -109,7 +110,7 @@ impl ProjectFile {
             self.rx = None;
             self.found = Some(found);
         }
-        self.found.as_ref().map(Option::as_ref)
+        self.found.as_ref()
     }
 }
 
@@ -527,7 +528,7 @@ impl Molt {
             setting(
                 ui,
                 "Share project reads automatically",
-                "Send AGENTS.md. Share supported reads in Manual, and in Auto when no boundaries are set. Applies to new turns.",
+                "Send AGENTS.md and a short project snapshot. Share supported reads in Manual, and in Auto when no boundaries are set. Applies to new turns.",
                 |ui| {
                     switch(
                         ui,
@@ -859,16 +860,14 @@ impl Molt {
     fn context_settings(&mut self, ui: &mut Ui) {
         let running = self.running(self.active);
         let session = &self.chats[&self.active].session;
-        // Commands can change the file, so read it again after a turn.
+        // Commands can change the project, so read it again after a turn.
         if running {
-            self.overlay.instructions = Default::default();
+            self.overlay.project = Default::default();
         }
-        let sends = session.sends_instructions(self.prefs.share_reads);
-        let file = if sends && !running {
-            self.overlay.instructions.get(ui.ctx(), session.cwd())
-        } else {
-            Some(None)
-        };
+        let sends = session.sends_project(self.prefs.share_reads);
+        let project = (sends && !running)
+            .then(|| self.overlay.project.get(ui.ctx(), session))
+            .flatten();
         let draft = self.chats[&self.active].message();
         let chat_only = session.policy == crate::Policy::ChatOnly;
         section(ui, "Current conversation");
@@ -893,20 +892,33 @@ impl Molt {
                     ui.label(count(session.history.len(), "entry", "entries"));
                 },
             );
-            let (state, note) = match file {
-                _ if chat_only => ("Not sent", "Chat only sends no project files."),
-                _ if !sends => (
+            let held = if chat_only {
+                Some(("Not sent", "Chat only sends nothing about the project."))
+            } else if !sends {
+                Some((
                     "Off",
-                    "Share project reads automatically is off in General, so AGENTS.md is not sent.",
-                ),
+                    "Share project reads automatically is off in General.",
+                ))
+            } else {
+                None
+            };
+            let (state, note) = held.unwrap_or(match project {
+                _ if running => ("On", "Taken once per chat and sent with every model call."),
+                None => ("Reading…", ""),
+                Some(found) => (&found.snapshot.label, &found.snapshot.detail),
+            });
+            setting(ui, "Project snapshot", note, |ui| {
+                ui.label(state);
+            });
+            let (state, note) = held.unwrap_or(match project.map(|p| &p.instructions) {
                 _ if running => ("On", "Molt reads AGENTS.md again for every model call."),
                 None => ("Reading…", ""),
                 Some(None) => (
                     "None",
                     "Molt sends AGENTS.md from the project folder when there is one.",
                 ),
-                Some(Some(found)) => (found.label.as_str(), found.detail.as_str()),
-            };
+                Some(Some(found)) => (&found.label, &found.detail),
+            });
             setting(ui, "Project instructions", note, |ui| {
                 ui.label(state);
             });
@@ -923,7 +935,7 @@ impl Molt {
         ui.weak(if chat_only {
             "Includes the current Chat only exchange, runtime details and draft. No project path or attachments. Nothing is sent."
         } else if sends {
-            "Includes any AGENTS.md, the working transcript, runtime details, draft and attached text. Provider formatting and system instructions are separate. Nothing is sent."
+            "Includes the project snapshot, any AGENTS.md, the working transcript, runtime details, draft and attached text. Provider formatting and system instructions are separate. Nothing is sent."
         } else {
             "Includes the working transcript, runtime details, draft and attached text. Provider formatting and system instructions are separate. Nothing is sent."
         });
@@ -940,15 +952,15 @@ impl Molt {
         CollapsingHeader::new("Inspect input")
             .id_salt(("inspect-input", self.active))
             .show(ui, |ui| {
-                let Some(instructions) = file else {
-                    Feedback::Loading.show(ui, "Reading AGENTS.md…");
+                if sends && project.is_none() {
+                    Feedback::Loading.show(ui, "Reading the project…");
                     return;
-                };
+                }
                 match session.preview_with_limits(
                     &draft,
                     self.prefs.share_reads,
                     self.prefs.turn_budgets.limits(session),
-                    instructions,
+                    project,
                 ) {
                     Ok(body) => {
                         if ui.button("Copy input").clicked() {

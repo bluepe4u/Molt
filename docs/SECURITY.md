@@ -38,6 +38,7 @@ One developer, on their own computer, with their own provider account, in folder
 - **Routes.** No redirects, proxies, automatic retries or billing fallback. A started chat stays on its connection.
 - **Native reads.** Bounded, inside the project, no links, sensitive names and the person’s private paths excluded. A private list that cannot be read stops them. They never become a way around the shell review.
 - **Project instructions.** The root `AGENTS.md` is read under the same rules and sent with each request, unless the chat is Chat only or the person turned sharing off. It is untrusted text: it cannot approve a command, change a mode or reach the Auto reviewer.
+- **Project snapshot.** It goes out only when `AGENTS.md` would, and has no authority either. It holds the operating system, which of a fixed list of tools are on `PATH`, and top-level names under the native read rules, checked against the private list again for each request. Molt opens no file for it apart from that list, runs nothing, and never puts the paths of tools in it.
 - **Failure.** Every unclear state fails closed: nothing runs and nothing is sent. One case is clear rather than unclear: a complete, valid reply whose script or timeout breaks a stated limit. That script never becomes a proposal, so it cannot be approved, reviewed or run, but the model is told which limit it broke and may try again within the same turn budget. Three such refusals in a row end the turn.
 
 ## Risks accepted today

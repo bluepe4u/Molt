@@ -105,7 +105,7 @@ Prefer to start without commands? Choose **Plan**, attach a short text file with
 
 ## The independent harness
 
-Molt owns the loop, not the window or the model provider. It sends the working conversation, [the project’s `AGENTS.md`](#project-instructions) if there is one, a [short runtime description](src/prompt.txt) and a short status line: mode, folder, context size, calls left and any dollar budget. Token totals, prices and elapsed time are shown to you, not sent to the model. The model either answers or proposes one shell script. Molt validates each proposal and applies the [selected mode](#command-approvals). Supported native reads can return results without a shell. Full access runs validated scripts directly. Manual and Auto require a decision for each script. There is no built-in planning strategy or automatic summarizer.
+Molt owns the loop, not the window or the model provider. It sends the working conversation, [a short project snapshot](#project-snapshot), [the project’s `AGENTS.md`](#project-instructions) if there is one, a [short runtime description](src/prompt.txt) and a short status line: mode, folder, context size, calls left and any dollar budget. Token totals, prices and elapsed time are shown to you, not sent to the model. The model either answers or proposes one shell script. Molt validates each proposal and applies the [selected mode](#command-approvals). Supported native reads can return results without a shell. Full access runs validated scripts directly. Manual and Auto require a decision for each script. There is no built-in planning strategy or automatic summarizer.
 
 | Route | Who does what? |
 | --- | --- |
@@ -232,6 +232,12 @@ If the project folder has an `AGENTS.md`, Molt sends it with every model call, s
 
 Molt reads only the file at the top of the folder, up to 32 KiB of it, not through a link and not if you marked it private. The file is advice from the project’s authors: your messages win, and it cannot approve a command. **Settings → Context → Project instructions** shows whether it is sent and why not. **Inspect input** shows the exact text.
 
+### Project snapshot
+
+Each project chat starts with a few facts, so the model has less to look up: the operating system, which common tools such as `git`, `rg` and `cargo` are on `PATH`, and the names at the top of the project folder. It is about 60 to 100 tokens. It goes ahead of `AGENTS.md`, in the same modes and under the same **Share project reads automatically** choice.
+
+Molt takes it once per chat, without running anything, so it doesn’t show files added later. It leaves out hidden and [private](#keep-files-private) names and common credential names, and sends names only, never what a file contains. **Settings → Context → Project snapshot** shows its size, and **Inspect input** shows the exact text.
+
 ### How Plan explores a project
 
 Ask a question such as “Trace how this project loads settings and plan a migration.” The model uses the same `shell` tool, but Molt recognizes each supported request and returns the result **without starting a shell**. For example, the model could locate source files with `find . -name '*.rs'`, search with `rg -n 'struct Settings' src`, then read `sed -n '30,95p' src/settings.rs`. It can also inspect Git status, branches, diffs and recent commits at a self-contained Git root.
@@ -269,7 +275,7 @@ ChatGPT plan and keyed APIs stream visible text over HTTPS. Ollama streams local
 - Scroll up without losing your place. **Jump to latest** or **⌘ / Ctrl + End** resumes following output. Copy fenced code separately from the reply. Colors are lightweight syntax hints, not validation.
 - Only a validated terminal reply can propose a command or update usage. A damaged reply, such as one with a list where a named object belongs, ends the turn without running anything from it, in every mode. A shell-shaped preview cannot start a review, native inspection or execution. Once a command starts, watch literal stdout and stderr lines. Expand the completed output to inspect and copy it. Timings and summaries stay local to this window.
 - **Stop / Esc** interrupts the job. Any received preview is marked interrupted, a stopped command’s partial output stays inside its row, and both stay out of history, exports and future prompts. Starting another job in the chat clears it. Cancellation cannot undo a command or charge.
-- **Settings → Context** lets you copy the current draft. **Inspect input** shows the next provider-neutral input, including the project’s `AGENTS.md`, working transcript, runtime metadata, draft and attached text. This is not the final wire format: the system prompt, provider wrappers and tool declarations are separate. It does not send a request.
+- **Settings → Context** lets you copy the current draft. **Inspect input** shows the next provider-neutral input, including the project snapshot, `AGENTS.md`, working transcript, runtime metadata, draft and attached text. This is not the final wire format: the system prompt, provider wrappers and tool declarations are separate. It does not send a request.
 
 ### Keep or remove local data
 
@@ -292,7 +298,7 @@ Under **Settings → Workspaces**, when all jobs and reviews are idle:
 - **ChatGPT plan:** only **Continue with ChatGPT** starts sign-in. Molt opens OpenAI in your browser, listens briefly on `127.0.0.1` for the authorization callback, validates the signed identity and saves the connection in the OS credential store. Sign-in and renewal use `auth.openai.com`; catalog and inference use `api.openai.com`. No Codex files or accounts are imported.
 - **Claude Code plan:** only the official CLI signs in and manages its account, including sign-out. This is shared with your regular Claude Code installation. Molt checks subscription status before each inference and sends the request to the CLI over stdin in an isolated temporary directory. CLI-managed policies still apply. The plan route cannot use a Molt API key or an environment token.
 - **Direct API keys:** macOS Keychain, Windows Credential Manager or Linux Secret Service (requires an unlocked session keyring). Molt does not put API keys into chat snapshots, CLI arguments or gateway requests. [Credential storage and limitations](docs/direct-api.md#credential-storage).
-- **Model requests:** outside Chat only, the chosen provider receives the task, working directory, shell type, relevant conversation context, context size, the project’s `AGENTS.md` when [it is included](#project-instructions) and any text you attach. Command results and native reads can include secrets. Check local servers’ upstream routing and retention settings, too.
+- **Model requests:** outside Chat only, the chosen provider receives the task, working directory, shell type, relevant conversation context, context size, any text you attach and, when [they are included](#project-instructions), the project’s `AGENTS.md` and a snapshot with your operating system, common tools on `PATH` and top-level file names. Command results and native reads can include secrets. Check local servers’ upstream routing and retention settings, too.
 - **Workbench:** previewing a file or browsing a Git diff doesn't add it to the conversation. Choose **Add text to draft** to include a UTF-8 file up to 64 KiB. Review the draft before sending.
 - **Local history:** Molt stores drafts, settings, conversations and command output as **plaintext** in `~/.molt/sessions.json`. Upgrading from 0.2 also keeps a plaintext `sessions.pre-schema-1.json` backup. Neither settling nor moving to Trash deletes the underlying data. Only one window writes at a time. Neither running tasks nor approvals resume after restart. The latest autosave keeps queued and pending steering text as unsent drafts. Check the working tree before repeating interrupted work. A save error triggers automatic retries; if quitting fails to save, free space or fix permissions before choosing **Yes** to retry.
 

@@ -1242,13 +1242,21 @@ fn plan_replays_unsupported_requests_as_read_only_feedback() {
         );
         let follow = s.receive(reply).unwrap();
         assert!(!follow.running_shell() && s.review().is_none());
-        let (reply, request) = send(
+        let (reply, mut request) = send(
             &listener,
             g,
             follow,
             200,
             &answer(protocol, "plan ready").to_string(),
         );
+        // Plan always opens with the project snapshot, ahead of the replayed exchange.
+        let list = match protocol {
+            Protocol::Anthropic => "messages",
+            Protocol::OpenAI => "input",
+            Protocol::Gemini => "contents",
+        };
+        let opening = request[list].as_array_mut().unwrap().remove(0);
+        assert!(opening.to_string().contains("[Molt project snapshot]"));
         assert!(replay_output(protocol, &request, false).contains("Not run. Plan is read-only"));
         assert!(s.receive(reply).is_none());
         assert_eq!(s.meter.calls, 2);
@@ -1354,8 +1362,8 @@ fn a_refused_script_goes_back_under_its_own_call_with_the_reason() {
     }
 }
 
-/// Every API format gets the project's AGENTS.md as the first user message, ahead of
-/// the conversation and the same in each call, never as a system instruction.
+/// Every API format gets the project snapshot and AGENTS.md as one first user message,
+/// ahead of the conversation and the same in each call, never as a system instruction.
 #[test]
 fn project_instructions_open_the_conversation_as_ordinary_user_text() {
     const RULE: &str = "Run `make check` before you finish.";
@@ -1386,14 +1394,27 @@ fn project_instructions_open_the_conversation_as_ordinary_user_text() {
             assert_eq!(opening["role"], "user");
             let text = opening.to_string();
             assert!(text.contains("[Molt project instructions]") && text.contains("make check"));
+            // Once the file begins, every line is its authors', so the snapshot leads.
+            assert!(
+                text.find("[Molt project snapshot]") < text.find("[Molt project instructions]")
+            );
             assert!(request[list][1].to_string().contains("task"));
         }
         assert_eq!(one[list][0], two[list][0]);
 
+        // Without the file the snapshot opens alone, and stays as it was taken.
+        std::fs::rename(s.cwd().join("AGENTS.md"), s.cwd().join("other.md")).unwrap();
+        let job = s.submit_with_reads("next".into(), Some(Consent::Api(g)), true);
+        let (reply, request) = send(&listener, g, job, 200, &done);
+        assert!(s.receive(reply).is_none());
+        let opening = request[list][0].to_string();
+        assert!(opening.contains("[Molt project snapshot]") && opening.contains("AGENTS.md\""));
+        assert!(!opening.contains("[Molt project instructions]") && !opening.contains("other.md"));
+
         // Without sharing, the request is what it was before Molt knew the file.
         let job = s.submit("next".into(), Some(Consent::Api(g)));
         let (_, request) = send(&listener, g, job, 200, &done);
-        assert!(!request.to_string().contains("[Molt project instructions]"));
+        assert!(!request.to_string().contains("[Molt project"));
     }
 }
 /// Signed thinking is valid only after the same messages, and this is the first one.
@@ -1416,6 +1437,8 @@ fn an_edited_agents_file_drops_the_thinking_signed_before_it() {
         assert!(s.receive(reply).is_none());
         let run = s.approve(1).unwrap();
         let follow = s.receive(run.run(&AtomicBool::new(false))).unwrap();
+        // A new file changes nothing in the first message: the snapshot is fixed.
+        std::fs::write(file.with_file_name("new.rs"), "").unwrap();
         if edited {
             std::fs::write(&file, "second version").unwrap();
         }
