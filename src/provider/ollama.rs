@@ -149,6 +149,7 @@ pub(super) fn parse(text: &str) -> Result<Completion, String> {
     let mut calls = Vec::new();
     let mut final_frame = None;
     for line in text.lines() {
+        unique::parse(line).map_err(|_| invalid)?;
         let Object(mut frame): Object<Frame> = serde_json::from_str(line).map_err(|_| invalid)?;
         let msg = &mut frame.message;
         if final_frame.is_some()

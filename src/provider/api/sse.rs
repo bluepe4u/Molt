@@ -3,7 +3,6 @@
 use super::*;
 mod events;
 mod plan;
-mod unique;
 
 const MAX: usize = 1_048_576;
 struct Preview<'a> {
@@ -143,7 +142,7 @@ impl<'a> Stream<'a> {
             {
                 return Err(INVALID.into());
             }
-            let mut event = unique::parse(&self.data)?;
+            let mut event = unique::parse(&self.data).map_err(|_| INVALID)?;
             if !event.is_object()
                 || !event["error"].is_null()
                 || self
