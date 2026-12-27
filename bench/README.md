@@ -8,6 +8,7 @@ No live run has happened yet. The tasks and rules below were fixed first, so tha
 | --- | --- |
 | `examples/bench.rs` | Runs one task with Molt's own loop, prompt and OpenAI requests, in Full access. It refuses to start outside a container. |
 | `bench/molt_agent.py` | Lets [Harbor](https://harborframework.com/docs) start that runner in a task container and collect the numbers. |
+| `bench/pilot.py` | Rehearses the pilot, runs its 30 runs and prints the table. |
 | `bench/gateway.py` | The relay that holds the key, counts tokens and enforces the spending cap ([issue 36](https://github.com/bluepe4u/Molt/issues/36)). |
 
 ## Prepare
@@ -27,7 +28,13 @@ Rehearse a small task against a stand-in model. This uses a real container and H
 uv run --no-project --python 3.12 --with harbor==0.31.0 bench/molt_agent.py target/bench/release/examples/bench
 ```
 
-It must end with `Rehearsal passed`. Run it on the computer that will run the pilot, because it also proves that containers there can reach a server on the computer's loopback address.
+It must end with `Rehearsal passed`. Then rehearse all three harnesses with the real relay, Harbor and containers. Only OpenAI is fake, so this too costs nothing. It installs Freehand and Codex as the pilot will:
+
+```sh
+uv run bench/pilot.py rehearse
+```
+
+It must end with `Rehearsal passed for all three`. Run both on the computer that will run the pilot, because they also prove that containers there can reach a server on the computer's loopback address.
 
 ### On a Mac with an external SSD
 
@@ -37,8 +44,8 @@ Running from a folder on the SSD moves the job files there, but Docker's images 
 2. **Connection.** Use a USB 3 or Thunderbolt port and cable. A slow disk eats into the one-hour limit of all three harnesses.
 3. **Docker.** In Docker Desktop, open **Settings → Resources → Advanced** and choose a folder on the SSD as the disk image location. Set the memory limit in the same visit. Applying restarts Docker and stops running containers. Never move the image in Finder.
 4. **Files.** Clone Molt onto the SSD and run every command here from that clone. The runner, the tasks in `../terminal-bench` and Harbor's jobs in `target/bench/jobs` then all land on it. Docker Desktop shares `/Volumes` with containers by default.
-5. **Rehearse** from there, with the command above, before anything else.
-6. **During the pilot,** run `caffeinate -ims` in another terminal, so that the Mac does not sleep, and leave the SSD connected.
+5. **Rehearse** from there, with the commands above, before anything else.
+6. **During the pilot,** keep the Mac on its charger with the lid open and the SSD connected. `bench/pilot.py` keeps it awake.
 7. **Afterwards,** move Docker's disk image back before unplugging the SSD.
 
 ## The ten tasks
@@ -67,7 +74,7 @@ Leaving out images hides something Molt cannot do and the other two can. The rep
 
 Shorter tasks were preferred on purpose. Freehand's authors report 29% to 35% for GPT-6 Sol on the full set, and ten tasks that everyone fails would show nothing. The scores are therefore **not comparable** with published Terminal-Bench scores.
 
-**Check them first.** Before the first live run, run each task's own solution on the pilot computer with `-a oracle`, which uses no model. If one fails there, replace it with the next in this list and write down why: `fin-saccr-rwa`, `sound-change-cascade`, `mvcc-lsm-compaction`.
+**Check them first.** Before the first live run, run each task's own solution on the pilot computer with `uv run bench/pilot.py check`, which uses no model. It also builds the images, so that no run waits for them. If one fails there, put the next of these in its place in `bench/pilot.py`, check that one too and write down why: `fin-saccr-rwa`, `sound-change-cascade`, `mvcc-lsm-compaction`.
 
 ## The same conditions for all three
 
@@ -87,45 +94,41 @@ Each harness otherwise keeps its normal behavior, and these differences belong i
 
 ## Run
 
-Install Harbor with Freehand's adapter, and get the tasks:
+Get the tasks:
 
 ```sh
-uv tool install --python 3.12 harbor==0.31.0 \
-  --with git+https://github.com/microsoft/FreeHand@6812004f612c3814039ad331217360b39c3680c0
 git clone --depth 1 --branch v4.1.0 https://github.com/harbor-framework/terminal-bench ../terminal-bench
 ```
 
-Start the relay with one run name per task and harness. Its own instructions are at the top of `bench/gateway.py`. Pass `--allow-host host.docker.internal`: Molt does not need it, but Codex and Freehand do. The relay picks new ports at every start and prints them, so take each run's port from those lines.
+Start the relay in its own terminal, with one run name per task and harness. It asks for the key at a hidden prompt and then writes one port per run to `ports.txt`. Its own instructions are at the top of `bench/gateway.py`:
+
+```sh
+uv run --no-project --python 3.12 bench/gateway.py --log ~/pilot.jsonl --cap 50 \
+  --allow-host host.docker.internal $(uv run bench/pilot.py names) | tee target/bench/ports.txt
+```
+
+The cap is in dollars. Lower it by whatever other live tests have already spent.
 
 The relay asks for the default service tier when a request names none, whatever the OpenAI project's settings say, and refuses any other tier. So never give Codex a fast mode or another service tier: its calls would be refused.
 
-For each task, set `TASK` and the three ports, and start these three together in Bash:
+Run the pilot in a second terminal. It starts the three harnesses together on one task, then moves to the next, and prints each reward:
 
-```bash
-export HARBOR_TELEMETRY=0 PYTHONPATH=bench OPENAI_API_KEY=unused
-relay=http://host.docker.internal
-pilot() {
-  harbor run --yes -p "../terminal-bench/tasks/$TASK" --job-name "$TASK-$1" -o target/bench/jobs \
-    --agent-timeout-multiplier 0.125 \
-    --extra-instruction "The time limit for this run is 3600 seconds, not 28800. The model connection accepts text only, so do not attach images." "${@:2}"
-}
-
-pilot molt -a molt_agent:MoltAgent -m gpt-6.2-sol --ak reasoning_effort=high \
-  --ak binary=target/bench/release/examples/bench --ak api_base="$relay:$MOLT_PORT/v1" &
-pilot codex -a codex -m openai/gpt-6.2-sol --ak reasoning_effort=high \
-  --ak version=0.180.0 --ak disable_web_search=true --base-url "$relay:$CODEX_PORT/v1" &
-pilot freehand -a freehand.integrations.harbor:FreehandAgent -m gpt-6.2-sol \
-  --ak api_base="$relay:$FREEHAND_PORT/v1" &
-wait
+```sh
+uv run bench/pilot.py run --ports target/bench/ports.txt --log ~/pilot.jsonl
+uv run bench/pilot.py report --log ~/pilot.jsonl
 ```
 
-The key above is a placeholder, because Codex insists on one. The relay drops it and adds the real key itself. Never put the real key in the environment.
+- **Stopped halfway?** Start the relay again with the same names and the same log, then `run` again. Runs with a result are skipped. The relay picks new ports at every start.
+- **A second attempt** under scoring rule 4: start the relay with the same log and only that run name plus `-2`, such as `cargo-flight-dispatch-molt-2`, then `run` again.
+- **It stops by itself** when the relay stops, or when the relay passed on no call of a run. That happens when the spending cap is reached.
+
+The script gives Codex a placeholder key, because Codex insists on one. The relay drops it and adds the real key itself. Never put the real key in the environment.
 
 Molt's runner also saves every request it makes, byte for byte, in the trial's `agent/molt/requests/` folder. Molt lets the model edit its own working context, and `history.json` shows the whole conversation, not what an edit left in it. Only these files show what each call was given, so keep them after a paid run.
 
 Freehand gets no effort option, because Harbor 0.31.0 refuses it for that adapter. Its default is already `high`.
 
-All three have finished the rehearsal task this way, through Harbor and the relay, against a fake OpenAI server on Linux. Codex 0.180.0 was already in the container's image there. In the pilot, Harbor installs it in each container over the network, which has not been tried.
+`rehearse` has passed on Linux, with a changed address for the relay. Codex 0.180.0 was already in the container's image there. In the pilot, Harbor installs it in each container over the network, which has not been tried.
 
 On Linux, containers cannot reach the computer's loopback address, so the relay needs another way in there. The pilot computer is a Mac.
 
