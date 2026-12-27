@@ -89,7 +89,9 @@ fn cancellation_invalid_proposals_writer_exclusion_and_budgets_still_apply() {
     assert!(s.receive_with_writer(propose(job, command), true).is_none());
     assert!(s.history.last().unwrap().text.contains("Folder busy"));
     let job = s.submit("task".into(), None);
-    assert!(s.receive(propose(job, "echo \u{202e}bad")).is_none());
+    let next = s.receive(propose(job, "echo \u{202e}bad")).unwrap();
+    assert!(!next.running_shell());
+    assert!(s.history.last().unwrap().text.contains("U+202E"));
     let job = s.submit_with_limits(
         "task".into(),
         "",

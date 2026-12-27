@@ -1,5 +1,8 @@
 use super::*;
-use crate::inbox::{Attention, IdleNote};
+use crate::{
+    Policy,
+    inbox::{Attention, IdleNote},
+};
 use indexmap::IndexMap;
 use std::path::PathBuf;
 
@@ -30,7 +33,7 @@ impl Molt {
                 sections.pinned.push(id);
             } else if self.running(id) {
                 sections.working.push(id);
-            } else if chat.has_content()
+            } else if (chat.has_content() || chat.session.policy == Policy::FullAccess)
                 && let Some(rows) = project
             {
                 rows.push(id);
@@ -87,13 +90,14 @@ impl Molt {
         ui.add_space(5.);
         let (r, hit) = ui.allocate_exact_size(vec2(bar - 20., 29.), Sense::click());
         let folded = self.inbox.working_collapsed;
+        let hidden = folded && self.any_full_access(&working);
         named_button(
             ui,
             &hit,
-            if folded {
-                "Expand Working"
-            } else {
-                "Collapse Working"
+            match (folded, hidden) {
+                (false, _) => "Collapse Working",
+                (true, false) => "Expand Working",
+                (true, true) => "Expand Working, Full access inside",
             },
         );
         row_fill(ui, &hit, false);
@@ -110,6 +114,14 @@ impl Molt {
             13.,
             c.muted,
         );
+        if hidden {
+            access_tag(
+                ui.painter(),
+                r.left_center() + vec2(88., 0.),
+                Align2::LEFT_CENTER,
+                c,
+            );
+        }
         ui.painter().text(
             r.right_center() - vec2(9., 0.),
             Align2::RIGHT_CENTER,
@@ -166,10 +178,15 @@ impl Molt {
             let res = layout::disclose(row(ui, &path, hit, true), &label);
             row_fill(ui, &res, false);
             let folded = self.collapsed.contains(&path);
+            let hidden = folded && self.any_full_access(&sessions);
             named_button(
                 ui,
                 &res,
-                &format!("{} {}", if folded { "Expand" } else { "Collapse" }, label),
+                &format!(
+                    "{} {label}{}",
+                    if folded { "Expand" } else { "Collapse" },
+                    if hidden { ", Full access inside" } else { "" }
+                ),
             );
             let color = if res.hovered() || res.has_focus() {
                 c.ink
@@ -190,10 +207,15 @@ impl Molt {
                 },
                 color,
             );
+            let mut width = hit.width() - 36.;
+            if hidden {
+                let tag = access_tag(ui.painter(), hit.right_center(), Align2::RIGHT_CENTER, c);
+                width -= tag.width() + 2.;
+            }
             name_line(
                 ui.painter(),
                 r.left_center() + vec2(32., 0.),
-                hit.width() - 36.,
+                width,
                 &folder(&path),
                 FontId::proportional(13.),
                 color,
@@ -222,6 +244,10 @@ impl Molt {
             }
         }
     }
+    fn any_full_access(&self, ids: &[ChatId]) -> bool {
+        ids.iter()
+            .any(|id| self.chats[id].session.policy == Policy::FullAccess)
+    }
     fn chat_row(&mut self, ui: &mut Ui, id: ChatId, bar: f32, order: &[ChatId]) {
         let c = self.palette();
         let chat = &self.chats[&id];
@@ -234,7 +260,8 @@ impl Molt {
             None => "",
         };
         let selected = self.inbox.selected.contains(&id);
-        let show_project = chat.pinned || !status.is_empty();
+        let full_access = chat.session.policy == Policy::FullAccess;
+        let show_project = chat.pinned || !status.is_empty() || full_access;
         let height = if show_project { 42. } else { 28. };
         let (r, _) = ui.allocate_exact_size(vec2(bar - 20., height), Sense::hover());
         let show_more = ui.rect_contains_pointer(r)
@@ -246,8 +273,13 @@ impl Molt {
         if show_more {
             target.max.x -= 29.;
         }
+        let access = if full_access {
+            "Full access: commands run without asking\n"
+        } else {
+            ""
+        };
         let response = row(ui, ("chat", id), target, true).on_hover_text(format!(
-            "{}\n{} · {}\nShift-click to select a range",
+            "{}\n{} · {}\n{access}Shift-click to select a range",
             chat.title(),
             chat.session.model.provider.name(),
             chat.session.cwd().display()
@@ -256,7 +288,11 @@ impl Molt {
             WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, chat.title())
         });
         ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_description(format!("{status} {}", chat.session.cwd().display()))
+            node.set_description(format!(
+                "{status} {}{}",
+                if full_access { "Full access " } else { "" },
+                chat.session.cwd().display()
+            ))
         });
         focus_ring(ui, &response);
         let p = ui.painter();
@@ -309,10 +345,14 @@ impl Molt {
         };
         let mut title = r.left_center() + vec2(31., 0.);
         if show_project {
+            let mut at = title + vec2(0., 8.);
+            if full_access {
+                at.x = access_tag(p, at, Align2::LEFT_CENTER, c).right() + 6.;
+            }
             name_line(
                 p,
-                title + vec2(0., 8.),
-                r.width() - 88.,
+                at,
+                r.right() - 57. - at.x,
                 &folder(chat.session.cwd()),
                 FontId::proportional(11.),
                 c.faint,
@@ -404,21 +444,16 @@ impl Molt {
             "Chats idle for {days} {} leave this list. Search still finds them.",
             if days == 1 { "day" } else { "days" }
         );
-        let galley = ui.painter().layout(
-            note.clone(),
-            FontId::proportional(12.),
-            c.muted,
-            width - 24.,
-        );
+        let galley = ui
+            .painter()
+            .layout(note, FontId::proportional(12.), c.muted, width - 24.);
         let height = galley.size().y + 78.;
         let r = Rect::from_min_size(pos2(10., bottom - height), vec2(width, height - 4.));
         ui.painter().rect_filled(r, 8., c.raised);
         let mut card = space(ui, r.shrink2(vec2(12., 9.)));
         card.spacing_mut().item_spacing.y = 5.;
         card.label(RichText::new("Idle chats moved").size(13.).color(c.ink));
-        let (text, hit) = card.allocate_exact_size(galley.size(), Sense::hover());
-        card.painter().galley(text.min, galley, c.muted);
-        hit.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &note));
+        card.label(galley);
         card.horizontal(|ui| {
             let read = ui.button("Got it").clicked();
             let change = ui.button("Change days").clicked();

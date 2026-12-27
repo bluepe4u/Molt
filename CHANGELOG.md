@@ -26,6 +26,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 - **Full access** runs commands without individual approvals or reviewer calls after one explicit confirmation per chat. It includes flagged commands and works without Git. Checkpoints are optional. Model changes, forks and restarts reset access. API billing confirmations still apply.
 - The shield offers Plan, Manual, Auto and Full access. **Chat only** moved to the conversation menu for questions without project context or tools.
 - Auto uses supported native reads when sharing is on and no Auto boundaries are set. Read-only branch queries such as `git branch --show-current` can go to the reviewer instead of asking you. Reviewer refusals are visible directly in chat.
+- When the model asks for a command Molt can’t accept, such as a script over 8,192 bytes or one with invisible characters, the task no longer stops there. The command still never runs. The model is told why and can try again within the same message budget, and three refusals in a row stop the turn.
 - Commands work in folders without Git even when checkpoints are enabled in Manual and Auto. Molt asks you to **Run once** without a checkpoint for each script.
 
 - Each finished turn now ends with one line that lists the tracked files its commands changed. Open it to see the diff. It appears only when the turn has a checkpoint, and new files are not covered. When a folder reaches its limit of eight checkpoints, ones that changed nothing are now dropped first.
@@ -33,6 +34,9 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 - Lighter desktop styling in both themes: regular-weight text, finer icons, quieter buttons and softer contrasts between navigation, messages and hints.
 - Drafts, messages and literal text now use bundled fallback fonts for Japanese and additional monochrome emoji, including 東京 and 🦀.
 - In Settings → Models, Escape and Back leave the nested model chooser without applying a selection. Return to the original panel and focus the button that opened it.
+- **Full access** is now hard to miss. While it is on, the top of the chat and the message box carry a solid **Full access** label, the message box has a coral outline, and the line below it says that commands run without asking. The sidebar marks every chat that has it, even inside a folded group. What Full access allows and how you turn it on are unchanged.
+- **Settings → Appearance → Theme** now offers **System** next to Dark and Light. New installs follow the system. Existing ones keep the theme they had.
+- The first time chats leave the sidebar because they were idle for three days, a note there says so and that **Search** still finds them. After an upgrade from 0.7 that can be on the first launch. It stays until you close it and doesn’t come back. **Change days** opens the setting.
 - Undo queue stays in place when a command review arrives, including during a click. The gesture cannot switch to Edit.
 
 - ChatGPT plan handles streams that finish individual output items without repeating them at completion. A preview alone still cannot finish a reply. Failed streams identify the event number and stage without exposing their contents.
