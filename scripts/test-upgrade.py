@@ -371,7 +371,7 @@ def check_upgrade(before, after):
     prefs = expected['prefs']
     del prefs['light']
     prefs.update(start_chat_only=prefs.pop('plan'), start_plan=False, share_reads=False,
-                 settle_days=3)
+                 settle_days=3, idle_note='Show')  # unread, so it must survive the restart too
     for chat in expected['chats']:
         # Only the quiet ten-day-old chat auto-settles. The pin and draft protect the others.
         if chat['title'] == IDLE_QUIET:
@@ -457,7 +457,7 @@ def trial(base, old, new, server, light):
                     f'Wrong chat for approval check {i}')
             quiet()
     print(f"{name}: 0.8 upgrade and restart passed, {len(before['chats'])} chats, "
-          'only the idle quiet chat settled, settings, theme, Manual/Chat only, '
+          'only the idle quiet chat settled and its note is due, settings, theme, Manual/Chat only, '
           'sharing off, no resumed work', flush=True)
 
     require(path.read_bytes() != (backup / path.name).read_bytes(), 'No 0.8 changes saved')

@@ -350,7 +350,7 @@ impl Molt {
         let path = self.session().cwd().to_owned();
         self.bench.show_view(ctx, &path, view);
     }
-    pub(super) fn desktop(&mut self, ctx: &Context, allow_send_key: bool) {
+    pub(super) fn desktop(&mut self, ctx: &Context, mut allow_send_key: bool) {
         self.setup.poll(ctx);
         if self.dialog.is_none() && self.bench.confirm.is_none() {
             if self.inbox.undo.is_some()
@@ -416,7 +416,11 @@ impl Molt {
                 let bar = sidebar_width(main.width(), drawer, self.sidebar);
                 let nav = bar > 0.;
                 if nav {
+                    let focus = self.focus;
                     self.navigation(ui, bar);
+                    // Enter on a sidebar control that hands focus to the composer
+                    // must not also send the draft it finds there.
+                    allow_send_key &= self.focus == focus;
                     main.min.x += bar;
                 }
                 if drawer {
@@ -682,6 +686,8 @@ impl Molt {
             bottom -= 65.;
             let r = Rect::from_min_size(pos2(10., bottom), vec2(bar - 20., 64.));
             self.bulk_actions(&mut space(ui, r));
+        } else {
+            bottom -= self.idle_note(ui, bar, bottom);
         }
         let mut list = space(
             ui,
