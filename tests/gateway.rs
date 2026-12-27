@@ -1172,7 +1172,7 @@ fn encoded_wrapper_counts_toward_the_cap_before_posting() {
         max_input_bytes: 1500,
         ..Default::default()
     };
-    s.preview_with_limits("test", false, limits).unwrap();
+    s.preview_with_limits("test", false, limits, None).unwrap();
     let job = s.submit_with_limits("test".into(), "", Some(Consent::Api(g)), false, limits);
     let error = job.run(&AtomicBool::new(false)).err().unwrap();
     assert!(error.contains("API request exceeds"));
@@ -1351,5 +1351,80 @@ fn a_refused_script_goes_back_under_its_own_call_with_the_reason() {
         assert!(!tmp.path().join("marker").exists());
         let saved = serde_json::to_string(&s).unwrap();
         assert!(saved.contains("more bytes not shown") && !saved.contains("call-1"));
+    }
+}
+
+/// Every API format gets the project's AGENTS.md as the first user message, ahead of
+/// the conversation and the same in each call, never as a system instruction.
+#[test]
+fn project_instructions_open_the_conversation_as_ordinary_user_text() {
+    const RULE: &str = "Run `make check` before you finish.";
+    for protocol in Protocol::ALL {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().canonicalize().unwrap();
+        std::fs::write(cwd.join("AGENTS.md"), RULE).unwrap();
+        let (listener, g) = fixture(protocol);
+        let mut s = Session::new(cwd);
+        s.model = g.model(MODEL).unwrap();
+        let job = s.submit_with_reads("task".into(), Some(Consent::Api(g)), true);
+        let first = call(protocol, "call-1").to_string();
+        let (reply, one) = send(&listener, g, job, 200, &first);
+        assert!(s.receive(reply).is_none());
+        let run = s.approve(1).unwrap();
+        let follow = s.receive(run.run(&AtomicBool::new(false))).unwrap();
+        let done = answer(protocol, "done").to_string();
+        let (reply, two) = send(&listener, g, follow, 200, &done);
+        assert!(s.receive(reply).is_none());
+        let list = match protocol {
+            Protocol::Anthropic => "messages",
+            Protocol::OpenAI => "input",
+            Protocol::Gemini => "contents",
+        };
+        for request in [&one, &two] {
+            assert_eq!(request.to_string().matches("make check").count(), 1);
+            let opening = &request[list][0];
+            assert_eq!(opening["role"], "user");
+            let text = opening.to_string();
+            assert!(text.contains("[Molt project instructions]") && text.contains("make check"));
+            assert!(request[list][1].to_string().contains("task"));
+        }
+        assert_eq!(one[list][0], two[list][0]);
+
+        // Without sharing, the request is what it was before Molt knew the file.
+        let job = s.submit("next".into(), Some(Consent::Api(g)));
+        let (_, request) = send(&listener, g, job, 200, &done);
+        assert!(!request.to_string().contains("[Molt project instructions]"));
+    }
+}
+/// Signed thinking is valid only after the same messages, and this is the first one.
+#[test]
+fn an_edited_agents_file_drops_the_thinking_signed_before_it() {
+    let p = Protocol::Anthropic;
+    for edited in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().canonicalize().unwrap();
+        let file = cwd.join("AGENTS.md");
+        std::fs::write(&file, "first version").unwrap();
+        let (listener, g) = fixture(p);
+        let mut s = Session::new(cwd);
+        s.model = g.model(MODEL).unwrap();
+        let mut frame = call(p, "call-1");
+        let think = json!({"type":"thinking","thinking":"","signature":"signed"});
+        frame["content"].as_array_mut().unwrap().insert(0, think);
+        let job = s.submit_with_reads("task".into(), Some(Consent::Api(g)), true);
+        let (reply, _) = send(&listener, g, job, 200, &frame.to_string());
+        assert!(s.receive(reply).is_none());
+        let run = s.approve(1).unwrap();
+        let follow = s.receive(run.run(&AtomicBool::new(false))).unwrap();
+        if edited {
+            std::fs::write(&file, "second version").unwrap();
+        }
+        let done = answer(p, "done").to_string();
+        let (_, request) = send(&listener, g, follow, 200, &done);
+        let text = request.to_string();
+        assert_eq!(text.contains("signed"), !edited);
+        assert_eq!(text.contains("second version"), edited);
+        // The call and its result return either way.
+        assert!(text.contains("call-1") && text.contains("tool_result"));
     }
 }
