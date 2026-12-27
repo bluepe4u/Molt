@@ -84,6 +84,7 @@ WAIT = 'echo started >> ../waiting'
 RUN = 'echo started >> ../running; read -t 60 line <> ../gate; echo ended >> ../running'
 OUTPUT = 'exit status: 0\ncafé'
 ANSWER = 'Finished ✓'
+IDLE_QUIET = 'Idle quiet'
 
 
 def prepare(project, light):
@@ -99,10 +100,14 @@ def prepare(project, light):
     other = MODEL | {'id': 'other-model'}
     prefs = dict(light=light, font=17, reduced=True, compact=True, budget=12000,
                  plan=True, model=MODEL, favorites=[other, MODEL], recent=[MODEL, other])
+    ten_days_ago = int(time.time()) - 10 * 86400
     chats = [chat('Finished', 'finish'), chat('Waiting', 'wait'), chat('Running', 'run'),
              chat('Pinned 日本語', 'Brouillon — à demain\n二行目', pinned=True),
              chat('Plan', 'draft in Plan', 'Plan'), chat('Archived', 'archive', archived=True),
-             chat('Trash', 'discarded', archived=True, trashed=True)]
+             chat('Trash', 'discarded', archived=True, trashed=True),
+             chat(IDLE_QUIET, updated=ten_days_ago),
+             chat('Idle pinned', pinned=True, updated=ten_days_ago),
+             chat('Idle draft', 'À reprendre', updated=ten_days_ago)]
     for saved in chats[3:]:
         saved['session']['history'] = [dict(role='user', text=f"{saved['title']}?"),
                                        dict(role='assistant', text='Déjà vu.')]
@@ -179,15 +184,22 @@ def read(path):
     return snapshot['data']
 
 
-@contextmanager
-def window(binary, home, project):
-    # Do not inherit provider variables, the desktop bus or other XDG paths.
+def display_env(home):
+    # Both Molt and Openbox need the X11 search paths, never the caller's
+    # XDG_*_HOME directories, desktop bus or provider variables.
     require(home.is_dir() and not home.samefile(Path.home()), 'Refusing real HOME')
     env = {k: os.environ[k] for k in ('PATH', 'LD_LIBRARY_PATH', 'DISPLAY', 'XAUTHORITY',
                                       'XDG_DATA_DIRS', 'XDG_CONFIG_DIRS') if k in os.environ}
     env.update(HOME=str(home), TMPDIR=str(home), XDG_RUNTIME_DIR=str(home),
                DBUS_SESSION_BUS_ADDRESS='unix:path=' + str(home / 'no-bus'),
-               LANG='C.UTF-8', LIBGL_ALWAYS_SOFTWARE='1', WINIT_X11_SCALE_FACTOR='1')
+               LANG='C.UTF-8')
+    return env
+
+
+@contextmanager
+def window(binary, home, project):
+    env = display_env(home)
+    env.update(LIBGL_ALWAYS_SOFTWARE='1', WINIT_X11_SCALE_FACTOR='1')
     client = sp.Popen([binary, project], cwd=project, env=env)
     try:
         def visible():
@@ -293,12 +305,16 @@ def check_live(wid, policy):
         require(not has_accent(chip), f'{policy} did not open in Manual')
 
 
-def reopen(binary, home, project, light, policy=None):
+def reopen(binary, home, project, light, policy=None, *, observe_seconds=0):
     path = home / '.molt/sessions.json'
     # Keep the inode alive to distinguish a genuine atomic save from a temporary
     # non-saving window that left the input file untouched.
     with path.open('rb') as original, window(binary, home, project) as (wid, app):
         theme(wid, light)
+        if observe_seconds:
+            # Catch delayed work after startup before checking the live state and markers.
+            time.sleep(observe_seconds)
+            require(app.poll() is None, 'Molt exited during the startup observation')
         if policy:
             check_live(wid, policy)
         xdo('key', 'alt+F4')
@@ -343,16 +359,23 @@ def check_fixture(prepared, saved):
         entries = seed['session']['history']
         if i < len(turns):
             entries = [dict(role=r, text=t) for r, t in turns[i]]
+        else:
+            match(seed['updated'], chat['updated'], f'0.7 updated {i}')
         match(entries, session['history'], f'0.7 history {i}')
-        match([2, 1, 1, 0, 0, 0, 0][i], session['meter']['calls'], f'0.7 model calls {i}')
+        calls = [2, 1, 1][i] if i < len(turns) else 0
+        match(calls, session['meter']['calls'], f'0.7 model calls {i}')
 
 
 def check_upgrade(before, after):
     expected = copy.deepcopy(before)
     prefs = expected['prefs']
     del prefs['light']
-    prefs.update(start_chat_only=prefs.pop('plan'), start_plan=False, share_reads=False)
+    prefs.update(start_chat_only=prefs.pop('plan'), start_plan=False, share_reads=False,
+                 settle_days=3)
     for chat in expected['chats']:
+        # Only the quiet ten-day-old chat auto-settles. The pin and draft protect the others.
+        if chat['title'] == IDLE_QUIET:
+            chat['archived'] = True
         session = chat['session']
         # Manual still serializes as Ask. Old drafts stay in the project
         # composer, including in Plan chats now opening in Chat only.
@@ -411,7 +434,7 @@ def trial(base, old, new, server, light):
     quiet()
     print(f'{name}: 0.7 #{color}, finished turn, killed during review and execution, backed up',
           flush=True)
-    first = reopen(new, home, project, light, 'Ask')
+    first = reopen(new, home, project, light, 'Ask', observe_seconds=10)
     quiet()
     check_upgrade(before, first)
     second = reopen(new, home, project, light, 'Ask')
@@ -433,8 +456,9 @@ def trial(base, old, new, server, light):
             require(seen['active'] == i and seen['chats'][i]['title'] == chat['title'],
                     f'Wrong chat for approval check {i}')
             quiet()
-    print(f'{name}: 0.8 upgrade and restart passed, 7 chats, settings, theme, '
-          'Manual/Chat only, sharing off, no resumed work', flush=True)
+    print(f"{name}: 0.8 upgrade and restart passed, {len(before['chats'])} chats, "
+          'only the idle quiet chat settled, settings, theme, Manual/Chat only, '
+          'sharing off, no resumed work', flush=True)
 
     require(path.read_bytes() != (backup / path.name).read_bytes(), 'No 0.8 changes saved')
     profile.rename(base / 'upgraded')
@@ -490,9 +514,10 @@ def main():
         tmp = Path(directory)
         old = program(tmp, OLD, '0.7.0', args.old)
         new = program(tmp, current, '0.8.0', args.new)
-        print('Prepared: titles, drafts, sample history, pin/archive/Trash, Ask, Plan and settings. '
+        print('Prepared: titles, drafts, sample history, pin/archive/Trash, three ten-day-old chats, '
+              'Ask, Plan and settings. '
               'Window: Inspect and three turns with a loopback Ollama fixture.', flush=True)
-        wm = sp.Popen(['openbox'], env=dict(os.environ, HOME=directory), stdout=sp.DEVNULL)
+        wm = sp.Popen(['openbox'], env=display_env(tmp), stdout=sp.DEVNULL)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
