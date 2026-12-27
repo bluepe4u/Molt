@@ -346,7 +346,9 @@ fn interrupted_copy_is_durable_read_only_and_cannot_be_replaced() {
     fs::write(f.root.join("text.txt"), "unexpected").unwrap();
     let saved = checkpoints::pending(&f.root, &f.vault).unwrap().unwrap();
     assert_eq!(saved.files().next(), Some((Path::new("text.txt"), "one\n")));
-    assert!(Capture::begin(&f.root, &f.vault, "second".into(), &AtomicBool::new(false)).is_err());
+    let refused = Capture::begin(&f.root, &f.vault, "second".into(), &AtomicBool::new(false));
+    // Recovery's button says "Discard interrupted copy…", so the way out uses that word.
+    assert!(refused.is_err_and(|e| e.contains("discard the interrupted copy")));
     assert!(checkpoints::load(&f.root, &f.vault).unwrap().is_empty());
     checkpoints::forget(&f.root, &f.vault, true).unwrap();
     assert_eq!(

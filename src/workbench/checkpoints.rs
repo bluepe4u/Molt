@@ -446,7 +446,7 @@ impl Capture {
         let pending = file.with_extension("pending.json");
         if pending.try_exists().map_err(fail)? {
             return Err(
-                "Inspect and dismiss the interrupted copy in Changes → Recovery first.".into(),
+                "Inspect and discard the interrupted copy in Changes → Recovery first.".into(),
             );
         }
         let mut before = Vec::new();
