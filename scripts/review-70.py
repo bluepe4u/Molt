@@ -44,24 +44,37 @@ $i = New-Object Drawing.Bitmap $b.Width, $b.Height
 $i.Save($env:OUT, [Drawing.Imaging.ImageFormat]::Png)
 $root = [Windows.Automation.AutomationElement]::RootElement
 $all = [Windows.Automation.Condition]::TrueCondition
+Add-Type -Namespace W -Name Api -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);'
+$found = $null; $top = $null
 foreach ($w in $root.FindAll('Children', $all)) {
     $p = Get-Process -Id $w.Current.ProcessId -ErrorAction SilentlyContinue
     if ($p.ProcessName -notmatch '^(new|old|setup).*') { continue }
+    $top = $w
     "WINDOW [$($p.ProcessName)] $($w.Current.Name)"
     foreach ($n in $w.FindAll('Descendants', $all)) {
-        if ($n.Current.Name) { "  $($n.Current.ControlType.ProgrammaticName): $($n.Current.Name)" }
-        if ($env:PRESS -and $n.Current.Name -like $env:PRESS -and $n.Current.ControlType.ProgrammaticName -eq 'ControlType.Button') {
-            "  >>> pressing $($n.Current.Name)"
-            $n.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); exit
-        }
+        if ($n.Current.Name) { "  $($n.Current.ControlType.ProgrammaticName) $($n.Current.ClassName): $($n.Current.Name)" }
+        if (!$found -and $env:PRESS -and $n.Current.Name -like $env:PRESS -and $n.Current.ControlType.ProgrammaticName -ne 'ControlType.Text') { $found = $n }
     }
 }
+if ($env:PRESS) {
+    if ($found) {
+        $h = [IntPtr]$found.Current.NativeWindowHandle
+        "  >>> pressing $($found.Current.Name) [$($found.Current.ControlType.ProgrammaticName), handle $h]"
+        $pattern = $null
+        if ($found.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { $pattern.Invoke() }
+        else { [void][W.Api]::PostMessage($h, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero) }
+    } elseif ($env:KEYS -and $top) {
+        "  >>> sending keys $env:KEYS"
+        [void][W.Api]::SetForegroundWindow([IntPtr]$top.Current.NativeWindowHandle)
+        [Windows.Forms.SendKeys]::SendWait($env:KEYS)
+    } else { "  >>> nothing named $env:PRESS" }
+}
 '''
-def look(tmp, label, press=''):
+def look(tmp, label, press='', keys=''):
     out = tmp / f'{label}.png'
     try:
         r = sp.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', SHOT],
-                   env=dict(os.environ, OUT=str(out), PRESS=press), capture_output=True, text=True, timeout=60)
+                   env=dict(os.environ, OUT=str(out), PRESS=press, KEYS=keys), capture_output=True, text=True, timeout=60)
     except sp.TimeoutExpired as e:
         r = sp.CompletedProcess([], 1, str(e.stdout), 'TIMED OUT')
     print(f'--- {label}\n{r.stdout}{r.stderr[:600]}', flush=True)
@@ -95,27 +108,27 @@ def busy(tmp, home, old, new, how):
                 print('exit', r.returncode); state(before, new, old); return
             setup = sp.Popen([new.installer])
             time.sleep(6)
-            look(tmp, f'{how}-1-start', 'Install*')
-            time.sleep(12)
+            look(tmp, f'{how}-1-start', 'Install', '{ENTER}')
+            time.sleep(10)
             text = look(tmp, f'{how}-2-after-install')
             state(before, new, old)
             if how == 'skip':
-                look(tmp, f'{how}-3-press-skip', '*Skip this file*')
+                look(tmp, f'{how}-3-press-skip', '*Skip this file*', '%s')
                 time.sleep(6)
-                look(tmp, f'{how}-4-after-skip', 'Finish')
+                look(tmp, f'{how}-4-after-skip', 'Finish', '{ENTER}')
                 time.sleep(3)
                 print('setup exit', setup.poll()); state(before, new, old)
             elif how == 'cancel':
-                look(tmp, f'{how}-3-press-cancel', '*Cancel installation*')
+                look(tmp, f'{how}-3-press-cancel', '*Cancel installation*', '{ESC}')
                 time.sleep(6)
-                look(tmp, f'{how}-4-after-cancel', 'Finish')
+                look(tmp, f'{how}-4-after-cancel', 'Finish', '{ENTER}')
                 time.sleep(3)
                 print('setup exit', setup.poll()); state(before, new, old)
         if how == 'retry':
             time.sleep(1)
-            look(tmp, f'{how}-3-closed-molt-press-retry', '*Try again*')
+            look(tmp, f'{how}-3-closed-molt-press-retry', '*Try again*', '%t')
             time.sleep(6)
-            look(tmp, f'{how}-4-after-retry', 'Finish')
+            look(tmp, f'{how}-4-after-retry', 'Finish', '{ENTER}')
             time.sleep(3)
             print('setup exit', setup.poll()); state(before, new, old)
     except Exception as e:
@@ -130,28 +143,8 @@ def main():
         tmp = Path(d).resolve()
         old, new = t.builds(tmp)
         plain = variant(tmp, 'new')
-        broken = {
-            'keeps the old program': variant(tmp, 'keep', ('ignoreversion', 'onlyifdoesntexist')),
-            'second entry in Installed apps': variant(tmp, 'appid', ('AppId=bluepe4u.Molt', 'AppId=bluepe4u.MoltNew')),
-            'second shortcut': variant(tmp, 'link', (r'{userprograms}\Molt"', r'{userprograms}\Molt 0.8"')),
-            'installer deletes a profile file': variant(tmp, 'wipe', ('[Icons]', '[InstallDelete]\nType: files; Name: "{%USERPROFILE}\\.molt\\note.txt"\n[Icons]')),
-            'uninstaller deletes a profile file': variant(tmp, 'unwipe', ('[Icons]', '[UninstallDelete]\nType: files; Name: "{%USERPROFILE}\\.molt\\note.txt"\n[Icons]')),
-        }
-        with u.Listener(('127.0.0.1', 11434), u.Ollama) as server:
-            threading.Thread(target=server.serve_forever, daemon=True).start()
-            for name, build in broken.items():
-                print(f'\n===== broken installer: {name}', flush=True)
-                base = Path(tempfile.mkdtemp(dir=tmp))
-                try:
-                    with t.temporary_home(base) as home:
-                        t.trial(base, home, old, build, server)
-                    print(f'RESULT {name}: ACCEPTED', flush=True)
-                except Exception as e:
-                    print(f'RESULT {name}: caught by {type(e).__name__}: {str(e)[:300]}', flush=True)
-                clean()
-            server.shutdown()
         home = tmp / 'busy-home'; home.mkdir()
-        for how in ('silent', 'skip', 'cancel', 'retry'):
+        for how in ('skip', 'cancel', 'retry'):
             busy(tmp, home, old, plain, how)
         clean()
 
