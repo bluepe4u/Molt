@@ -1,6 +1,6 @@
 # What developers need
 
-Ten needs developers state in public about coding harnesses, and where Molt stands on each. Votes were read on 26 December 2026; Molt's status is from `main` at `09db913`; needs 3 and 10 also count [undoing a whole turn](https://github.com/bluepe4u/Molt/pull/64). What Molt is for is in [PRODUCT.md](PRODUCT.md); this page is evidence for choosing work, not a commitment. Plans stay in the [roadmap](../ROADMAP.md).
+Ten needs developers state in public about coding harnesses, and where Molt stands on each. Votes were read on 26 December 2026; Molt's status is from `main` at `09db913`, updated for the three features under [Build next](#build-next). What Molt is for is in [PRODUCT.md](PRODUCT.md); this page is evidence for choosing work, not a commitment. Plans stay in the [roadmap](../ROADMAP.md).
 
 ## The ten
 
@@ -8,7 +8,7 @@ Ten needs developers state in public about coding harnesses, and where Molt stan
 
 | # | Need | Evidence | 👍 | Molt |
 | ---: | --- | --- | ---: | --- |
-| 1 | **Follow the project's own instructions**, from a shared file such as `AGENTS.md`, and reusable skills | [Claude Code 6235](https://github.com/anthropics/claude-code/issues/6235) (5,196; a later comment says it shipped), [31005](https://github.com/anthropics/claude-code/issues/31005) (552), [OpenCode 3235](https://github.com/anomalyco/opencode/issues/3235) (132) | 5,880 | **Missing** |
+| 1 | **Follow the project's own instructions**, from a shared file such as `AGENTS.md`, and reusable skills | [Claude Code 6235](https://github.com/anthropics/claude-code/issues/6235) (5,196; a later comment says it shipped), [31005](https://github.com/anthropics/claude-code/issues/31005) (552), [OpenCode 3235](https://github.com/anomalyco/opencode/issues/3235) (132) | 5,880 | **Partly met** |
 | 2 | **Do hard tasks well, and keep doing so** | [Claude Code 42796](https://github.com/anthropics/claude-code/issues/42796) (2,072). Survey: better output is the top reason to switch tools (25.1%); 24.0% call AI bad or very poor at complex tasks | 2,072 | **Partly met** |
 | 3 | **Make the result easy to check** | [Codex 2998](https://github.com/openai/codex/issues/2998) (247), [Claude Code 33932](https://github.com/anthropics/claude-code/issues/33932) (239). Survey: 48.0% trust output when they can easily verify it; 76.5% run it locally first | 486 | **Partly met** |
 | 4 | **Run where I work**: Linux, Windows, a plain installer, a remote machine | [Codex 11023](https://github.com/openai/codex/issues/11023) (955), [10450](https://github.com/openai/codex/issues/10450) (696), [13993](https://github.com/openai/codex/issues/13993) (217), [OpenCode 631](https://github.com/anomalyco/opencode/issues/631) (125) | 1,993 | **Partly met** |
@@ -23,7 +23,7 @@ Survey figures come from Stack Overflow's 2026 Developer Survey, [published AI d
 
 ## Why Molt gets that status
 
-1. **Project instructions: missing.** Nothing in `src/` looks for `AGENTS.md`, `CLAUDE.md` or a skills folder, and [the prompt](../src/prompt.txt) does not mention them. The model sees one only if it decides to read it or the person attaches it.
+1. **Project instructions: partly.** Molt sends [the `AGENTS.md` at the top of the project folder](../README.md#project-instructions) with every model call, unless the chat is Chat only or sharing is off. It does not look for one in a subfolder, for `CLAUDE.md` or for a skills folder, and it refuses an `AGENTS.md` that is a link. The model sees those only if it decides to read them or the person attaches them.
 2. **Hard tasks: partly.** Molt never swaps the model silently, and the model can [edit its working context](../README.md#working-context-is-not-history). [A benchmark](../bench/README.md) is ready but has not had a live run, so there is no evidence yet that Molt does hard tasks well.
 3. **Checking: partly.** **Changes** shows working and staged diffs by file and hunk, and each command keeps its script and output. A finished turn with a checkpoint also lists the files it changed or created, with a diff. Checkpoints are off by default in Manual, and there is no editor integration.
 4. **Where I work: partly.** CI builds macOS, Windows and Linux packages, but [Windows and Linux qualification has not run](qualification-08.md) and nothing is released. There is no remote mode.
@@ -36,13 +36,13 @@ Survey figures come from Stack Overflow's 2026 Developer Survey, [published AI d
 
 ## Build next
 
-1. **Read the project's `AGENTS.md`.** It has the most votes by far, Molt has nothing, and it fits one shell because it is text, not a tool. *Done means:* a project chat includes the root file within a size limit, **Inspect input** shows it, and Chat only never sends it. It stays untrusted text: it cannot approve a command, and the Auto reviewer does not receive it.
+1. **Read the project's `AGENTS.md`.** Built: **Settings → Context** shows whether it is sent. It has the most votes by far, and it fits one shell because it is text, not a tool. *Done means:* a project chat includes the root file within a size limit, **Inspect input** shows it, and Chat only never sends it. It stays untrusted text: it cannot approve a command, and the Auto reviewer does not receive it.
 2. **Undo a whole turn.** Built: open a finished turn's line. *Done means:* one reviewed action returns those files to their state before the turn, and it refuses any file edited since. Covering new files also closes a gap in need 3.
 3. **Let people mark files as private.** Built: use the lock in **Files**, or list paths in `.moltignore`. *Done means:* a project file lists paths that native reads, search, Git reads and checkpoints all skip, with tests for each. The interface must say that an approved script can still open them.
 
 Need 2 outranks two of these but calls for a measurement before a feature: run the task benchmark first. Needs 4 to 6 mostly wait on qualification and measurement already in the [roadmap](../ROADMAP.md).
 
-Items 1 and 3 change what is sent to a provider, so read [SECURITY.md](SECURITY.md) before starting either.
+All three are built. Items 1 and 3 change what is sent to a provider, so read [SECURITY.md](SECURITY.md) before changing either.
 
 ## How this was made
 
