@@ -319,6 +319,8 @@ fn decode(protocol: Protocol, model: &Model, text: &str) -> Result<Completion, S
     if !text.trim_start().starts_with('{') || text.len() > 1_048_576 || text.contains('\u{fffd}') {
         return Err(INVALID.into());
     }
+    // Check even ignored fields, then keep the typed decoders on the original text.
+    unique::parse(text).map_err(|_| INVALID)?;
     match protocol {
         Protocol::Anthropic => messages::parse(model, text),
         Protocol::OpenAI => responses::parse(model, text),

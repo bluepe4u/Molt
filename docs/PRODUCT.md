@@ -23,7 +23,7 @@ A developer working in folders they trust, on their own computer, with their own
 
 ## The job
 
-Open a repository, understand a proposed change, authorize it, inspect the result, and recover if it goes wrong. Around that: run several chats at once, isolate tasks in worktrees, and see cost and context.
+Open a repository, understand a proposed change, authorize it, inspect the result, and recover if it goes wrong. Around that: run several chats at once, isolate tasks in worktrees, and see cost and context. [What developers need](NEEDS.md) ranks public demand and shows where Molt meets it.
 
 ## Outside the scope today
 

@@ -1,7 +1,11 @@
-//! A Value normally silently overwrites repeated keys. Reject ambiguous tool
-//! arguments *before* assembling them into a new JSON object.
-use super::*;
-use serde::de::{self, MapAccess, SeqAccess, Visitor};
+//! Reject repeated keys anywhere in a model reply before a JSON map can
+//! silently discard earlier values.
+use serde::{
+    Deserialize,
+    de::{self, MapAccess, SeqAccess, Visitor},
+};
+use serde_json::Value;
+
 struct Unique(Value);
 impl<'de> Deserialize<'de> for Unique {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -49,8 +53,7 @@ impl<'de> Visitor<'de> for Json {
         Ok(Unique(v.into()))
     }
 }
-pub(super) fn parse(s: &str) -> Result<Value, String> {
-    serde_json::from_str::<Unique>(s)
-        .map(|v| v.0)
-        .map_err(|_| INVALID.into())
+
+pub(super) fn parse(s: &str) -> serde_json::Result<Value> {
+    serde_json::from_str::<Unique>(s).map(|v| v.0)
 }
