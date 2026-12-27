@@ -65,17 +65,15 @@ fn fold_name(name: &[Glyph]) -> Vec<Glyph> {
     }
     out
 }
-fn spell(name: &[Glyph], escape: bool) -> String {
+fn spell(name: &[Glyph], git: bool) -> String {
     let mut out = String::new();
     for glyph in name {
         match glyph {
             Glyph::Star => out.push('*'),
-            Glyph::Char(c) => {
-                if escape && matches!(c, '*' | '?' | '[' | '\\') {
-                    out.push('\\');
-                }
-                out.push(*c);
-            }
+            // Git on Windows reads a backslash as a slash, but takes [*] for a star.
+            Glyph::Char(c @ ('*' | '?' | '[')) if git => out.extend(['[', *c, ']']),
+            Glyph::Char('\\') if git => out.push_str("\\\\"),
+            Glyph::Char(c) => out.push(*c),
         }
     }
     out

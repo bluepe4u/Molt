@@ -705,6 +705,7 @@ fn git_leaves_out_the_same_private_paths_as_the_other_reads() {
         ("*.md", 3),
         ("app/\\[id]", 1),
         ("app/\\[*\\]/page.txt", 1),
+        ("ex\\*act.txt", if cfg!(windows) { 0 } else { 1 }),
         ("r\u{e9}sum\u{e9}.txt", 2),
         ("RE\u{301}SUME\u{301}.TXT", 2),
         ("\u{e9}t\u{e9}.txt", 1),
