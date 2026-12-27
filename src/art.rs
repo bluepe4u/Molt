@@ -697,7 +697,46 @@ pub fn icon(p: &Painter, c: Pos2, glyph: Icon, color: Color32) {
 
 #[cfg(test)]
 mod tests {
-    use super::startup_frame;
+    use super::{Context, FontFamily, FontId, fonts, medium, startup_frame};
+
+    #[test]
+    fn answer_and_review_fonts_cover_status_marks_and_box_lines() {
+        let ctx = Context::default();
+        fonts(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            ctx.fonts_mut(|f| {
+                for font in [
+                    FontId::proportional(14.),
+                    medium(14.),
+                    FontId::monospace(13.),
+                ] {
+                    for ch in "✓✗✘✕☒●◆⇒├│└─".chars() {
+                        assert!(f.has_glyph(&font, ch), "{font:?} missing {ch}");
+                    }
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn review_font_does_not_add_invisible_characters() {
+        let ctx = Context::default();
+        fonts(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            ctx.fonts_mut(|f| {
+                let mono = FontId::monospace(13.);
+                for ch in '\u{fe00}'..='\u{fe0f}' {
+                    assert!(!f.has_glyph(&mono, ch), "unexpected glyph for {ch:?}");
+                }
+                // egui synthesizes zero-width glyphs for these controls even
+                // without a font mapping, so check the actual font tables too.
+                let mut font = f.fonts.font(&FontFamily::Monospace);
+                for ch in ['\u{200b}', '\u{200d}', '\u{202e}', '\u{2060}'] {
+                    assert!(!font.characters().contains_key(&ch), "font maps {ch:?}");
+                }
+            });
+        });
+    }
 
     #[test]
     fn pip_lands_opens_the_laptop_then_waves_and_settles() {
