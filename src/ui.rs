@@ -650,6 +650,8 @@ impl Molt {
             bottom -= 65.;
             let r = Rect::from_min_size(pos2(10., bottom), vec2(bar - 20., 64.));
             self.bulk_actions(&mut space(ui, r));
+        } else {
+            bottom -= self.idle_note(ui, bar, bottom);
         }
         let mut list = space(
             ui,

@@ -5,6 +5,16 @@ pub const fn default_days() -> u16 {
     3
 }
 
+/// Say once that idle chats leave the sidebar: from the first time it happens,
+/// in any profile, until the person closes the note.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum IdleNote {
+    #[default]
+    NotYet,
+    Show,
+    Seen,
+}
+
 #[derive(Default)]
 pub struct Inbox {
     pub working_collapsed: bool,
@@ -154,6 +164,9 @@ impl Molt {
                 chat.updated = time;
             } else {
                 chat.settled = true;
+                if self.prefs.idle_note == IdleNote::NotYet {
+                    self.prefs.idle_note = IdleNote::Show;
+                }
             }
             changed = true;
         }
@@ -305,6 +318,37 @@ mod tests {
         let old: Snapshot = serde_json::from_value(legacy).unwrap();
         assert_eq!(old.prefs.settle_days, 3);
         assert!(old.chats[1].settled && old.chats[1].snoozed_until.is_none());
+    }
+
+    #[test]
+    fn idle_note_starts_once_when_an_old_profile_first_loses_a_chat() {
+        let ctx = Context::default();
+        let mut app = Molt::new(&ctx, Some("fixture".into()));
+        let snoozed = add(&mut app, "snoozed");
+        app.defer_chats(vec![snoozed], Some(200));
+        app.deadlines(200);
+        // Waking a chat, or settling one by hand, is not news.
+        app.defer_chats(vec![snoozed], None);
+        assert_eq!(app.prefs.idle_note, IdleNote::NotYet);
+        // 0.7 has neither setting. Its first launch here settles the old chat.
+        let quiet = add(&mut app, "quiet");
+        let mut old = serde_json::to_value(app.snapshot()).unwrap();
+        let prefs = old["prefs"].as_object_mut().unwrap();
+        assert!(prefs.remove("settle_days").is_some() && prefs.remove("idle_note").is_some());
+        app.prefs = serde_json::from_value(old["prefs"].clone()).unwrap();
+        assert_eq!(app.prefs.idle_note, IdleNote::NotYet);
+        app.deadlines(100 + 3 * 86400);
+        assert!(app.chats[&quiet].settled);
+        assert_eq!(app.prefs.idle_note, IdleNote::Show);
+        // Unread, it survives a restart. Once closed, it never returns.
+        let saved = serde_json::to_value(app.snapshot()).unwrap();
+        let restored: Snapshot = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.prefs.idle_note, IdleNote::Show);
+        app.prefs.idle_note = IdleNote::Seen;
+        let next = add(&mut app, "next");
+        app.deadlines(100 + 3 * 86400);
+        assert!(app.chats[&next].settled);
+        assert_eq!(app.prefs.idle_note, IdleNote::Seen);
     }
 
     #[test]

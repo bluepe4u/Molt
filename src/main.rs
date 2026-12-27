@@ -251,6 +251,8 @@ struct Preferences {
     compact: bool,
     #[serde(default = "inbox::default_days")]
     settle_days: u16,
+    #[serde(default)]
+    idle_note: inbox::IdleNote,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -272,6 +274,7 @@ impl Default for Preferences {
             recent: vec![],
             compact: false,
             settle_days: inbox::default_days(),
+            idle_note: Default::default(),
         }
     }
 }

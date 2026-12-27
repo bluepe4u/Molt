@@ -1,5 +1,5 @@
 use super::*;
-use crate::inbox::Attention;
+use crate::inbox::{Attention, IdleNote};
 use indexmap::IndexMap;
 use std::path::PathBuf;
 
@@ -390,6 +390,50 @@ impl Molt {
                 self.overlay.targets = self.inbox.selected.clone();
             }
         });
+    }
+
+    /// Sits where the chats went missing, above Settings. Returns the height it took.
+    pub(super) fn idle_note(&mut self, ui: &mut Ui, bar: f32, bottom: f32) -> f32 {
+        let days = self.prefs.settle_days;
+        if self.prefs.idle_note != IdleNote::Show || days == 0 {
+            return 0.;
+        }
+        let c = self.palette();
+        let width = bar - 20.;
+        let note = format!(
+            "Chats idle for {days} {} leave this list. Search still finds them.",
+            if days == 1 { "day" } else { "days" }
+        );
+        let galley = ui.painter().layout(
+            note.clone(),
+            FontId::proportional(12.),
+            c.muted,
+            width - 24.,
+        );
+        let height = galley.size().y + 78.;
+        let r = Rect::from_min_size(pos2(10., bottom - height), vec2(width, height - 4.));
+        ui.painter().rect_filled(r, 8., c.raised);
+        let mut card = space(ui, r.shrink2(vec2(12., 9.)));
+        card.spacing_mut().item_spacing.y = 5.;
+        card.label(RichText::new("Idle chats moved").size(13.).color(c.ink));
+        let (text, hit) = card.allocate_exact_size(galley.size(), Sense::hover());
+        card.painter().galley(text.min, galley, c.muted);
+        hit.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &note));
+        card.horizontal(|ui| {
+            let read = ui.button("Got it").clicked();
+            let change = ui.button("Change days").clicked();
+            if read || change {
+                self.prefs.idle_note = IdleNote::Seen;
+                self.focus = true;
+                self.dirty();
+                ui.ctx().request_repaint();
+            }
+            if change {
+                self.open(Dialog::Settings);
+                self.page = Page::General;
+            }
+        });
+        height
     }
 
     pub(super) fn settle_toast(&mut self, ui: &Ui, center: Pos2, width: f32) {
