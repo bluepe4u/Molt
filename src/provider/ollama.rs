@@ -101,6 +101,7 @@ pub(super) fn ask(
 struct Frame {
     done: bool,
     done_reason: Option<String>,
+    #[serde(deserialize_with = "object")]
     message: Message,
     error: Option<Value>,
     prompt_eval_count: Option<u64>,
@@ -112,12 +113,13 @@ struct Message {
     #[serde(default)]
     content: String,
     #[serde(default)]
-    tool_calls: Vec<Call>,
+    tool_calls: Vec<Object<Call>>,
     function_call: Option<Value>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Call {
+    #[serde(deserialize_with = "object")]
     function: Function,
     #[serde(rename = "type")]
     kind: Option<String>,
@@ -127,6 +129,7 @@ struct Call {
 #[serde(deny_unknown_fields)]
 struct Function {
     name: String,
+    #[serde(deserialize_with = "object")]
     arguments: Arguments,
     index: Option<u64>,
 }
@@ -146,7 +149,7 @@ pub(super) fn parse(text: &str) -> Result<Completion, String> {
     let mut calls = Vec::new();
     let mut final_frame = None;
     for line in text.lines() {
-        let mut frame: Frame = serde_json::from_str(line).map_err(|_| invalid)?;
+        let Object(mut frame): Object<Frame> = serde_json::from_str(line).map_err(|_| invalid)?;
         let msg = &mut frame.message;
         if final_frame.is_some()
             || frame.error.is_some()
@@ -169,7 +172,7 @@ pub(super) fn parse(text: &str) -> Result<Completion, String> {
     let data = final_frame.ok_or(invalid)?;
     let mut result = match calls.as_slice() {
         [] => Completion::answer(content)?,
-        [call]
+        [Object(call)]
             if content.trim().is_empty()
                 && call.function.name == "shell"
                 && call.kind.as_deref().is_none_or(|k| k == "function")
@@ -372,6 +375,38 @@ mod tests {
             format!("{piece}\n{{\"error\":\"failed\"}}"),
         ] {
             assert!(parse(&bad).is_err());
+        }
+    }
+    #[test]
+    fn positional_arrays_cannot_supply_a_shell_call() {
+        let good = frame();
+        let message = &good["message"];
+        let calls = &message["tool_calls"];
+        let function = &calls[0]["function"];
+        assert!(matches!(
+            parse(&good.to_string()).unwrap().intent,
+            Intent::Shell { timeout_s: 10, .. }
+        ));
+        for (path, array) in [
+            ("", json!([true, "stop", message, null, null, null])),
+            ("/message", json!(["assistant", "", calls, null])),
+            ("/message/tool_calls/0", json!([function, null, null])),
+            (
+                "/message/tool_calls/0/function",
+                json!(["shell", function["arguments"], 0]),
+            ),
+            (
+                "/message/tool_calls/0/function/arguments",
+                json!(["echo hello", 10]),
+            ),
+        ] {
+            let mut bad = good.clone();
+            *bad.pointer_mut(path).unwrap() = array;
+            assert_eq!(
+                parse(&bad.to_string()).unwrap_err(),
+                "Expected a complete Ollama answer or a single shell request.",
+                "{bad}"
+            );
         }
     }
     #[test]

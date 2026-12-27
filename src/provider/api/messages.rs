@@ -69,7 +69,8 @@ struct Frame {
     kind: String,
     role: String,
     stop_reason: String,
-    content: Vec<Block>,
+    content: Vec<Object<Block>>,
+    #[serde(deserialize_with = "object")]
     usage: Counts,
     error: Option<Value>,
 }
@@ -118,7 +119,7 @@ pub(super) fn parse(model: &Model, text: &str) -> Result<Completion, String> {
     let mut prefix = vec![];
     let mut texts = vec![];
     let mut call = None;
-    for block in frame.content {
+    for Object(block) in frame.content {
         if call.is_some() {
             return Err(INVALID.into());
         }
