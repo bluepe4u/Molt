@@ -1,0 +1,21 @@
+# Temporary: measures the macOS sandbox for this draft. Removed before review.
+name: Sandbox probe
+on:
+  pull_request:
+    paths: ['.github/workflows/zz-probe.yml', 'scripts/zz-probe.sh']
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo build --locked --no-default-features --example zz_try
+      - run: bash scripts/zz-probe.sh

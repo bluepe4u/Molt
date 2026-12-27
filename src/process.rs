@@ -1,4 +1,6 @@
 //! Blocking process supervision. Called only on a worker thread.
+pub mod confine;
+
 use process_wrap::std::*;
 use std::{
     io::{self, BufRead, BufReader, Read, Write},

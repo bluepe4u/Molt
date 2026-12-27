@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 const INVALID: &str = "Context edit rejected: use a regular UTF-8 transcript.json with only an items array of role/text entries. Previous context retained.";
@@ -50,6 +50,10 @@ impl Workspace {
             original,
             max_input,
         })
+    }
+    /// Only this command uses it, and it is removed afterwards.
+    pub fn folder(&self) -> &Path {
+        self._directory.path()
     }
     pub fn read_edit(&self) -> Result<Option<Transcript>, String> {
         let metadata = fs::symlink_metadata(&self.path).map_err(|_| INVALID)?;

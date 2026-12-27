@@ -4,7 +4,11 @@
 //! can only withhold, never share, and it does not confine a shell script.
 use super::{LIMIT, read};
 use icu_normalizer::ComposingNormalizerBorrowed;
-use std::path::{Component, Path, PathBuf};
+use std::{
+    io::ErrorKind,
+    path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 pub const LIST: &str = ".moltignore";
 /// What the model gets instead of a private path. The same for a missing file,
@@ -37,6 +41,8 @@ pub struct Rule {
 }
 #[derive(Debug, Clone, Default)]
 pub struct Private(Vec<Rule>);
+/// A rule and how far down a path it has matched.
+type Progress<'a> = (&'a Rule, Vec<bool>);
 
 fn nfc(s: &str) -> String {
     ComposingNormalizerBorrowed::new_nfc()
@@ -191,29 +197,36 @@ impl Rule {
     }
     // Step through every way to match at once: a repository supplies these rules,
     // and backtracking over several `**` could take forever.
-    fn covers(&self, path: &[Vec<char>]) -> bool {
-        let end = self.folded.len();
-        let settle = |at: &mut Vec<bool>| {
-            for i in 0..end {
-                if at[i] && self.folded[i] == Part::Any {
-                    at[i + 1] = true;
-                }
-            }
-        };
-        let mut at = vec![false; end + 1];
+    fn start(&self) -> Vec<bool> {
+        let mut at = vec![false; self.folded.len() + 1];
         at[0] = true;
-        settle(&mut at);
-        path.iter().any(|name| {
-            let mut next = vec![false; end + 1];
-            for i in (0..end).filter(|&i| at[i]) {
-                match &self.folded[i] {
-                    Part::Any => next[i] = true,
-                    Part::Name(rule) => next[i + 1] |= matches(rule, name),
-                }
+        self.settle(&mut at);
+        at
+    }
+    fn settle(&self, at: &mut [bool]) {
+        for (i, part) in self.folded.iter().enumerate() {
+            if at[i] && *part == Part::Any {
+                at[i + 1] = true;
             }
-            settle(&mut next);
-            at = next;
-            at[end]
+        }
+    }
+    /// One folder deeper. The rule covers the path once the last flag is set.
+    fn step(&self, at: &[bool], name: &[char]) -> Vec<bool> {
+        let mut next = vec![false; at.len()];
+        for (i, part) in self.folded.iter().enumerate().filter(|(i, _)| at[*i]) {
+            match part {
+                Part::Any => next[i] = true,
+                Part::Name(rule) => next[i + 1] |= matches(rule, name),
+            }
+        }
+        self.settle(&mut next);
+        next
+    }
+    fn covers(&self, path: &[Vec<char>]) -> bool {
+        let mut at = self.start();
+        path.iter().any(|name| {
+            at = self.step(&at, name);
+            at[self.folded.len()]
         })
     }
     /// The same rule for Git, whose `icase` covers ASCII only.
@@ -285,7 +298,7 @@ fn parse(text: &str) -> Result<Vec<Rule>, String> {
 }
 fn own(root: &Path) -> Result<Vec<Rule>, String> {
     match root.join(LIST).symlink_metadata() {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         _ => (),
     }
     let text = read(root, Path::new(LIST), BYTES)
@@ -306,6 +319,14 @@ fn main_checkout(root: &Path) -> Option<PathBuf> {
 }
 
 impl Private {
+    /// The files the rules came from.
+    pub(crate) fn lists(root: &Path) -> Vec<PathBuf> {
+        std::iter::once(root.to_path_buf())
+            .chain(main_checkout(root))
+            .map(|folder| folder.join(LIST))
+            .filter(|list| list.symlink_metadata().is_ok_and(|meta| meta.is_file()))
+            .collect()
+    }
     /// Fails closed: a list that cannot be read or understood is an error, never
     /// an empty list.
     pub fn load(root: &Path) -> Result<Self, String> {
@@ -369,7 +390,64 @@ impl Private {
     pub fn covers(&self, path: &Path) -> bool {
         self.rule(path).is_some()
     }
-    pub(super) fn is_empty(&self) -> bool {
+    /// Every path under `root` that the list covers right now, by the exact name
+    /// the system uses. A private folder stands for everything in it, and a
+    /// private link for the place it leads to. A folder that cannot be searched
+    /// counts as private, because nobody can say what is in it.
+    pub(crate) fn present(&self, root: &Path, stop: &AtomicBool) -> Result<Vec<PathBuf>, String> {
+        let mut found = Vec::new();
+        let start = self.0.iter().map(|rule| (rule, rule.start())).collect();
+        let mut folders: Vec<(PathBuf, Vec<Progress>)> = vec![(root.into(), start)];
+        while let Some((folder, rules)) = folders.pop() {
+            if stop.load(Ordering::Relaxed) {
+                return Err("Stopped".into());
+            }
+            let entries = match folder
+                .read_dir()
+                .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+            {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(_) if folder != root => {
+                    found.push(folder);
+                    continue;
+                }
+                Err(e) => return Err(format!("Cannot look for private files: {e}.")),
+            };
+            for entry in entries {
+                let name = entry.file_name();
+                // Git's own store holds copies under other names. See SECURITY.md.
+                if name == ".git" {
+                    continue;
+                }
+                let name = fold(&name.to_string_lossy()).chars().collect::<Vec<_>>();
+                let deeper = rules
+                    .iter()
+                    .map(|(rule, at)| (*rule, rule.step(at, &name)))
+                    .filter(|(_, at)| at.contains(&true))
+                    .collect::<Vec<_>>();
+                if deeper.iter().any(|(_, at)| at.last() == Some(&true)) {
+                    match entry.path().canonicalize() {
+                        Ok(real) if root.starts_with(&real) => {
+                            return Err(format!(
+                                "A private link in {LIST} leads to a folder that holds this project."
+                            ));
+                        }
+                        Ok(real) => found.push(real),
+                        // A link that leads nowhere, or a file that is already gone.
+                        Err(e) if e.kind() == ErrorKind::NotFound => (),
+                        Err(e) => return Err(format!("Cannot find a private file: {e}.")),
+                    }
+                } else if !deeper.is_empty() && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    folders.push((entry.path(), deeper));
+                }
+            }
+        }
+        found.sort();
+        found.dedup_by(|path, folder| path.starts_with(folder));
+        Ok(found)
+    }
+    pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
     pub(super) fn pathspecs(&self) -> impl Iterator<Item = String> {
