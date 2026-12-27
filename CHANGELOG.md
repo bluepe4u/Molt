@@ -29,7 +29,9 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 - When the model asks for a command Molt can’t accept, such as a script over 8,192 bytes or one with invisible characters, the task no longer stops there. The command still never runs. The model is told why and can try again within the same message budget, and three refusals in a row stop the turn.
 - Commands work in folders without Git even when checkpoints are enabled in Manual and Auto. Molt asks you to **Run once** without a checkpoint for each script.
 
-- Each finished turn now ends with one line that lists the tracked files its commands changed. Open it to see the diff. It appears only when the turn has a checkpoint, and new files are not covered. When a folder reaches its limit of eight checkpoints, ones that changed nothing are now dropped first.
+- Each finished turn now ends with one line that lists the files its commands changed, new files included. Open it to see the diff. It appears only when the turn has a checkpoint.
+- **Undo this turn…** returns every file a turn changed to how it was before, after one review: edits go back, deleted files return and files the turn created are deleted. A file that changed since the turn stays as it is, and the review names it. If anything changes after the review, nothing is undone. **Changes → Recovery** keeps a copy of what the undo removed.
+- Checkpoints now also copy new text files that Git doesn’t ignore, and Recovery can restore or delete them. At a folder’s limit of eight, checkpoints that changed nothing are dropped first and older ones of the same turn are joined, so a long turn can still be undone.
 - Molt opens straight to your last chat, or to **Chat only** on first launch. **Open folder** is optional, and canceling it leaves your chat and draft in place.
 - Lighter desktop styling in both themes: regular-weight text, finer icons, quieter buttons and softer contrasts between navigation, messages and hints.
 - Drafts, messages and literal text now use bundled fallback fonts for Japanese and additional monochrome emoji, including 東京 and 🦀.

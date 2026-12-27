@@ -44,7 +44,7 @@ These are documented limits, not bugs. Do not "fix" them in passing; propose a c
 
 - Approval is not a sandbox. An approved script can reach anything the person can, and Stop cannot undo it.
 - Full access is intended to run unattended. It skips the reviewer, so risky commands run too, with the person's full permissions and network access.
-- `~/.molt` holds history, drafts, checkpoints and exports in plaintext.
+- `~/.molt` holds history, drafts, checkpoints and exports in plaintext. Checkpoints include untracked text files that Git does not ignore, under the same exclusions as tracked files.
 - Command output and native reads can contain secrets, and they go to the chosen provider. Names are filtered, contents are not.
 - A program already running as the same user can read what Molt can read.
 - In Auto the reviewer is the only check at a Git root. One wrong verdict can force-push, delete files or expose a key; no keyword screen or sandbox stands behind it. This is a deliberate choice, to ask the person less often.
