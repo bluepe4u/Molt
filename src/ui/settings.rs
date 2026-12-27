@@ -2,9 +2,13 @@ use super::controls::*;
 use super::panels::{item, segments};
 use super::setup::ModelPage;
 use super::*;
-use crate::agent::{Details, Limits, Meter};
+use crate::agent::{Details, Instructions, Limits, Meter};
 use crate::provider::{Gateway, Protocol, Provider};
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::mpsc,
+};
 
 fn usage_details(ui: &mut Ui, d: &Details, calls: usize) {
     ui.horizontal_wrapped(|ui| {
@@ -72,6 +76,40 @@ fn estimate_label(d: &Details) -> String {
         format!("~${:.6}", d.estimated_usd)
     } else {
         "Not priced".into()
+    }
+}
+
+/// The project's AGENTS.md as the next request would carry it. Read off the drawing
+/// thread each time the Context page opens, and forgotten when it closes.
+#[derive(Default)]
+pub(super) struct ProjectFile {
+    root: PathBuf,
+    rx: Option<mpsc::Receiver<Option<Instructions>>>,
+    found: Option<Option<Instructions>>,
+}
+impl ProjectFile {
+    /// `None` while the read is still running.
+    fn get(&mut self, ctx: &eframe::egui::Context, root: &Path) -> Option<Option<&Instructions>> {
+        if self.root != root {
+            let (tx, rx) = mpsc::channel();
+            *self = Self {
+                root: root.to_owned(),
+                rx: Some(rx),
+                found: None,
+            };
+            let (root, ctx) = (root.to_owned(), ctx.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(Instructions::read(&root));
+                ctx.request_repaint();
+            });
+        }
+        if let Some(rx) = &self.rx
+            && let Ok(found) = rx.try_recv()
+        {
+            self.rx = None;
+            self.found = Some(found);
+        }
+        self.found.as_ref().map(Option::as_ref)
     }
 }
 
@@ -489,7 +527,7 @@ impl Molt {
             setting(
                 ui,
                 "Share project reads automatically",
-                "Share supported reads in Manual and in Auto when no boundaries are set. Applies to new turns.",
+                "Send AGENTS.md. Share supported reads in Manual, and in Auto when no boundaries are set. Applies to new turns.",
                 |ui| {
                     switch(
                         ui,
@@ -818,8 +856,19 @@ impl Molt {
         }
     }
 
-    fn context_settings(&self, ui: &mut Ui) {
-        let session = self.session();
+    fn context_settings(&mut self, ui: &mut Ui) {
+        let running = self.running(self.active);
+        let session = &self.chats[&self.active].session;
+        // Commands can change the file, so read it again after a turn.
+        if running {
+            self.overlay.instructions = Default::default();
+        }
+        let sends = session.sends_instructions(self.prefs.share_reads);
+        let file = if sends && !running {
+            self.overlay.instructions.get(ui.ctx(), session.cwd())
+        } else {
+            Some(None)
+        };
         let draft = self.chats[&self.active].message();
         let chat_only = session.policy == crate::Policy::ChatOnly;
         section(ui, "Current conversation");
@@ -844,6 +893,23 @@ impl Molt {
                     ui.label(count(session.history.len(), "entry", "entries"));
                 },
             );
+            let (state, note) = match file {
+                _ if chat_only => ("Not sent", "Chat only sends no project files."),
+                _ if !sends => (
+                    "Off",
+                    "Share project reads automatically is off in General, so AGENTS.md is not sent.",
+                ),
+                _ if running => ("On", "Molt reads AGENTS.md again for every model call."),
+                None => ("Reading…", ""),
+                Some(None) => (
+                    "None",
+                    "Molt sends AGENTS.md from the project folder when there is one.",
+                ),
+                Some(Some(found)) => (found.label.as_str(), found.detail.as_str()),
+            };
+            setting(ui, "Project instructions", note, |ui| {
+                ui.label(state);
+            });
             setting(ui, "Last model input", "", |ui| {
                 if session.meter.calls == 0 {
                     ui.weak("No requests yet");
@@ -856,13 +922,15 @@ impl Molt {
         section(ui, "Next model input");
         ui.weak(if chat_only {
             "Includes the current Chat only exchange, runtime details and draft. No project path or attachments. Nothing is sent."
+        } else if sends {
+            "Includes any AGENTS.md, the working transcript, runtime details, draft and attached text. Provider formatting and system instructions are separate. Nothing is sent."
         } else {
             "Includes the working transcript, runtime details, draft and attached text. Provider formatting and system instructions are separate. Nothing is sent."
         });
         if !draft.is_empty() && ui.button("Copy draft").clicked() {
             ui.ctx().copy_text(draft.clone());
         }
-        if self.running(self.active) {
+        if running {
             Feedback::Unavailable.show(
                 ui,
                 "Finish the current turn or review to inspect the next input.",
@@ -872,10 +940,15 @@ impl Molt {
         CollapsingHeader::new("Inspect input")
             .id_salt(("inspect-input", self.active))
             .show(ui, |ui| {
+                let Some(instructions) = file else {
+                    Feedback::Loading.show(ui, "Reading AGENTS.md…");
+                    return;
+                };
                 match session.preview_with_limits(
                     &draft,
                     self.prefs.share_reads,
                     self.prefs.turn_budgets.limits(session),
+                    instructions,
                 ) {
                     Ok(body) => {
                         if ui.button("Copy input").clicked() {

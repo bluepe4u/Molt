@@ -32,10 +32,12 @@ One developer, on their own computer, with their own provider account, in folder
 ## Rules that must not break
 
 - **Approval.** In Manual, each run needs a new decision tied to the exact script and directory. In Auto, only a fresh, valid verdict bound to that call can replace it. The reviewer judges every script, including risky ones. Missing, malformed, failed or stale verdicts go to the person. In Full access, the person confirms once for one chat, and valid calls from its live turns then run without review. That grant ends on revocation, a model change or a restart, and never reaches a fork or new chat. Plan and Chat only never run a script. Nothing about an approval or grant is saved.
+- **Readable review.** A personal review shows the exact script and folder. An invisible character, or one that no bundled font can draw, means the command can’t be approved. A blank character that isn’t an ordinary space, tab or line feed is marked where it stands and named above the text, never replaced. This covers the chat’s review and the person’s own terminal, not Auto or Full access, which have no personal review.
 - **One shell.** One validated native `shell` call is the only way to a proposal. Text that looks like a command stays text.
 - **Credentials.** Keys and renewable tokens live only in Molt's own OS credential entries. They never appear in logs, snapshots, prompts, arguments, URLs or the environment of a shell job. Only the matching official HTTPS origin receives them.
 - **Routes.** No redirects, proxies, automatic retries or billing fallback. A started chat stays on its connection.
 - **Native reads.** Bounded, inside the project, no links, sensitive names and the person’s private paths excluded. A private list that cannot be read stops them. They never become a way around the shell review.
+- **Project instructions.** The root `AGENTS.md` is read under the same rules and sent with each request, unless the chat is Chat only or the person turned sharing off. It is untrusted text: it cannot approve a command, change a mode or reach the Auto reviewer.
 - **Failure.** Every unclear state fails closed: nothing runs and nothing is sent. One case is clear rather than unclear: a complete, valid reply whose script or timeout breaks a stated limit. That script never becomes a proposal, so it cannot be approved, reviewed or run, but the model is told which limit it broke and may try again within the same turn budget. Three such refusals in a row end the turn.
 
 ## Risks accepted today
@@ -44,7 +46,7 @@ These are documented limits, not bugs. Do not "fix" them in passing; propose a c
 
 - Approval is not a sandbox. An approved script can reach anything the person can, and Stop cannot undo it.
 - Full access is intended to run unattended. It skips the reviewer, so risky commands run too, with the person's full permissions and network access.
-- `~/.molt` holds history, drafts, checkpoints and exports in plaintext.
+- `~/.molt` holds history, drafts, checkpoints and exports in plaintext. Checkpoints include untracked text files that Git does not ignore, under the same exclusions as tracked files.
 - Command output and native reads can contain secrets, and they go to the chosen provider. Names are filtered, contents are not.
 - Marking a file private only stops Molt from reading or copying it by itself. A script can still open it, whether the person, Auto or Full access let it run, and Auto’s reviewer is not told which files are private.
 - A program already running as the same user can read what Molt can read.

@@ -1,6 +1,6 @@
 # What developers need
 
-Ten needs developers state in public about coding harnesses, and where Molt stands on each. Votes were read on 26 December 2026; Molt's status is from `main` at `09db913`. What Molt is for is in [PRODUCT.md](PRODUCT.md); this page is evidence for choosing work, not a commitment. Plans stay in the [roadmap](../ROADMAP.md).
+Ten needs developers state in public about coding harnesses, and where Molt stands on each. Votes were read on 26 December 2026; Molt's status is from `main` at `09db913`; needs 3 and 10 also count [undoing a whole turn](https://github.com/bluepe4u/Molt/pull/64). What Molt is for is in [PRODUCT.md](PRODUCT.md); this page is evidence for choosing work, not a commitment. Plans stay in the [roadmap](../ROADMAP.md).
 
 ## The ten
 
@@ -25,20 +25,20 @@ Survey figures come from Stack Overflow's 2026 Developer Survey, [published AI d
 
 1. **Project instructions: missing.** Nothing in `src/` looks for `AGENTS.md`, `CLAUDE.md` or a skills folder, and [the prompt](../src/prompt.txt) does not mention them. The model sees one only if it decides to read it or the person attaches it.
 2. **Hard tasks: partly.** Molt never swaps the model silently, and the model can [edit its working context](../README.md#working-context-is-not-history). [A benchmark](../bench/README.md) is ready but has not had a live run, so there is no evidence yet that Molt does hard tasks well.
-3. **Checking: partly.** **Changes** shows working and staged diffs by file and hunk, and each command keeps its script and output. A finished turn with a checkpoint also lists the tracked files it changed, with a diff. New files are not in that list, checkpoints are off by default in Manual, and there is no editor integration.
+3. **Checking: partly.** **Changes** shows working and staged diffs by file and hunk, and each command keeps its script and output. A finished turn with a checkpoint also lists the files it changed or created, with a diff. Checkpoints are off by default in Manual, and there is no editor integration.
 4. **Where I work: partly.** CI builds macOS, Windows and Linux packages, but [Windows and Linux qualification has not run](qualification-08.md) and nothing is released. There is no remote mode.
 5. **Fast and steady: partly.** Reading older messages does not jump to new text, and an [idle Mac retest](performance.md#idle-retest--selected-theme-pinned) measured 108 MiB and 0.017% of a core. Matched active use, and idle use on Windows, are unmeasured.
 6. **Cost: partly.** [Per-message budgets](../README.md#message-budgets) cap calls and estimated dollars, and usage is shown by model. The dollar cap is checked after each call, so one call can pass it. Whether Molt uses fewer tokens than other harnesses is not measured.
 7. **Extending: missing.** One shell and no MCP or Skills is a [product choice](PRODUCT.md#outside-the-scope-today). The shell can still run any installed command-line tool. High demand is a reason to revisit the open question there, not to add a second tool in passing.
 8. **Control: met.** Manual is the default and needs a decision for each exact script. Plan never runs one. A waiting review has no timer that approves it. Two limits remain: [approval is not a sandbox](SECURITY.md#risks-accepted-today), and in opt-in Auto one wrong verdict can do damage.
 9. **Privacy: partly.** Native reads skip a [fixed list of sensitive names](../src/files.rs), and commands do not inherit common credential variables. A person can [mark more paths private](../README.md#keep-files-private), but an approved script can still read anything they can.
-10. **Undo: partly.** [Recovery](../README.md#recover-a-file-or-isolate-a-task) restores one tracked text file at a time and is off by default in Manual. New and untracked files are not covered, which is the loss Codex 9203 describes. Nothing rewinds the conversation with the files.
+10. **Undo: partly.** [Recovery](../README.md#recover-a-file-or-isolate-a-task) restores one text file, or undoes a whole turn including the files it created, and refuses files changed since. It is off by default in Manual and does not check files that Git ignores. Nothing rewinds the conversation with the files.
 
 ## Build next
 
 1. **Read the project's `AGENTS.md`.** It has the most votes by far, Molt has nothing, and it fits one shell because it is text, not a tool. *Done means:* a project chat includes the root file within a size limit, **Inspect input** shows it, and Chat only never sends it. It stays untrusted text: it cannot approve a command, and the Auto reviewer does not receive it.
-2. **Undo a whole turn.** Build on the list of files each turn changed: restore them all at once, and cover files the turn created. *Done means:* one reviewed action returns those files to their state before the turn, and it refuses any file edited since. Covering new files also closes a gap in need 3.
-3. **Let people mark files as private.** *Done means:* a project file lists paths that native reads, search, Git reads and checkpoints all skip, with tests for each. The interface must say that an approved script can still open them.
+2. **Undo a whole turn.** Built: open a finished turn's line. *Done means:* one reviewed action returns those files to their state before the turn, and it refuses any file edited since. Covering new files also closes a gap in need 3.
+3. **Let people mark files as private.** Built: use the lock in **Files**, or list paths in `.moltignore`. *Done means:* a project file lists paths that native reads, search, Git reads and checkpoints all skip, with tests for each. The interface must say that an approved script can still open them.
 
 Need 2 outranks two of these but calls for a measurement before a feature: run the task benchmark first. Needs 4 to 6 mostly wait on qualification and measurement already in the [roadmap](../ROADMAP.md).
 

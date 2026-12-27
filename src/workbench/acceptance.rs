@@ -108,7 +108,10 @@ fn checkpoint_exclusions_restore_stale_delete_and_forget() {
     capture.finish().unwrap();
     let points = checkpoints::load(r, &f.vault).unwrap();
     let point = &points[0];
-    assert_eq!(point.files.len(), 2);
+    // The untracked file is covered as well. A changed secret has no copy.
+    assert_eq!(point.files.len(), 3);
+    assert_eq!(point.files[2].path, Path::new("untracked.txt"));
+    assert_eq!(point.uncopied, [Path::new(".env")]);
     assert_eq!(point.skipped, 9);
     let edit = &point.files[1];
     assert!(edit.preview().contains("- one\n+ two"));
@@ -448,6 +451,8 @@ fn private_files_are_never_copied_into_a_checkpoint() {
         fs::write(r.join(name), "hush before\n").unwrap();
     }
     run(r, &["add", "--", "plans", "notes.txt"]).unwrap();
+    // Neither is a private file that Git does not track yet.
+    fs::write(r.join("plans/new.txt"), "hush before\n").unwrap();
     fs::write(r.join(".moltignore"), "/Plans\nnotes.txt\n").unwrap();
     let copies = || {
         fs::read_dir(&f.vault)
@@ -457,13 +462,26 @@ fn private_files_are_never_copied_into_a_checkpoint() {
     };
     let capture = f.capture();
     assert!(copies().contains("one") && !copies().contains("hush"));
-    for name in ["plans/a.txt", "notes.txt", "text.txt"] {
+    let private = [
+        "notes.txt",
+        "plans/a.txt",
+        "plans/created.txt",
+        "plans/new.txt",
+    ];
+    for name in private.iter().chain(&["text.txt"]) {
         fs::write(r.join(name), "hush after\n").unwrap();
     }
+    // The command cannot take a file off the list to have it copied.
+    fs::remove_file(r.join(".moltignore")).unwrap();
     capture.finish().unwrap();
     let points = checkpoints::load(r, &f.vault).unwrap();
     let paths = points[0].files.iter().map(|c| c.path.as_path());
     assert_eq!(paths.collect::<Vec<_>>(), [Path::new("text.txt")]);
+    // The person still learns that they changed, and so did the list.
+    let mut named = points[0].uncopied.clone();
+    named.sort();
+    assert_eq!(named[0], Path::new(".moltignore"));
+    assert_eq!(named[1..], private.map(PathBuf::from));
     assert_eq!(copies().matches("hush").count(), 1);
     // A list that cannot be used stops the command, not the protection.
     fs::write(r.join(".moltignore"), "notes.txt\n!notes.txt\n").unwrap();

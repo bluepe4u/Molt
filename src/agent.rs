@@ -6,6 +6,7 @@ mod review;
 pub use review::Review;
 pub(crate) use review::ReviewCall;
 mod context;
+mod instructions;
 mod risks;
 pub use crate::provider::Completion;
 use crate::{
@@ -15,6 +16,7 @@ use crate::{
 };
 pub use context::Transcript;
 use context::Workspace;
+pub use instructions::Instructions;
 pub use risks::{Risk, risks};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
@@ -144,6 +146,10 @@ fn unreviewable(c: char) -> bool {
 /// A literal shell script must be safe to display for a one-time decision.
 pub fn reviewable_script(script: &str) -> bool {
     !script.trim().is_empty() && script.len() <= MAX_SCRIPT && !script.chars().any(unreviewable)
+}
+/// The folder is part of the same decision, so its whole path must be readable too.
+pub fn reviewable_folder(path: &std::path::Path) -> bool {
+    path.to_str().is_some_and(|s| !s.chars().any(hidden))
 }
 
 fn valid_command(script: &str, timeout_s: u64, max_s: u64) -> bool {
@@ -356,6 +362,9 @@ pub struct Session {
     full_access_call: Option<uuid::Uuid>,
     #[serde(skip)]
     share_reads: bool,
+    // Fixed when the message is sent. A downgrade to Manual keeps it for the turn.
+    #[serde(skip)]
+    instructions: bool,
     // Explicit indices in the append-only visible history, never in the
     // model-editable Transcript. Older snapshots have no eligible messages.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -595,6 +604,7 @@ impl Session {
         limits: Limits,
     ) -> Job {
         self.share_reads = sharing;
+        self.instructions = self.sends_instructions(sharing);
         self.pending = None;
         self.steering = None;
         self.judging = None;
@@ -671,6 +681,16 @@ impl Session {
             Policy::Auto => sharing && self.boundaries.is_empty(),
         }
     }
+    /// Whether requests carry the project's AGENTS.md. The person's sharing choice
+    /// decides, as it does for native reads. Auto boundaries limit what the model
+    /// asks for, and this file is not its request, so they do not hold it back.
+    pub fn sends_instructions(&self, sharing: bool) -> bool {
+        match self.policy {
+            Policy::Plan => true,
+            Policy::ChatOnly => false,
+            Policy::Manual | Policy::Auto | Policy::FullAccess => sharing,
+        }
+    }
     fn inspection(&self, p: &Proposal) -> Option<Inspect> {
         if !self.native_reads(self.share_reads) {
             return None;
@@ -727,6 +747,7 @@ impl Session {
             },
             shell: SHELL,
             memory,
+            project_instructions: None,
             history,
             meter: self.meter.clone(),
             calls_left: budget.calls_left(),
@@ -739,14 +760,21 @@ impl Session {
     pub fn preview(&self, draft: &str) -> Result<String, String> {
         self.preview_with_reads(draft, false)
     }
+    /// Reads the project's AGENTS.md itself, so do not call it while drawing.
     pub fn preview_with_reads(&self, draft: &str, sharing: bool) -> Result<String, String> {
-        self.preview_with_limits(draft, sharing, Limits::for_turn(&self.model, self.policy))
+        let found = self
+            .sends_instructions(sharing)
+            .then(|| Instructions::read(&self.cwd))
+            .flatten();
+        let limits = Limits::for_turn(&self.model, self.policy);
+        self.preview_with_limits(draft, sharing, limits, found.as_ref())
     }
     pub fn preview_with_limits(
         &self,
         draft: &str,
         sharing: bool,
         limits: Limits,
+        instructions: Option<&Instructions>,
     ) -> Result<String, String> {
         if !limits.valid() {
             return Err("Invalid turn limits".into());
@@ -754,6 +782,9 @@ impl Session {
         let mut budget = Budget::new(limits);
         budget.calls = 1;
         let mut input = self.input(sharing, budget);
+        input.project_instructions = instructions
+            .filter(|_| self.sends_instructions(sharing))
+            .map(|found| found.message.clone());
         if !draft.is_empty() {
             input.history.push(Entry {
                 transient: false,
@@ -783,6 +814,7 @@ impl Session {
                     self.model.clone(),
                     self.consent,
                     self.full_access_call,
+                    self.instructions,
                 )
             } else {
                 Action::Rejected
@@ -1052,7 +1084,7 @@ impl Session {
                     (Some(p), Some(reason)) => return self.refuse(p, reason),
                     (Some(mut p), None) => {
                         self.refusals = 0;
-                        if self.cwd.to_str().is_some_and(|s| !s.chars().any(hidden)) {
+                        if reviewable_folder(&self.cwd) {
                             if let Some(request) = self.inspection(&p) {
                                 self.remember(p.memory);
                                 self.history.push(Entry {
@@ -1194,6 +1226,10 @@ pub struct Input {
     pub shell: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory: Option<String>,
+    /// The project's AGENTS.md with a line saying whose words it is. Untrusted text
+    /// that stays outside the history, the editable transcript and every review.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_instructions: Option<String>,
     pub history: Vec<Entry>,
     /// The host's full meter. Only the context size is sent to the model.
     #[serde(serialize_with = "Meter::sent")]
@@ -1253,7 +1289,14 @@ pub struct Job {
 }
 enum Action {
     Rejected,
-    Ask(Box<Input>, Model, Option<Consent>, Option<uuid::Uuid>),
+    Ask(
+        Box<Input>,
+        Model,
+        Option<Consent>,
+        Option<uuid::Uuid>,
+        /// Add the project's AGENTS.md on the worker, never while drawing.
+        bool,
+    ),
     Judge(Box<Review>, Model, Option<Consent>),
     Inspect {
         request: Inspect,
@@ -1357,9 +1400,13 @@ impl Job {
                     Err(reason) => Err(reason),
                 }
             }
-            Action::Ask(input, model, consent, call) => {
+            Action::Ask(mut input, model, consent, call, instructions) => {
                 if !model.valid() || !model.authorized(consent) {
                     return Err("Invalid model or unconfirmed request.".into());
+                }
+                if instructions {
+                    input.project_instructions =
+                        Instructions::read(&self.cwd).map(|found| found.message);
                 }
                 let bytes = input.encode(limits.max_input_bytes)?;
                 // Even the host and the inference adapter must not see
@@ -1405,6 +1452,7 @@ impl Job {
                     cwd: review.cwd.clone(),
                     shell: SHELL,
                     memory: None,
+                    project_instructions: None,
                     history: vec![],
                     meter: Meter::default(),
                     calls_left: 0,

@@ -10,7 +10,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-const LIMIT: usize = 32 * 1024;
+pub(crate) const LIMIT: usize = 32 * 1024;
 const PLAN_SOURCE_LIMIT: usize = 1024 * 1024;
 const ENTRIES: usize = 1000;
 const TRUNCATED: &str = "\n[output truncated]";
@@ -585,6 +585,25 @@ pub fn read(root: &Path, path: &Path, limit: usize) -> Result<String, String> {
         return Err(format!("Text files only, up to {} KiB", limit / 1024));
     }
     Ok(text)
+}
+/// The project's own AGENTS.md, under the rules of a native read. Only the file at
+/// the root counts, and `None` means there is none. The caller cuts a long one, so
+/// the whole source is checked for a private key first.
+pub(crate) fn instructions(root: &Path) -> Option<Result<String, String>> {
+    let name = Path::new("AGENTS.md");
+    match fs::symlink_metadata(root.join(name)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => Some(Err(access_error(e))),
+        Ok(meta) if linked(&meta) => Some(Err(
+            "It is a link, and Molt reads regular files only.".into()
+        )),
+        Ok(_) => Some(Private::load(root).and_then(|private| {
+            if private.covers(name) {
+                return Err(format!("It is marked private in {LIST}."));
+            }
+            read(root, name, PLAN_SOURCE_LIMIT).and_then(shareable)
+        })),
+    }
 }
 #[cfg(test)]
 mod tests {

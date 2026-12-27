@@ -13,7 +13,7 @@ mod picker;
 mod plans;
 mod reply;
 mod review;
-pub(crate) use review::ReviewDraft;
+pub(crate) use review::{ReviewDraft, literal, lookalike_note};
 pub(crate) mod scroll;
 use scroll::NamedScroll;
 mod settings;
@@ -896,12 +896,15 @@ impl Molt {
             }
         }
     }
-    /// Nothing without a checkpoint. True when the person asks for Recovery.
-    fn turn_changes(&self, ui: &mut Ui, span: std::ops::Range<usize>, height: f32) -> bool {
+    /// Nothing without a checkpoint. Returns what the person asks for.
+    fn turn_changes(
+        &self,
+        ui: &mut Ui,
+        span: std::ops::Range<usize>,
+        height: f32,
+    ) -> Option<(reply::TurnAsk, usize)> {
         let history = &self.session().history;
-        let Some(turn) = self.turns.get(self.active, span.start) else {
-            return false;
-        };
+        let turn = self.turns.get(self.active, span.start)?;
         let ran = |i: usize| {
             let entry = &history[i];
             entry.role == Role::Command
@@ -915,19 +918,21 @@ impl Molt {
         // A copy can outlive the messages it was made for, for example when Molt
         // was killed before saving them. Never show it on another turn.
         if !turn.commands.iter().all(|&i| span.contains(&i) && ran(i)) {
-            return false;
+            return None;
         }
-        let partial = turn.lost || span.clone().any(|i| ran(i) && !turn.commands.contains(&i));
+        let known = turn.whole && !span.clone().any(|i| ran(i) && !turn.commands.contains(&i));
+        let partial = turn.lost || !known;
         ui.push_id((self.active, "turn-changes", span.start), |ui| {
-            reply::turn_changes(ui, turn, partial, height, self.palette())
+            reply::turn_changes(ui, turn, partial, known, height, self.palette())
         })
         .inner
+        .map(|ask| (ask, span.start))
     }
     fn transcript(&mut self, ui: &mut Ui, left: f32, r: Rect) {
         let mut file_preview = None;
         let mut fork = false;
         let mut redraft = false;
-        let mut recovery = false;
+        let mut turn_ask = None;
         let jump = self.turn_rail(ui, left, r);
         let c = self.palette();
         let size = self.prefs.font as f32;
@@ -975,7 +980,7 @@ impl Molt {
                     if self.chats[&self.active].turn_starts.contains(&idx)
                         && let Some(start) = start.replace(idx)
                     {
-                        recovery |= self.turn_changes(ui, start..idx, height);
+                        turn_ask = turn_ask.or(self.turn_changes(ui, start..idx, height));
                     }
                     if boundary == Some(idx) {
                         ui.separator();
@@ -1179,7 +1184,7 @@ impl Molt {
                     && self.session().review().is_none()
                 {
                     let end = self.session().history.len();
-                    recovery |= self.turn_changes(ui, start..end, height);
+                    turn_ask = turn_ask.or(self.turn_changes(ui, start..end, height));
                 }
                 if follow {
                     ui.scroll_to_cursor(Some(Align::BOTTOM));
@@ -1209,9 +1214,19 @@ impl Molt {
         if let Some(view) = file_preview {
             self.work(ui.ctx(), view);
         }
-        if recovery && let Some(store) = &self.store {
-            let view = View::Checkpoints(store.root.clone());
-            self.work(ui.ctx(), view);
+        if let Some((ask, start)) = turn_ask
+            && let Some(store) = &self.store
+        {
+            let store = store.root.clone();
+            match ask {
+                reply::TurnAsk::Recovery => self.work(ui.ctx(), View::Checkpoints(store)),
+                reply::TurnAsk::Undo => {
+                    self.activity = None;
+                    let root = self.session().cwd().to_owned();
+                    let turn = (self.active, start);
+                    self.bench.review_undo(ui.ctx(), &root, &store, turn);
+                }
+            }
         }
         if result.content_size.y - result.state.offset.y - result.inner_rect.height() > 32. {
             let rect = Rect::from_center_size(r.center_bottom() - vec2(0., 18.), vec2(130., 27.));

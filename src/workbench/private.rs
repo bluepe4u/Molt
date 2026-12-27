@@ -73,7 +73,7 @@ impl Mark {
         let entry = files::private_entry(&self.path, self.folder).unwrap_or_else(|e| e);
         if self.private {
             format!(
-                "Add this line to {LIST} in this project:\n{entry}\n\nMolt leaves it out of its own reads, search, Git reads and new checkpoints.\n\nCommands can still open it: any you approve, any Auto approves, and all of them in Full access. Text already in a chat and earlier checkpoints stay."
+                "Add this line to {LIST} in this project:\n{entry}\n\nMolt leaves it out of its own reads, search, Git reads and new checkpoints, so undo can’t bring it back.\n\nCommands can still open it: any you approve, any Auto approves, and all of them in Full access. Text already in a chat and earlier checkpoints stay."
             )
         } else {
             format!(

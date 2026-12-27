@@ -2,7 +2,7 @@
 mod actions;
 mod checkpoints;
 pub(crate) use actions::{Action, Effect, Write, overlaps};
-pub(crate) use checkpoints::{Capture, Turn, TurnId, Turns};
+pub(crate) use checkpoints::{Capture, Turn, TurnId, Turns, Undo};
 mod changes;
 mod diff_ui;
 mod panels;
@@ -56,7 +56,11 @@ enum Data {
     Preview(String, private::State),
     Status(String, Vec<(String, String)>),
     Text(String),
-    Points(Vec<checkpoints::Point>, Option<checkpoints::Pending>),
+    Points {
+        points: Vec<checkpoints::Point>,
+        pending: Option<checkpoints::Pending>,
+        undo: Option<Result<Undo, String>>,
+    },
     Trees(String, String),
 }
 #[derive(Default)]
@@ -77,6 +81,8 @@ pub struct Workbench {
     new_branch: String,
     filter: String,
     root: PathBuf,
+    /// The turn to review once Recovery has loaded.
+    undo: Option<(uuid::Uuid, usize)>,
 }
 // Mirror Git's branch syntax locally. Only the reviewed Git operation can
 // decide repository-specific questions such as an existing ref or lock.
@@ -170,6 +176,14 @@ fn repository(root: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+/// Recovery, with a turn's undo to review when the person asked for one.
+fn recovery(root: &Path, store: &Path, undo: Option<(uuid::Uuid, usize)>) -> Result<Data, String> {
+    Ok(Data::Points {
+        points: checkpoints::load(root, store)?,
+        pending: checkpoints::pending(root, store)?,
+        undo: undo.map(|turn| checkpoints::plan(root, store, turn)),
+    })
+}
 fn query(root: &Path, view: &View) -> Result<Data, String> {
     let run = |a: &[&str]| git(root, &a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
     if !matches!(
@@ -243,10 +257,7 @@ fn query(root: &Path, view: &View) -> Result<Data, String> {
             Data::Status(branch, changes)
         }
         View::Diff(staged) => Data::Text(changes::diff(root, *staged)?),
-        View::Checkpoints(store) => Data::Points(
-            checkpoints::load(root, store)?,
-            checkpoints::pending(root, store)?,
-        ),
+        View::Checkpoints(store) => recovery(root, store, None)?,
         View::Worktrees => Data::Trees(
             projects::commit(root)?,
             run(&["worktree", "list", "--porcelain"])?,
@@ -309,6 +320,10 @@ impl Workbench {
     pub fn write_failed(&mut self, root: PathBuf, message: String) {
         self.write_errors.insert(root, message);
     }
+    #[cfg(test)]
+    pub fn loading(&self) -> bool {
+        self.rx.is_some()
+    }
     pub fn has_write_error(&self, root: &Path) -> bool {
         self.write_errors.contains_key(root)
     }
@@ -321,7 +336,19 @@ impl Workbench {
         self.view = view;
         self.load(ctx);
     }
+    /// Opens Recovery and, once the files are compared, the review.
+    pub fn review_undo(
+        &mut self,
+        ctx: &Context,
+        root: &Path,
+        store: &Path,
+        turn: (uuid::Uuid, usize),
+    ) {
+        self.undo = Some(turn);
+        self.show_view(ctx, root, View::Checkpoints(store.to_owned()));
+    }
     fn load(&mut self, ctx: &Context) {
+        let undo = self.undo.take();
         self.data = None;
         self.confirm = None;
         self.rx = None;
@@ -339,14 +366,17 @@ impl Workbench {
         let view = self.view.clone();
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let data = query(&root, &view);
+            let data = match &view {
+                View::Checkpoints(store) => recovery(&root, store, undo),
+                _ => query(&root, &view),
+            };
             let _ = tx.send(data);
             ctx.request_repaint();
         });
     }
     pub fn poll(&mut self, ctx: &Context) -> bool {
         let Some(rx) = &self.rx else { return false };
-        let data = match rx.try_recv() {
+        let mut data = match rx.try_recv() {
             Ok(d) => d,
             Err(mpsc::TryRecvError::Empty) => {
                 ctx.request_repaint_after(Duration::from_secs(1));
@@ -369,6 +399,11 @@ impl Workbench {
             if self.new_branch == self.branch {
                 self.new_branch.clear();
             }
+        }
+        if let Ok(Data::Points { undo, .. }) = &mut data
+            && let Some(Ok(plan)) = undo.take_if(|plan| plan.is_ok())
+        {
+            self.confirm = Some(Action::Undo(plan));
         }
         self.rx = None;
         self.data = Some(data);
@@ -576,7 +611,7 @@ impl Workbench {
                     "Checkpoint before each approved shell",
                 ),
             );
-            ui.weak("This chat until restart. Shared local plaintext. Tracked text only · 128 KiB/file · 4 MiB total. Hidden, private, sensitive-name and build files skipped. Not a full backup.");
+            ui.weak("This chat until restart. Shared local plaintext. Text that Git doesn’t ignore · 128 KiB/file · 4 MiB total. Hidden, private, sensitive-name and build files skipped. Not a full backup.");
             ui.separator();
         }
         if let Some(Ok(Data::Status(branch, changes))) = &self.data
@@ -687,11 +722,17 @@ impl Workbench {
                         Some(Err(e)) => {
                             ui.label(e);
                         }
-                        Some(Ok(Data::Points(points, pending))) => {
+                        Some(Ok(Data::Points {
+                            points,
+                            pending,
+                            undo,
+                        })) => {
+                            let note = undo.as_ref().and_then(|plan| plan.as_ref().err());
                             panels::recovery(
                                 ui,
                                 points,
                                 pending.as_ref(),
+                                note.map(String::as_str),
                                 &mut self.confirm,
                                 blocked,
                             );

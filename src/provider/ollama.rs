@@ -20,6 +20,9 @@ fn tool(max_s: u64) -> Value {
 
 fn body(model: &Model, input: &Input) -> Value {
     let mut messages = vec![json!({"role":"system","content":RUNTIME})];
+    if let Some(text) = &input.project_instructions {
+        messages.push(json!({"role":"user","content":text}));
+    }
     // Tool results are data. Never promote an editable role into a system message.
     let mut entries = input.history.iter().peekable();
     while let Some(item) = entries.next() {
@@ -267,6 +270,27 @@ mod tests {
                     .is_none()
             );
             assert!(s.review().is_none());
+        }
+    }
+    #[test]
+    fn project_instructions_are_user_text_after_the_system_prompt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::write(root.join("AGENTS.md"), "PROJECT-RULE").unwrap();
+        let mut s = Session::new(root);
+        s.model = Model::new(Provider::Ollama);
+        for (sharing, first) in [(true, "PROJECT-RULE"), (false, "task")] {
+            let job = s.submit_with_reads("task".into(), None, sharing);
+            let reply = job.run_with(&AtomicBool::new(false), |req, _| {
+                let request = body(req.model, req.input);
+                let system = request["messages"][0]["content"].as_str().unwrap();
+                assert!(!system.contains("PROJECT-RULE"));
+                assert_eq!(request["messages"][1]["role"], "user");
+                let text = request["messages"][1]["content"].as_str().unwrap();
+                assert!(text.ends_with(first));
+                Completion::answer("done".into())
+            });
+            assert!(s.receive(reply).is_none());
         }
     }
     #[test]
