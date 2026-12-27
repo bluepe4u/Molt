@@ -420,6 +420,26 @@ mod tests {
     }
 
     #[test]
+    fn joined_commands_remember_an_edit_before_changes_that_cancel_out() {
+        let f = Fixture::new(&["a.txt", "b.txt"]);
+        let r = f.root.as_path();
+        f.command(0, 1, |r| put(r, "b.txt", "turn\n"));
+        put(r, "b.txt", "PERSON\n");
+        f.command(0, 3, |r| put(r, "b.txt", "other\n"));
+        f.command(0, 5, |r| put(r, "b.txt", "PERSON\n"));
+        for n in 0..POINTS {
+            f.command(0, 7 + n * 2, |r| put(r, "a.txt", &format!("step {n}\n")));
+        }
+        put(r, "b.txt", "turn\n");
+        let review = f.plan(0).unwrap().describe();
+        let stays = "  b.txt · also edited by something else during this turn\n";
+        assert!(review.contains(stays), "{review}");
+        f.undo(0).unwrap();
+        assert_eq!(text(r, "b.txt").unwrap(), "turn\n");
+        assert_eq!(text(r, "a.txt").unwrap(), "one\n");
+    }
+
+    #[test]
     fn unclear_files_stay_and_an_unknown_start_refuses() {
         let f = Fixture::new(&["a.txt", "b.txt", "c.txt"]);
         let r = f.root.as_path();

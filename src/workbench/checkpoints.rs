@@ -37,6 +37,10 @@ pub(crate) struct Change {
     after: Option<Image>,
 }
 impl Change {
+    /// A joined point also keeps files that ended as they began.
+    pub fn visible(&self) -> bool {
+        self.before != self.after
+    }
     fn size(&self) -> usize {
         [&self.before, &self.after]
             .into_iter()
@@ -82,7 +86,7 @@ struct Saved {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn: Option<(Uuid, usize)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    created: Vec<(usize, PathBuf, Image)>,
+    created: Vec<(usize, PathBuf, Option<Image>)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     uncopied: Vec<PathBuf>,
     #[serde(default)]
@@ -108,7 +112,7 @@ impl From<Saved> for Point {
             let change = Change {
                 path,
                 before: None,
-                after: Some(image),
+                after: image,
             };
             files.insert(place.min(files.len()), change);
         }
@@ -134,14 +138,13 @@ impl From<Point> for Saved {
                 before,
                 after,
             } = change;
-            match (before, after) {
-                (Some(before), after) => files.push(Edit {
+            match before {
+                Some(before) => files.push(Edit {
                     path,
                     before,
                     after,
                 }),
-                (None, Some(image)) => created.push((place, path, image)),
-                (None, None) => (),
+                None => created.push((place, path, after)),
             }
         }
         Self {
@@ -753,11 +756,7 @@ impl Journal {
         let old = self.points.remove(pair.map_or(last, |p| p.0));
         if let Some((_, new)) = pair {
             let new = &mut self.points[new];
-            let files = net(old.files.iter().chain(&new.files))
-                .iter()
-                .map(Part::change)
-                .collect();
-            new.files = files;
+            new.files = join(old.files.iter().chain(&new.files));
             new.joined += old.joined + 1;
             new.skipped = new.skipped.max(old.skipped);
             for path in old.uncopied {
@@ -824,8 +823,9 @@ impl Part<'_> {
     }
 }
 /// Joins each file's consecutive changes, oldest first. If something else edited
-/// it between two commands, the parts stay apart.
-fn net<'a>(changes: impl Iterator<Item = &'a Change>) -> Vec<Part<'a>> {
+/// it between two commands, the parts stay apart. Parts that end as they began
+/// are here too: they can be the only sign of such an edit.
+fn runs<'a>(changes: impl Iterator<Item = &'a Change>) -> Vec<Part<'a>> {
     let mut parts: Vec<Part> = Vec::new();
     let mut last = HashMap::new();
     for change in changes {
@@ -848,9 +848,19 @@ fn net<'a>(changes: impl Iterator<Item = &'a Change>) -> Vec<Part<'a>> {
             split,
         });
     }
-    parts.retain(|p| p.before != p.after);
     parts.sort_by_key(|p| p.path);
     parts
+}
+/// What a turn's changes add up to.
+fn net<'a>(changes: impl Iterator<Item = &'a Change>) -> Vec<Part<'a>> {
+    let mut parts = runs(changes);
+    parts.retain(|p| p.before != p.after);
+    parts
+}
+/// The same changes in fewer steps, for one point instead of two. Loses nothing
+/// that `net` can see.
+fn join<'a>(changes: impl Iterator<Item = &'a Change>) -> Vec<Change> {
+    runs(changes).iter().map(Part::change).collect()
 }
 // Every line of an open diff is laid out in each frame.
 const PATCH: usize = 32 * 1024;
@@ -1293,6 +1303,52 @@ mod tests {
         Image {
             text: text.into(),
             mode: 0o644,
+        }
+    }
+
+    /// Joining and saving points must not change what a turn's changes add up to,
+    /// for every order of up to four commands and edits by others in between.
+    #[test]
+    fn joined_and_saved_points_add_up_to_the_same_changes() {
+        let states = [None, Some("a"), Some("b"), Some("c")].map(|text| {
+            text.map(|text: &str| Image {
+                text: text.into(),
+                mode: 0o644,
+            })
+        });
+        // A command that leaves the file as it was is not recorded.
+        let all = (0..16).map(|n| (n / 4, n % 4)).filter(|(a, b)| a != b);
+        let all = all.map(|(a, b)| Change {
+            path: "a.txt".into(),
+            before: states[a].clone(),
+            after: states[b].clone(),
+        });
+        let all = all.collect::<Vec<_>>();
+        let saved = |files: Vec<Change>| {
+            let point = Point {
+                label: String::new(),
+                when: 0,
+                files,
+                skipped: 0,
+                uncopied: Vec::new(),
+                joined: 0,
+                turn: None,
+                undid: None,
+            };
+            let json = serde_json::to_string(&point).unwrap();
+            serde_json::from_str::<Point>(&json).unwrap().files
+        };
+        let sum = |files: &[Change]| {
+            let parts = net(files.iter()).into_iter();
+            parts.map(|p| (p.change(), p.split)).collect::<Vec<_>>()
+        };
+        for n in 0..all.len().pow(4) {
+            let commands = [1, 12, 144, 1728].map(|unit| all[n / unit % 12].clone());
+            let mut point = vec![commands[0].clone()];
+            for (i, next) in commands.iter().enumerate().skip(1) {
+                point = saved(join(point.iter().chain([next])));
+                assert_eq!(sum(&point), sum(&commands[..=i]), "{commands:?}");
+            }
         }
     }
 

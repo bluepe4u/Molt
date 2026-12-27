@@ -246,9 +246,10 @@ pub(super) fn recovery(
         ui.push_id((idx, point.when), |ui| {
             ui.strong(&point.label);
             let minutes = molt::now().saturating_sub(point.when) / 60;
+            let files = point.files.iter().filter(|f| f.visible());
             ui.small(format!(
                 "{minutes} min ago · {} changed · {} skipped",
-                point.files.len(),
+                files.clone().count(),
                 point.skipped
             ));
             if point.joined > 0 {
@@ -258,8 +259,10 @@ pub(super) fn recovery(
                     if point.joined == 1 { "" } else { "s" }
                 ));
             }
-            for file in &point.files {
-                ui.collapsing(file.path.display().to_string(), |ui| {
+            // A joined point can list one file twice.
+            for (n, file) in files.enumerate() {
+                let title = CollapsingHeader::new(file.path.display().to_string());
+                title.id_salt((n, &file.path)).show(ui, |ui| {
                     let label = if file.created() {
                         "Delete this new file…"
                     } else {
