@@ -139,8 +139,9 @@ impl Query {
                 exclude.push(format!("{spec}/**"));
                 exclude.push(spec);
             }
+            // These alone would do for most names. The names below settle the rest.
             exclude.extend(private.pathspecs());
-            if private.beyond_ascii() {
+            if !private.is_empty() {
                 let names = self.names(root, &exclude, stop)?;
                 for name in names.into_iter().filter(|n| private.covers(Path::new(n))) {
                     exclude.push(format!(":(exclude,literal){name}"));
@@ -160,8 +161,9 @@ impl Query {
         }
         Ok(out.stdout)
     }
-    // Git ignores case and Unicode form only for ASCII, so `планы.txt` would miss
-    // `Планы.txt`. Ask it for the names first and match those here instead.
+    // Git ignores case only for ASCII and never folds Unicode form, so `планы.txt`
+    // would miss `Планы.txt`, and `k.txt` a name with the Kelvin sign. Ask it for the
+    // names first and match those here instead, whatever the list holds.
     fn names(
         &self,
         root: &Path,

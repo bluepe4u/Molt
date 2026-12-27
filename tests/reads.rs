@@ -592,6 +592,7 @@ fn a_private_list_that_cannot_be_used_stops_every_read() {
         ("*.{csv,tsv}", 1),
         ("plans\\a.txt", 1),
         ("a.txt\\", 1),
+        ("a.txt\\\u{2003}", 1),
         ("./a.txt", 1),
         ("../a.txt", 1),
         ("plans//a.txt", 1),
@@ -658,6 +659,8 @@ fn git_leaves_out_the_same_private_paths_as_the_other_reads() {
         "予定.txt",
         "Планы/Идеи.txt",
         "ΣΑΣΑ.txt",
+        // The Kelvin sign, which is another spelling of an ASCII letter.
+        "\u{212a}.txt",
     ];
     // Windows has no `*` in names.
     let files = files.map(|f| {
@@ -684,6 +687,8 @@ fn git_leaves_out_the_same_private_paths_as_the_other_reads() {
             git(&root, &["add", "."]);
         }
     }
+    // Git on macOS lists the composed form of a decomposed name.
+    let composed = |s: &str| s.replace("e\u{301}", "\u{e9}").replace('\u{212a}', "K");
     let shown = |private: &Private| {
         files
             .iter()
@@ -714,8 +719,9 @@ fn git_leaves_out_the_same_private_paths_as_the_other_reads() {
         ("/планы", 1),
         ("идеи.*", 1),
         ("σασ*", 1),
-        ("**", 19),
-        ("*", 19),
+        ("k.txt", 1),
+        ("**", 20),
+        ("*", 20),
         ("\u{feff}notes.txt", 2),
     ] {
         private_list(&root, list);
@@ -727,14 +733,10 @@ fn git_leaves_out_the_same_private_paths_as_the_other_reads() {
             let mut seen = out
                 .lines()
                 .filter_map(|l| l.strip_prefix("+++ b/"))
-                .map(|l| l.trim_end_matches('\t').replace("e\u{301}", "\u{e9}"))
+                .map(|l| composed(l.trim_end_matches('\t')))
                 .collect::<Vec<_>>();
             seen.sort();
-            // Git on macOS lists the composed form of a decomposed name.
-            let mut expected = expected
-                .iter()
-                .map(|f| f.replace("e\u{301}", "\u{e9}"))
-                .collect::<Vec<_>>();
+            let mut expected = expected.iter().map(|f| composed(f)).collect::<Vec<_>>();
             expected.sort();
             assert_eq!(seen, expected, "{list}: {request}");
         }

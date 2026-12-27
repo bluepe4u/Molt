@@ -110,8 +110,9 @@ impl Rule {
         let mut text = raw.trim();
         // A backslash keeps the space after it, as in .gitignore.
         let slashes = text.len() - text.trim_end_matches('\\').len();
-        if slashes % 2 == 1 && raw.trim_start().len() > text.len() {
-            text = &raw.trim_start()[..text.len() + 1];
+        let rest = &raw.trim_start()[text.len()..];
+        if let Some(space) = rest.chars().next().filter(|_| slashes % 2 == 1) {
+            text = &raw.trim_start()[..text.len() + space.len_utf8()];
         }
         if text.is_empty() || text.starts_with('#') {
             return Ok(None);
@@ -368,8 +369,8 @@ impl Private {
     pub fn covers(&self, path: &Path) -> bool {
         self.rule(path).is_some()
     }
-    pub(super) fn beyond_ascii(&self) -> bool {
-        self.0.iter().any(|rule| !rule.text.is_ascii())
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
     pub(super) fn pathspecs(&self) -> impl Iterator<Item = String> {
         self.0.iter().flat_map(Rule::pathspecs)
