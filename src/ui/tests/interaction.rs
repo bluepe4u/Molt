@@ -1451,8 +1451,15 @@ fn inbox_priority_pins_and_single_chat_menu() {
 }
 
 fn reviewing() -> Window {
+    reviewing_in(None)
+}
+
+fn reviewing_in(root: Option<&std::path::Path>) -> Window {
     let mut w = Window::new(COMPACT);
     w.app.activity = Some(0);
+    if let Some(root) = root {
+        w.app.chats[0].session = crate::Session::new(root.to_owned());
+    }
     let session = &mut w.app.chats[0].session;
     session.submit("fixture".into(), None);
     session.receive(Ok(Reply::Model(Completion::shell(
@@ -1639,8 +1646,7 @@ fn lookalike_spaces_are_named_in_both_reviews_and_nothing_is_replaced() {
 }
 
 #[test]
-fn an_emoji_selector_shows_no_box_in_answers_but_still_blocks_both_reviews() {
-    let script = "echo ⚠\u{fe0f}";
+fn an_emoji_selector_shows_no_box_in_answers() {
     let mut w = Window::new(COMPACT);
     w.app.chats[0].session.history.push(
         serde_json::from_value(
@@ -1652,22 +1658,63 @@ fn an_emoji_selector_shows_no_box_in_answers_but_still_blocks_both_reviews() {
     let out = w.render(vec![]);
     bounds(&out, "Done ✔");
     bounds(&out, "⚠ Careful");
+}
 
-    let mut w = reviewing();
-    let call = w.app.session().review().unwrap().call;
-    w.app.chats[0].session.edit(call, script.into()).unwrap();
-    w.settle();
-    let out = w.render(vec![]);
-    bounds(&out, script);
-    bounds(&out, "Unsupported characters. Run disabled.");
-    assert!(!enabled(&out, "Run once"));
+#[test]
+fn an_emoji_can_be_approved_in_both_reviews_and_its_hidden_part_is_marked() {
+    let note = "Marked: invisible emoji styling (U+FE0F). The shell receives it too.";
+    let temp = tempfile::tempdir().unwrap();
+    let folder = |name: &str| {
+        let path = temp.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        path
+    };
+    let project = folder("project");
+    let odd = folder("⚠\u{fe0f} project");
+    let cut = folder("project ⚠");
+    for (root, script, marked, allowed) in [
+        (&project, "echo ⚠", false, true),
+        (&project, "echo \"⚠\u{fe0f} 1\u{fe0f}\u{20e3}\"", true, true),
+        (&odd, "echo a", true, true),
+        (&project, "echo a\u{fe0f}", true, false),
+        // The end of the folder must not excuse the start of the script.
+        (&cut, "\u{fe0f}echo a", true, false),
+    ] {
+        for light in [false, true] {
+            let mut w = reviewing_in(Some(root));
+            w.app.prefs.light = light;
+            crate::art::style(&w.ctx, light);
+            let call = w.app.session().review().unwrap().call;
+            w.app.chats[0].session.edit(call, script.into()).unwrap();
+            w.settle();
+            let out = w.render(vec![]);
+            bounds(&out, script);
+            assert_eq!(places(&out, note).next().is_some(), marked, "{script:?}");
+            assert_eq!(enabled(&out, "Run once"), allowed, "{script:?}");
+            let refusal = "Unsupported characters. Run disabled.";
+            assert_eq!(places(&out, refusal).next().is_none(), allowed);
+            let run = bounds(&out, "Run once").center();
+            w.click(run);
+            assert_eq!(w.app.session().review().is_none(), allowed);
+            if allowed {
+                assert_eq!(w.app.session().history.last().unwrap().text, script);
+            } else {
+                assert!(w.app.workers.is_empty());
+            }
 
-    let mut w = Window::new(COMPACT);
-    w.app.work(&w.ctx, View::Terminal);
-    let root = w.app.session().cwd().to_owned();
-    w.app.bench.confirm = Some(crate::workbench::Action::Terminal(root, script.into()));
-    w.settle();
-    assert!(!enabled(&w.render(vec![]), "Run once"));
+            let mut w = Window::new(COMPACT);
+            w.app.prefs.light = light;
+            crate::art::style(&w.ctx, light);
+            w.app.chats[0].session = crate::Session::new(root.clone());
+            w.app.work(&w.ctx, View::Terminal);
+            let action = crate::workbench::Action::Terminal(root.clone(), script.into());
+            w.app.bench.confirm = Some(action);
+            w.settle();
+            let out = w.render(vec![]);
+            assert_eq!(places(&out, note).next().is_some(), marked, "{script:?}");
+            assert_eq!(enabled(&out, "Run once"), allowed, "{script:?}");
+        }
+    }
 }
 
 #[test]

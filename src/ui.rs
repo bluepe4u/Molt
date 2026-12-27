@@ -13,7 +13,7 @@ mod picker;
 mod plans;
 mod reply;
 mod review;
-pub(crate) use review::{ReviewDraft, literal, lookalike_note};
+pub(crate) use review::{ReviewDraft, literal, marked_note, readable};
 pub(crate) mod scroll;
 use scroll::NamedScroll;
 mod settings;
