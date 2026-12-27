@@ -7,7 +7,6 @@ use crate::{
 };
 use eframe::egui::*;
 use std::{
-    fs,
     io::{self, Write},
     path::{Path, PathBuf},
 };
@@ -93,14 +92,17 @@ impl Mark {
             self.folder,
             self.private,
         )?;
-        let mut builder = tempfile::Builder::new();
+        // A new file follows the umask, as in an editor. An old one keeps its mode.
         #[cfg(unix)]
-        {
+        let tmp = {
             use std::os::unix::fs::PermissionsExt;
-            // A new file follows the umask, as in an editor. An old one keeps its mode.
-            builder.permissions(fs::Permissions::from_mode(0o666));
-        }
-        let mut tmp = builder.tempfile_in(root).map_err(fail)?;
+            tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o666))
+                .tempfile_in(root)
+        };
+        #[cfg(not(unix))]
+        let tmp = tempfile::NamedTempFile::new_in(root);
+        let mut tmp = tmp.map_err(fail)?;
         tmp.write_all(text.as_bytes()).map_err(fail)?;
         if old.is_some() {
             let mode = list.symlink_metadata().map_err(fail)?.permissions();
