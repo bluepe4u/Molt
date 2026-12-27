@@ -17,7 +17,7 @@ Molt should let someone open a repository, understand a proposed change, authori
 | 0.5.0 · Live conversations | Internal milestone, not released | Bounded desktop streaming, reviewed command output, input inspection, local exports and backup recovery. |
 | 0.6.0 · Recovery and parallel projects | Internal milestone, not released | Opt-in checkpoints, per-file recovery, isolated task worktrees, conversation forks and Git hunk review. |
 | 0.7.0 · Developer workbench | Internal milestone, not released | Reviewed local PTY commands, Activity navigation, source previews and loopback browser handoff. |
-| 0.8.0 · Install and access | Current source, not released | Development packages, installation checks, accessible controls, opt-in notifications, per-message budgets and Manual, Auto, Full access, Plan and Chat only modes. |
+| 0.8.0 · Install and access | Current source, not released | Development packages, installation checks, accessible controls, opt-in notifications, per-message budgets, a summary of what each turn changed, and Manual, Auto, Full access, Plan and Chat only modes. |
 | 0.9.0 · Compatibility beta | Proposed | Compatibility and upgrade qualification. |
 | 1.0.0 · Stable desktop | Conditional on evidence | A supported workflow across Windows, Linux and macOS, with documented upgrade guarantees. |
 
@@ -68,7 +68,7 @@ All five rows remain release checks. P0 failures interrupt feature development. 
 
 Add native message, usage and tool-result mapping for hosted APIs only where supported access and credential handling have been agreed. Use native tool calls for both billing routes. No credential extraction, billing fallback or new provider families. **Exit test:** swap the adapter without changing the runner, review logic or editable context; verify native call IDs, malformed frames, request counts and cancellation against offline fixtures.
 
-[Direct HTTPS](docs/direct-api.md) uses the OS credential store; [local gateway profiles](docs/api-gateways.md) never receive these credentials. Model-specific effort and text rates are pinned in a 48-profile catalog. Both hosts use the same jobs. The [HTTP fixtures](tests/gateway.rs) exercise Anthropic Messages, OpenAI Responses and Gemini generateContent, including per-turn destination review, denial and tool result correlation. The desktop can remove a profile without moving or deleting its chats.
+[Direct HTTPS](docs/direct-api.md) uses the OS credential store; [local gateway profiles](docs/api-gateways.md) never receive these credentials. Model-specific effort and text rates are pinned in a 50-profile catalog. Both hosts use the same jobs. The [HTTP fixtures](tests/gateway.rs) exercise Anthropic Messages, OpenAI Responses and Gemini generateContent, including per-turn destination review, denial and tool result correlation. The desktop can remove a profile without moving or deleting its chats.
 
 **Deferred release qualification:** [GitHub issue #1](https://github.com/bluepe4u/Molt/issues/1) tracks live API inference, usage and OS credential testing with explicit account-holder consent. This does not block starting 0.5 development. Verify all three platforms. Test the OS-specific key storage lifecycle, live text and tool calls, usage and stop behavior independently. No automatic subscription-to-API switch.
 
@@ -123,8 +123,9 @@ Include a read-only preview of the next model input and attachments. Add recover
 - Qualify local notification permission, suppression while focused, title privacy and click-to-conversation on all three installed desktops. Test denial and revocation, minimized windows and the desktop’s foreground activation policy.
 
 - Qualify [per-message budgets](docs/implementation.md#per-message-budgets) on all three targets: compare confirmations with actual dispatch counts, test capped Auto reviews and unpriced calls, verify schema-1 defaults and interrupt stalled streams and long builds.
-- Qualify [Auto review](docs/implementation.md#auto-mode--host-side-command-review) on each platform with offline fixtures: same-route tool-free review, stale verdicts, attachment isolation, mandatory checkpoints and escalation to the person. Compare reviewer reliability separately before recommending models, particularly small local ones. Auto gives no standing grants or extra agent tools.
+- Qualify [Auto review](docs/implementation.md#auto-mode--host-side-command-review) on each platform with offline fixtures: same-route tool-free review, stale verdicts, attachment isolation, mandatory checkpoints and escalation to the person. Compare reviewer reliability separately before recommending models, particularly small local ones. The [labeled commands](tests/review_cases.json) and [scorer](examples/review_eval.rs) are ready; no live reviewer has been measured. Auto gives no standing grants or extra agent tools.
 - Qualify keyboard setup, command review and cancellation, focus visibility, assistive technology, contrast, scaling and reduced motion. Keep publisher signing, notarization, trusted provenance and a real upgrade rehearsal open until verified.
+- Run the [benchmark pilot](bench/README.md): Molt, Codex and Freehand on the same ten tasks with the same model. The runner and the spending-capped relay exist, and no live run has happened. They are research tools outside the app, and a result will not describe interactive use, because commands run without review.
 - [0.8 hosted Mac measurements](docs/performance.md#08-macos-qualification--separate-from-07-results) include matched idle trials and Molt-only synthetic inference. Manual physical-desktop, live provider and matched active inference checks remain open.
 
 ## Exit criteria and next milestone
