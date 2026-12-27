@@ -120,9 +120,9 @@ uv run bench/pilot.py report --log ~/pilot.jsonl
 
 - **Stopped halfway?** Start the relay again with the same names and the same log, then `run` again. Runs with a result are skipped. The relay picks new ports at every start.
 - **A second attempt** under scoring rule 4: start the relay with the same log and only that run name plus `-2`, such as `cargo-flight-dispatch-molt-2`, then `run` again.
-- **It stops by itself** when the relay stops, or when the relay passed on no call of a run. That happens when the spending cap is reached.
+- **It stops by itself** when the relay stops, and when a run made no call or ended on HTTP 429. That happens when the spending cap is reached or OpenAI limits requests. Find out which before you `run` again.
 
-The report follows the scoring rules below. It compares only the tasks that all three finished without being cut off by the relay, and names the others. Money that the relay booked counts even for a run without a result.
+The report follows the scoring rules below. It compares only the tasks that all three finished, and names the others. Money that the relay booked counts even for a run without a result.
 
 The script gives Codex a placeholder key, because Codex insists on one. The relay drops it and adds the real key itself. Never put the real key in the environment.
 
@@ -142,7 +142,7 @@ Fixed before the first live run. Changing any of it afterwards means starting ag
 2. **Tokens and cost:** from the relay's log only, for all three: uncached input, cached input, output and dollars. What a harness reports about itself is a cross-check.
 3. **The files decide, not how the run ended.** Harbor also checks the task after a timeout, a crash, an invalid reply or a harness limit, for all three alike. If the checks pass, the task counts as solved, and the table says how the run ended. Tokens and cost of failed runs stay in the totals.
 4. **One rerun, only for trouble outside the harness:** an error from OpenAI, the relay, Harbor or Docker, including a container that ran out of memory. Report both attempts. The second one counts for the score, and the cost of both is shown.
-5. **If the spending cap stops the pilot,** only tasks that all three harnesses finished are compared. The report says which are missing. The cap can end the pilot early, because each request that OpenAI refuses stays booked at its highest possible cost, about $1.30 or more.
+5. **If the spending cap stops the pilot,** only tasks that all three harnesses finished are compared. The report says which are missing. A run that made no call or ended on HTTP 429 is not finished, whether the cap or OpenAI refused the request, because the relay's log cannot tell the two apart. The cap can end the pilot early, because each request that OpenAI refuses stays booked at its highest possible cost, about $1.30 or more.
 6. **Report** every run in one table: reward, tokens, cost, time and how it ended. Then the totals per harness, and cost per solved task.
 7. **What it may claim:** ten tasks run once show direction and find problems. A difference of one or two solved tasks is noise. No public claim follows from this pilot.
 

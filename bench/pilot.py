@@ -173,41 +173,42 @@ def run(ports, log):
         if not relay_answers(port):
             sys.exit(f"The relay stopped during {task}. Check its log before going on.")
         # Without this, a reached spending cap would fail every remaining run.
-        last = read_log(log)[1]
-        cut = [n for n in names if cut_off(JOBS / n, result(JOBS, n), last.get(n))]
-        if cut:
+        counted = totals(log)
+        if cut := [n for n in names if cut_off(JOBS / n, result(JOBS, n), counted)]:
             sys.exit(
-                f"The relay passed on no call of {', '.join(cut)}, or refused a later one. "
-                "The spending cap is reached, or an install failed."
+                f"{', '.join(cut)} made no call or ended on HTTP 429. Either the spending cap is "
+                "reached, OpenAI is limiting requests, or an install failed. Look before going on."
             )
 
 
 COUNTS = ["calls", "error_calls", "input", "cached_input", "output", "cost_usd"]
-CAP_REACHED = "Shared spending cap would be exceeded"
 
 
-def read_log(log):
-    """The relay's totals per run, and the last call of each run that it passed on."""
+def totals(log):
     text = io.StringIO()
     # The relay holds the lock while it runs. Reading does not need it.
-    with open(log, "rb") as rows:
-        with contextlib.redirect_stdout(text):
-            gateway.print_totals(rows)
-        last = {row["run"]: row for row in gateway.records(rows)}
-    return {row["run"]: row for row in map(json.loads, text.getvalue().splitlines())}, last
+    with open(log, "rb") as rows, contextlib.redirect_stdout(text):
+        gateway.print_totals(rows)
+    return {row["run"]: row for row in map(json.loads, text.getvalue().splitlines())}
 
 
-def cut_off(folder, trial, last):
-    """Whether the relay ended this run. It does not log the calls that it refuses."""
-    if last is None:
-        return True
+def cut_off(folder, trial, counted):
+    """Whether the run made no call, or ended on HTTP 429 from the cap or from OpenAI.
+
+    The relay does not log the calls that it refuses, so nothing tells the two apart.
+    """
     error = trial["exception_info"] or {}
-    limited = error.get("exception_type") == "ApiRateLimitError" or "HTTP 429" in (
-        error.get("exception_message") or ""
-    )
-    # Freehand tells Harbor nothing, but its own log has the relay's words.
-    said = any(CAP_REACHED in p.read_text() for p in folder.glob("*/agent/harness/log/stderr.log"))
-    return said or (limited and last["upstream_status"] == 200)
+    if folder.name not in counted or error.get("exception_type") == "ApiRateLimitError":
+        return True
+    if "HTTP 429" in (error.get("exception_message") or ""):
+        return True
+    # Freehand reports no error to Harbor. Its journal ends with the reason.
+    for journal in folder.glob("*/agent/harness/log/journal.jsonl"):
+        lines = journal.read_text().splitlines()
+        last = json.loads(lines[-1]) if lines else {}
+        if last.get("status") == "error" and "HTTP 429" in last.get("summary", ""):
+            return True
+    return False
 
 
 def minutes(trial):
@@ -220,7 +221,7 @@ def minutes(trial):
 
 def report(log):
     """Scoring rules 1 to 6. Money that the relay booked always counts, with or without a result."""
-    counted, last = read_log(log)
+    counted = totals(log)
     folders = {p.name for p in JOBS.iterdir() if p.is_dir()} if JOBS.is_dir() else set()
     print("| Run | Reward | Ended | Minutes | Calls | Failed | Uncached | Cached | Output | USD |")
     print("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
@@ -231,8 +232,8 @@ def report(log):
         score, ended, took, solved = "", "no result", "", None
         if trial:
             score, ended, took = reward(trial), ending(trial), minutes(trial)
-            if cut_off(JOBS / name, trial, last.get(name)):
-                ended += ", cut off by the relay"
+            if cut_off(JOBS / name, trial, counted):
+                ended += ", cut off"
             else:
                 solved = score == 1
         cells = [
@@ -333,7 +334,7 @@ def rehearse():
                 sys.exit("The relay does not answer.")
             for _ in side_by_side(ports, folder, folder / "jobs", LIMITS[2:]):
                 pass
-    counted, problems = read_log(log)[0], list(set(FakeOpenAI.problems))
+    counted, problems = totals(log), list(set(FakeOpenAI.problems))
     for name in names:
         row = counted.get(name, {})
         found = {key: row.get(key) for key in ("calls", "estimates", "input", "output")}
