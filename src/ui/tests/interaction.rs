@@ -485,17 +485,8 @@ fn context_inspection_is_local_and_blocked_during_review() {
     w.settle();
     let out = w.render(vec![]);
     center(&out, "No requests yet");
-    w.click(center(&out, "Inspect input"));
-    w.settle();
-    let out = w.render(vec![]);
-    assert!(
-        out.platform_output
-            .accesskit_update
-            .unwrap()
-            .nodes
-            .iter()
-            .any(|(_, n)| n.value().is_some_and(|v| v.contains("\"unchanged\"")))
-    );
+    inspect_input(&mut w);
+    wait_for(&mut w, "\"unchanged\"");
     w.press(Key::Escape, Modifiers::NONE);
     w.restored();
     let session = &mut w.app.chats[0].session;
@@ -512,6 +503,81 @@ fn context_inspection_is_local_and_blocked_during_review() {
         "Unavailable: Finish the current turn or review to inspect the next input.",
     );
     assert!(w.app.session().review().is_some() && w.app.workers.is_empty());
+}
+
+/// Below the fold in the smallest window, so scroll to it as a person would.
+fn inspect_input(w: &mut Window) {
+    let middle = w.size.to_pos2() / 2.;
+    w.render(vec![
+        Event::PointerMoved(middle),
+        Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0., -400.),
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    w.settle();
+    let out = w.render(vec![]);
+    w.click(center(&out, "Inspect input"));
+}
+/// The page reads AGENTS.md on a worker, so wait for a label instead of a frame count.
+fn wait_for(w: &mut Window, label: &str) {
+    let start = Instant::now();
+    loop {
+        let out = w.render(vec![]);
+        let tree = out.platform_output.accesskit_update.unwrap();
+        if tree.nodes.iter().any(|(_, n)| {
+            [n.label(), n.value()]
+                .into_iter()
+                .flatten()
+                .any(|text| text.contains(label))
+        }) {
+            return;
+        }
+        assert!(start.elapsed().as_secs() < 10, "missing {label}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+#[test]
+fn context_page_says_whether_project_instructions_are_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let file = root.join("AGENTS.md");
+    let mut w = Window::new(COMPACT);
+    w.app.chats[0].session = crate::agent::Session::new(root);
+    let open = |w: &mut Window| {
+        w.app.page = Page::Context;
+        w.app.open(Dialog::Settings);
+        w.settle();
+    };
+    open(&mut w);
+    wait_for(
+        &mut w,
+        "Molt sends AGENTS.md from the project folder when there is one.",
+    );
+    // Opening the page again picks up a new file.
+    std::fs::write(&file, "Run `make check`.").unwrap();
+    open(&mut w);
+    wait_for(&mut w, "17 bytes");
+    inspect_input(&mut w);
+    wait_for(&mut w, "Run `make check`.");
+    std::fs::write(&file, [0xff]).unwrap();
+    open(&mut w);
+    wait_for(&mut w, "Cannot read as UTF-8 text");
+    std::fs::write(&file, "Run `make check`.").unwrap();
+    w.app.prefs.share_reads = false;
+    open(&mut w);
+    wait_for(
+        &mut w,
+        "Share project reads automatically is off in General",
+    );
+    w.app.chats[0].session.policy = crate::Policy::Plan;
+    open(&mut w);
+    wait_for(&mut w, "17 bytes");
+    w.app.chats[0].session.policy = crate::Policy::ChatOnly;
+    open(&mut w);
+    wait_for(&mut w, "Chat only sends no project files.");
+    assert!(w.app.workers.is_empty() && w.app.session().history.is_empty());
 }
 
 #[test]
@@ -1526,6 +1592,118 @@ fn review_invalid_edit_is_blocked_and_valid_save_needs_run_once() {
     );
 }
 
+/// Whether the button is there and can be pressed.
+fn enabled(output: &FullOutput, label: &str) -> bool {
+    let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+    let node = tree.nodes.iter().find(|(_, n)| n.label() == Some(label));
+    !node.expect("missing button").1.is_disabled()
+}
+
+#[test]
+fn lookalike_spaces_are_named_in_both_reviews_and_nothing_is_replaced() {
+    let note = "Marked: not ordinary spaces (U+00A0, U+3000). The shell may read them differently.";
+    let script = "echo a\u{a0}b\u{3000}c";
+    for light in [false, true] {
+        let mut w = reviewing();
+        w.app.prefs.light = light;
+        crate::art::style(&w.ctx, light);
+        let noted = |out: &FullOutput| places(out, note).next().is_some();
+        w.settle();
+        assert!(!noted(&w.render(vec![])));
+        let call = w.app.session().review().unwrap().call;
+        w.app.chats[0].session.edit(call, script.into()).unwrap();
+        w.settle();
+        let out = w.render(vec![]);
+        assert!(bounds(&out, note).bottom() < bounds(&out, script).top());
+        assert!(bounds(&out, script).bottom() < bounds(&out, "Deny").top());
+        let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+        assert!(tree.nodes.iter().any(|(_, n)| n.value() == Some(script)));
+        assert!(enabled(&out, "Run once"));
+        w.click_button("Run once");
+        assert_eq!(w.app.session().history.last().unwrap().text, script);
+
+        let mut w = Window::new(COMPACT);
+        w.app.prefs.light = light;
+        crate::art::style(&w.ctx, light);
+        w.app.work(&w.ctx, View::Terminal);
+        for (script, marked) in [("echo a b\tc", false), (script, true)] {
+            let root = w.app.session().cwd().to_owned();
+            w.app.bench.confirm = Some(crate::workbench::Action::Terminal(root, script.into()));
+            w.settle();
+            let out = w.render(vec![]);
+            assert_eq!(noted(&out), marked);
+            assert!(enabled(&out, "Run once"));
+            assert!(w.app.bench.terminals.running().next().is_none());
+        }
+    }
+}
+
+#[test]
+fn an_emoji_selector_shows_no_box_in_answers_but_still_blocks_both_reviews() {
+    let script = "echo ⚠\u{fe0f}";
+    let mut w = Window::new(COMPACT);
+    w.app.chats[0].session.history.push(
+        serde_json::from_value(
+            json!({"role":"assistant","text":"## Done ✔\u{fe0f}\n⚠\u{fe0f} Careful"}),
+        )
+        .unwrap(),
+    );
+    w.settle();
+    let out = w.render(vec![]);
+    bounds(&out, "Done ✔");
+    bounds(&out, "⚠ Careful");
+
+    let mut w = reviewing();
+    let call = w.app.session().review().unwrap().call;
+    w.app.chats[0].session.edit(call, script.into()).unwrap();
+    w.settle();
+    let out = w.render(vec![]);
+    bounds(&out, script);
+    bounds(&out, "Unsupported characters. Run disabled.");
+    assert!(!enabled(&out, "Run once"));
+
+    let mut w = Window::new(COMPACT);
+    w.app.work(&w.ctx, View::Terminal);
+    let root = w.app.session().cwd().to_owned();
+    w.app.bench.confirm = Some(crate::workbench::Action::Terminal(root, script.into()));
+    w.settle();
+    assert!(!enabled(&w.render(vec![]), "Run once"));
+}
+
+#[test]
+fn terminal_refuses_a_folder_it_cannot_show_exactly() {
+    let refusal = "Cannot display the folder path exactly. Run disabled.";
+    for (name, readable) in [
+        ("project", true),
+        ("proj\u{200b}ect", false),
+        ("\u{202e}tcejorp", false),
+        ("proj\u{ad}ect", false),
+    ] {
+        let mut w = Window::new(COMPACT);
+        let root = std::env::temp_dir().join(name);
+        w.app.chats[0].session = crate::Session::new(root.clone());
+        w.app.work(&w.ctx, View::Terminal);
+        let action = || crate::workbench::Action::Terminal(root.clone(), "echo fixture".into());
+        w.app.bench.confirm = Some(action());
+        w.settle();
+        let out = w.render(vec![]);
+        assert_eq!(enabled(&out, "Run once"), readable, "{name:?}");
+        assert_eq!(places(&out, refusal).next().is_none(), readable);
+        if readable {
+            continue;
+        }
+        let run = bounds(&out, "Run once").center();
+        w.click(run);
+        assert!(w.app.bench.confirm.is_some());
+        // The host refuses it too, whatever the review allowed.
+        w.app.bench.confirm = None;
+        w.app.bench.submitted = Some(action());
+        w.render(vec![]);
+        assert!(w.app.bench.submitted.is_none());
+        assert!(w.app.bench.terminals.running().next().is_none());
+    }
+}
+
 #[test]
 fn command_hints_wrap_without_changing_literal_review_or_decisions() {
     // Synthetic text only: never approve the example.
@@ -2253,7 +2431,6 @@ fn submit<'a>(w: &'a mut Window, message: &str) -> &'a mut crate::Session {
 #[test]
 fn a_finished_turn_lists_what_it_changed_and_opens_the_diff() {
     use std::{fs, time::Instant};
-    const NOTE: &str = "New files not covered";
     let shows = |out: &FullOutput, text: &str| {
         out.shapes
             .iter()
@@ -2317,7 +2494,7 @@ fn a_finished_turn_lists_what_it_changed_and_opens_the_diff() {
         // Without a checkpoint there is no line, even for a turn that wrote.
         turn(&mut w, "first", &echo("FIRST-92", "notes.txt"));
         w.settle();
-        assert!(!shows(&w.render(vec![]), NOTE));
+        assert!(!shows(&w.render(vec![]), "1 file changed · notes.txt"));
 
         w.app.chats[&id].checkpoint = true;
         turn(&mut w, "second", &echo("NEW-93", "notes.txt"));
@@ -2326,16 +2503,15 @@ fn a_finished_turn_lists_what_it_changed_and_opens_the_diff() {
         w.render(vec![]);
         let out = w.render(vec![]);
         let row = bounds(&out, "1 file changed · notes.txt");
-        bounds(&out, NOTE);
         assert!(!shows(&out, "NEW-93\n") && !shows(&out, "+NEW-93"));
         assert!(!w.app.bench.open);
 
-        // Only a new file: say that nothing tracked changed and what is not covered.
+        // A new file is part of the turn.
         turn(&mut w, "third", &echo("X", "created.txt"));
         w.settle();
         let out = w.render(vec![]);
-        bounds(&out, "No tracked files changed");
-        assert!(!shows(&out, "created.txt changed"));
+        bounds(&out, "1 file changed, 1 new · created.txt");
+        assert!(!shows(&out, "May be incomplete"));
 
         // A turn that waits for a decision has not finished. Denying it runs
         // nothing, so it never gets a line.
@@ -2352,6 +2528,8 @@ fn a_finished_turn_lists_what_it_changed_and_opens_the_diff() {
             fs::read_to_string(root.join("notes.txt")).unwrap().trim(),
             "NEW-93"
         );
+
+        let saved_notes = fs::read(root.join("notes.txt")).unwrap();
 
         // Reopened from what was saved, with nothing kept in memory.
         let saved = serde_json::to_vec(&w.app.chats[&id]).unwrap();
@@ -2388,7 +2566,8 @@ fn a_finished_turn_lists_what_it_changed_and_opens_the_diff() {
         for text in [
             "-FIRST-92",
             "+NEW-93",
-            "Tracked text files",
+            "Text files before and after",
+            "Undo this turn…",
             "Open Recovery",
         ] {
             assert!(shows(&out, text), "{text}");
@@ -2396,11 +2575,53 @@ fn a_finished_turn_lists_what_it_changed_and_opens_the_diff() {
         assert!(!shows(&out, "Stage hunk"));
         assert!(w.app.write.is_none() && w.app.workers.is_empty());
 
+        // Undo opens one review in the drawer. Opening and cancelling it writes nothing.
+        let notes = || fs::read_to_string(root.join("notes.txt")).unwrap();
+        w.click_button("Undo this turn…");
+        assert!(w.app.bench.open && w.app.write.is_none());
+        poll(&mut w, |app| app.bench.confirm.is_some());
+        w.settle();
+        let out = w.render(vec![]);
+        for text in [
+            "Undo this turn?",
+            "Return 1 file to before this turn.",
+            "Apply once",
+        ] {
+            assert!(shows(&out, text), "{text}");
+        }
+        assert!(!shows(&out, "created.txt"), "another turn's file");
+        w.click_button("Cancel");
+        assert!(w.app.bench.confirm.is_none() && w.app.write.is_none());
+        assert_eq!(notes().trim(), "NEW-93");
+        // Files that Undo cannot return are named instead of reviewed.
+        fs::write(root.join("notes.txt"), "PERSON-95\n").unwrap();
+        w.click_button("Undo this turn…");
+        poll(&mut w, |app| !app.bench.loading());
+        w.settle();
+        assert!(w.app.bench.confirm.is_none());
+        assert!(shows(&w.render(vec![]), "Nothing to undo."));
+        assert_eq!(notes(), "PERSON-95\n");
+        fs::write(root.join("notes.txt"), saved_notes).unwrap();
+        w.click_button("Undo this turn…");
+        poll(&mut w, |app| app.bench.confirm.is_some());
+        w.click_button("Apply once");
+        assert!(w.app.write.is_some());
+        poll(&mut w, |app| app.write.is_none());
+        assert_eq!(notes().trim(), "FIRST-92");
+        assert!(root.join("created.txt").exists());
+        poll(&mut w, |app| app.turns.get(id, start).unwrap().undone == 1);
+        assert!(!w.app.bench.has_write_error(&root));
+        w.app.close_drawer();
+        w.settle();
+        let out = w.render(vec![]);
+        bounds(&out, "Undone · 1 file · notes.txt");
+        assert!(!shows(&out, "Undo this turn…"));
+
         // A copy whose command is not in this chat belongs to something else.
         let history = &mut w.app.chats[&id].session.history;
         history.retain(|e| e.role != Role::Command);
         w.settle();
-        assert!(!shows(&w.render(vec![]), NOTE));
+        assert!(!shows(&w.render(vec![]), "1 file changed · notes.txt"));
     }
 }
 
@@ -2434,29 +2655,30 @@ fn a_turn_with_an_uncovered_command_is_marked_incomplete() {
             .iter()
             .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == text))
     };
-    assert!(shows(&mut w, "No tracked files changed"));
-    assert!(shows(&mut w, "New files not covered"));
+    assert!(shows(&mut w, "No file changes found"));
+    assert!(!shows(&mut w, "May be incomplete"));
     // A command that started without a checkpoint could have changed anything.
     let history = &mut w.app.chats[&id].session.history;
     history.pop();
     push(&mut w, "command", "edit b.txt");
     push(&mut w, "notice", "Stopped");
-    assert!(shows(&mut w, "No tracked file changes found"));
-    assert!(shows(&mut w, "May be incomplete · new files not covered"));
+    assert!(shows(&mut w, "No file changes found"));
+    assert!(shows(&mut w, "May be incomplete"));
     // One that never started did not.
     w.app.chats[&id].session.history.pop();
     push(&mut w, "notice", "Command not run. Checkpoint failed: test");
-    assert!(shows(&mut w, "New files not covered"));
+    assert!(shows(&mut w, "No file changes found"));
+    assert!(!shows(&mut w, "May be incomplete"));
     // While the turn still works, nothing is shown.
     let tx = followup::worker(&mut w.app, false);
-    assert!(!shows(&mut w, "New files not covered"));
+    assert!(!shows(&mut w, "No file changes found"));
     drop(tx);
     w.settle();
 }
 
 #[test]
 fn steering_keeps_one_line_for_the_whole_turn() {
-    const NOTE: &str = "New files not covered";
+    const NOTE: &str = "No file changes found";
     let propose = |s: &mut crate::Session, script: &str| {
         s.receive(Ok(Reply::Model(Completion::shell(script.into(), 5))));
         s.review().unwrap().call

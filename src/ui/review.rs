@@ -1,5 +1,52 @@
 //! Transient desktop drafts. Only the session can consume or replace a proposal.
 use super::*;
+use eframe::egui::text::LayoutJob;
+
+/// Looks like a space, but a shell may read it as part of a word.
+fn lookalike(c: char) -> bool {
+    c.is_whitespace() && !matches!(c, ' ' | '\t' | '\n')
+}
+
+/// The exact review text. Look-alike spaces get a solid background and nothing
+/// is replaced, so selection, copying and screen readers keep every character.
+pub(crate) fn literal(text: &str, font: &FontId, c: Palette) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    for part in text.split_inclusive(lookalike) {
+        let plain = part.trim_end_matches(lookalike);
+        job.append(plain, 0., TextFormat::simple(font.clone(), c.ink));
+        if plain.len() < part.len() {
+            let mark = TextFormat {
+                background: c.accent,
+                expand_bg: 0., // Never cover the letters beside it.
+                ..TextFormat::simple(font.clone(), c.ink)
+            };
+            job.append(&part[plain.len()..], 0., mark);
+        }
+    }
+    job
+}
+
+/// Says in words what the marks in `literal` mean. Nothing for ordinary text.
+pub(crate) fn lookalike_note(ui: &mut Ui, text: &str, c: Palette) {
+    let found: std::collections::BTreeSet<char> =
+        text.chars().filter(|&ch| lookalike(ch)).collect();
+    if found.is_empty() {
+        return;
+    }
+    let names: Vec<_> = found
+        .iter()
+        .map(|&ch| format!("U+{:04X}", u32::from(ch)))
+        .collect();
+    let note = format!(
+        "Marked: not ordinary spaces ({}). The shell may read them differently.",
+        names.join(", ")
+    );
+    ui.add(
+        Label::new(RichText::new(note).color(c.accent))
+            .wrap()
+            .selectable(true),
+    );
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct ReviewDraft {
@@ -110,17 +157,14 @@ impl Molt {
                     );
                     named_input(edit, "Edit script");
                 } else {
+                    lookalike_note(ui, &format!("{cwd}{}", request.command), c);
                     for (label, text) in [("Working directory", cwd), ("Script", &request.command)]
                     {
                         if label == "Script" {
                             risk_chips(ui, hints);
                         }
                         ui.label(RichText::new(label).size(12.).color(c.muted));
-                        ui.add(
-                            Label::new(RichText::new(text).font(font.clone()).color(c.ink))
-                                .wrap()
-                                .selectable(true),
-                        );
+                        ui.add(Label::new(literal(text, &font, c)).wrap().selectable(true));
                         ui.add_space(4.);
                     }
                 }
@@ -260,6 +304,71 @@ impl Molt {
         {
             *draft = Default::default();
             self.launch(ui.ctx(), self.active, job);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blank_character_is_refused_or_marked_in_a_review() {
+        let ctx = Context::default();
+        crate::art::fonts(&ctx);
+        let font = FontId::monospace(8.);
+        let _ = ctx.run(Default::default(), |ctx| {
+            ctx.fonts_mut(|f| {
+                // Every character that leaves Run once enabled, except the plain ones.
+                // Past U+FFFF only the fonts' own tables can add one.
+                let table = f.fonts.font(&font.family).characters().clone();
+                let shown: Vec<char> = ('!'..='\u{ffff}')
+                    .chain(table.into_keys().filter(|&c| c > '\u{ffff}'))
+                    .filter(|&c| f.has_glyph(&font, c))
+                    .filter(|c| crate::agent::reviewable_script(&format!("a{c}")))
+                    .collect();
+                let mut marked = String::new();
+                for part in shown.chunks(500) {
+                    let text = part.iter().collect();
+                    let galley = f.layout_no_wrap(text, font.clone(), Color32::WHITE);
+                    for glyph in galley.rows.iter().flat_map(|row| &row.glyphs) {
+                        let blank = glyph.uv_rect.is_nothing();
+                        assert_eq!(blank, lookalike(glyph.chr), "{:?}", glyph.chr);
+                        if blank {
+                            marked.push(glyph.chr);
+                        }
+                    }
+                }
+                assert!(shown.len() > 5_000, "only {} characters", shown.len());
+                for c in ['\u{a0}', '\u{2003}', '\u{202f}', '\u{3000}'] {
+                    assert!(marked.contains(c), "{c:?} was not checked");
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn marks_keep_the_exact_text_and_cover_only_lookalike_spaces() {
+        let c = crate::art::colors(false);
+        for text in [
+            "",
+            "echo a b\tc\n",
+            "echo\u{a0}a",
+            "\u{3000}\u{2003}x \u{a0}",
+            "東京　駅",
+        ] {
+            let job = literal(text, &FontId::monospace(13.), c);
+            assert_eq!(job.text, text);
+            let mut end = 0;
+            for section in &job.sections {
+                assert_eq!(section.byte_range.start, end);
+                end = section.byte_range.end;
+                let marked = section.format.background != Color32::TRANSPARENT;
+                for ch in text[section.byte_range.clone()].chars() {
+                    assert_eq!(marked, lookalike(ch), "{text:?} {ch:?}");
+                }
+            }
+            assert_eq!(end, text.len());
         }
     }
 }
