@@ -6,13 +6,14 @@
 #
 # Steps: key:<xdotool key>   type:<text>   click:<x>,<y>   wait:<seconds>   shot:<name>
 #        resize:<width>x<height>   restart
-# The window starts at 1280x840 at 0,0, so a coordinate in a screenshot is a coordinate for click.
-# resize fails unless the window really ends up at that size, which is at most the 1280x840 screen. restart closes the window, requires a clean
-# exit and opens Molt again at 1280x840 with the same home and project.
+# The private screen leaves room for the frame around Molt's 1280x840 window. Screenshots include
+# the whole screen and its menus, so a coordinate in a screenshot is a coordinate for click.
+# resize requires the exact requested size, up to 1280x840. restart requires a clean exit and
+# opens Molt again at 1280x840 with the same home and project.
 set -euo pipefail
 if [ -z "${MOLT_VERIFY_DISPLAY:-}" ]; then
   export MOLT_VERIFY_DISPLAY=1
-  exec xvfb-run -a -s '-screen 0 1280x840x24' "$0" "$@"
+  exec xvfb-run -a -s '-screen 0 1360x920x24' "$0" "$@"
 fi
 binary=$(realpath "$1"); mkdir -p "$2"; out=$(realpath "$2"); shift 2
 tmp=$(mktemp -d); mkdir "$tmp/project"
@@ -22,15 +23,28 @@ app=""; wid=""
 cleanup() { kill $app "$wm" 2>/dev/null || true; rm -rf "$tmp"; }
 trap cleanup EXIT
 
+window_size() {
+  xdotool getwindowgeometry --shell "$wid" | awk -F= '/^WIDTH=/{w=$2} /^HEIGHT=/{h=$2} END{print w "x" h}'
+}
+
+check_visible() {
+  local size visible
+  # -screen clips the client rectangle to the root window. Compare that intersection with
+  # the full client size, since some xdotool versions count the frame offset twice.
+  size=$(window_size) && visible=$(import -window "$wid" -screen -silent -format '%wx%h' info:) || {
+    echo "FAIL could not measure the window on screen"; exit 1
+  }
+  [ "$visible" = "$size" ] || { echo "FAIL only $visible of the $size window is on screen"; exit 1; }
+}
+
 resize() {
   local want=$1 got=""
   [[ "$want" =~ ^[0-9]+x[0-9]+$ ]] || { echo "FAIL not a size: $want"; exit 2; }
-  # A window larger than the private screen would be cropped in every screenshot.
-  [ "${want%x*}" -le 1280 ] && [ "${want#*x}" -le 840 ] || { echo "FAIL $want does not fit the 1280x840 screen"; exit 2; }
+  [ "${want%x*}" -le 1280 ] && [ "${want#*x}" -le 840 ] || { echo "FAIL $want exceeds the 1280x840 window limit"; exit 2; }
   xdotool windowsize "$wid" "${want%x*}" "${want#*x}"
   for _ in $(seq 20); do
-    got=$(xdotool getwindowgeometry --shell "$wid" | awk -F= '/^WIDTH=/{w=$2} /^HEIGHT=/{h=$2} END{print w "x" h}')
-    [ "$got" = "$want" ] && return
+    got=$(window_size)
+    if [ "$got" = "$want" ]; then check_visible; return; fi
     sleep 0.25
   done
   echo "FAIL the window is $got, not $want"; exit 1
@@ -48,6 +62,7 @@ open_window() {
   xdotool windowmove "$wid" 0 0 windowfocus --sync "$wid"
   resize 1280x840
   sleep 3
+  check_visible
 }
 
 close_window() {
@@ -73,7 +88,7 @@ for step in "$@"; do
     wait:*) sleep "$value" ;;
     resize:*) resize "$value" ;;
     restart) close_window; open_window ;;
-    shot:*) import -window root "$out/$value.png"; echo "shot $out/$value.png" ;;
+    shot:*) check_visible; import -window root "$out/$value.png"; echo "shot $out/$value.png" ;;
     *) echo "FAIL unknown step: $step"; exit 2 ;;
   esac
   sleep 0.5
