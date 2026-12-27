@@ -6,6 +6,7 @@ from pathlib import Path
 import plistlib
 import shutil
 import subprocess as sp
+import sys
 import tempfile
 import tomllib
 
@@ -28,12 +29,18 @@ def digest(path):
 
 
 def notices(dest):
+    result = sp.run([sys.executable, ROOT / 'scripts/notices.py', '--check'], cwd=ROOT)
+    if result.returncode:
+        raise SystemExit(result.returncode)
     dest.mkdir(parents=True, exist_ok=True)
     for item in ['LICENSE', 'docs/install.md', 'assets/OFL.txt',
                  'assets/ebgaramond-OFL.txt', 'assets/playball-OFL.txt',
                  'assets/zen-OFL.txt', 'assets/notoemoji-OFL.txt',
                  'assets/notosymbols-OFL.txt']:
         shutil.copyfile(ROOT / item, dest / Path(item).name)
+    # A Windows checkout can have CRLF. Ship the same LF bytes on all targets.
+    third_party = ROOT / 'assets/THIRD-PARTY-NOTICES.txt'
+    (dest / third_party.name).write_bytes(third_party.read_bytes().replace(b'\r\n', b'\n'))
 
 
 def mac(stage, binary, version, package):

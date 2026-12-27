@@ -135,6 +135,9 @@ def exercise(folder, tmp, *, signed=False):
                      'assets/zen-OFL.txt', 'assets/notoemoji-OFL.txt',
                      'assets/notosymbols-OFL.txt']:
             check(digest(docs / Path(file).name) == digest(Path(file)), 'missing or altered notice')
+        third_party = Path('assets/THIRD-PARTY-NOTICES.txt')
+        check((docs / third_party.name).read_bytes() == third_party.read_bytes().replace(b'\r\n', b'\n'),
+              'missing or altered third-party notices')
         version = sp.check_output([binary, '--version'], timeout=10, text=True).strip()
         if sys.platform != 'win32':
             check(version == 'Molt ' + info['version'], 'wrong desktop version')

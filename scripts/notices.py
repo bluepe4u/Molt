@@ -1,8 +1,77 @@
-"""Collect the locked normal dependencies of every Molt desktop package."""
+"""Generate the shared desktop notices. Run after cargo fetch --locked.
+
+Cargo supplies the matching source trees. For omissions in published crates,
+assets/licenses/index.json identifies files copied from the same VCS revision.
+"""
+import argparse
+from collections import defaultdict
+import hashlib
+import html
 import json
+from pathlib import Path
+import re
 import subprocess as sp
+import xml.etree.ElementTree as ET
 
 from package import ROOT, TARGETS
+
+LICENSES = ROOT / 'assets/licenses'
+OUTPUT = ROOT / 'assets/THIRD-PARTY-NOTICES.txt'
+
+# Exact expressions from the reviewed Cargo inventory. Inclusion here records
+# what was inspected, not a choice between alternatives or release approval.
+EXPRESSIONS = {
+    '0BSD OR MIT OR Apache-2.0',
+    'Apache-2.0',
+    'Apache-2.0 AND ISC',
+    'Apache-2.0 AND MIT',
+    'Apache-2.0 OR BSL-1.0',
+    'Apache-2.0 OR ISC OR MIT',
+    'Apache-2.0 OR MIT',
+    'Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT',
+    'Apache-2.0/MIT',
+    'BSD-2-Clause OR Apache-2.0',
+    'BSD-2-Clause OR Apache-2.0 OR MIT',
+    'BSD-3-Clause',
+    'BSD-3-Clause OR Apache-2.0',
+    'BSL-1.0',
+    'CDLA-Permissive-2.0',
+    'ISC',
+    'MIT',
+    'MIT / Apache-2.0',
+    'MIT OR Apache-2.0',
+    'MIT OR Apache-2.0 OR Zlib',
+    'MIT OR Zlib OR Apache-2.0',
+    'MIT/Apache-2.0',
+    '(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0',
+    '(MIT OR Apache-2.0) AND Unicode-3.0',
+    'Unicode-3.0',
+    'Unlicense OR MIT',
+    'Zlib',
+    'Zlib OR Apache-2.0 OR MIT',
+}
+
+# These must survive even when the crate itself still has a license.
+BUNDLED = {
+    'epaint_default_fonts': {
+        'fonts/Hack-Regular.txt', 'fonts/OFL.txt', 'fonts/UFL.txt',
+        'fonts/emoji-icon-font-mit-license.txt',
+    },
+    'libdbus-sys': {'vendor/dbus/COPYING', 'vendor/dbus/AUTHORS'},
+    'ring': {
+        'LICENSE-BoringSSL', 'LICENSE-other-bits', 'third_party/fiat/LICENSE',
+        'src/polyfill/once_cell/LICENSE-APACHE', 'src/polyfill/once_cell/LICENSE-MIT',
+    },
+    'wayland-protocols-plasma': {
+        'plasma-wayland-protocols/COPYING.LIB',
+        'plasma-wayland-protocols/LICENSES/LGPL-2.1-or-later.txt',
+    },
+}
+
+LICENSE = re.compile(r'(?:(?:un)?licen[cs]e|copying)(?:[-._].*)?$', re.I)
+NOTICE = re.compile(r'(?:notices?|copyright|authors|attribution)(?:[-._].*)?$', re.I)
+# ring points to file headers for individual terms, as does vendored libdbus.
+HEADER = re.compile(r'/\*.*?\*/|(?:^(?://|[#@](?= |$))[^\n]*\n)+', re.M | re.S)
 
 
 def cargo(*args):
@@ -13,20 +82,197 @@ def dependencies():
     # Metadata locates the sources (and fetches any missing ones), but also
     # includes unused optional dependencies. Select by the actual target trees.
     metadata = json.loads(cargo('metadata', '--format-version=1'))
-    packages = {(p['name'], p['version']): p for p in metadata['packages']}
+    packages = {}
+    for p in metadata['packages']:
+        key = f"{p['name']} {p['version']}"
+        if key in packages:
+            raise ValueError(f'{key}: ambiguous package sources')
+        packages[key] = p
     selected = set()
     for target in sorted(TARGETS):
-        tree = cargo('tree', '--offline', '--target', target, '-e', 'normal',
+        tree = cargo('tree', '--offline', '--color', 'never', '--target', target, '-e', 'normal',
                      '--prefix', 'none', '--format', '{p}')
         crates = set()
         for line in tree.splitlines()[1:]:  # skip Molt itself
             name, version, *_ = line.split()
-            crates.add((name, version.removeprefix('v')))
+            crates.add(f"{name} {version.removeprefix('v')}")
+        if not crates:
+            raise ValueError(f'{target}: empty Cargo dependency tree')
         print(f'{target}: {len(crates)} crates')
         selected.update(crates)
     print(f'All targets: {len(selected)} distinct crates')
-    return [packages[key] for key in sorted(selected)]
+    return {key: packages[key] for key in sorted(selected)}
+
+
+def decode(data):
+    return data.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+
+
+def indexed_texts(directory, packages):
+    index = {}
+    for entry in json.loads((directory / 'index.json').read_bytes()):
+        for crate in entry['crates']:
+            if crate not in packages:
+                raise ValueError(f'{crate}: index version absent from locked target trees')
+            if crate in index:
+                raise ValueError(f'{crate}: duplicate index entry')
+            root = Path(packages[crate]['manifest_path']).parent
+            revision = json.loads((root / '.cargo_vcs_info.json').read_bytes())['git']['sha1']
+            source = entry['source']
+            repository = packages[crate]['repository'].split('/tree/')[0]
+            prefix = f'{repository}/blob/{revision}'
+            if not re.fullmatch(r'[0-9a-f]{40}', revision) or not (source + '/').startswith(prefix + '/'):
+                raise ValueError(f'{crate}: index source does not match Cargo revision')
+            files = {}
+            for name, expected in entry['files'].items():
+                path = directory / name
+                if not path.resolve().is_relative_to(directory.resolve()) or not path.is_file():
+                    raise ValueError(f'{crate}: missing stored text {name}')
+                data = path.read_bytes()
+                if hashlib.sha256(data).hexdigest() != expected:
+                    raise ValueError(f'{crate}: SHA-256 mismatch for {name}')
+                files[f'{source}/{path.name}'] = decode(data)
+            index[crate] = files, entry.get('notice_only', False)
+    return index
+
+
+def crate_texts(package):
+    root = Path(package['manifest_path']).parent
+    required = BUNDLED.get(package['name'], set())
+    files = {}
+    for path in root.rglob('*'):
+        if not path.is_file():
+            continue
+        name = path.relative_to(root).as_posix()
+        if (name in required or name == package.get('license_file')
+                or path.parent.name.upper() == 'LICENSES'
+                or (LICENSE.fullmatch(path.name) and path.suffix != '.rs')
+                or NOTICE.fullmatch(path.name) or path.name.endswith('_LICENSE')):
+            files[name] = decode(path.read_bytes())
+        elif package['name'].startswith('wayland-') and path.suffix == '.xml':
+            # Protocol bindings are generated from XML with its own terms.
+            for i, element in enumerate(ET.parse(path).findall('copyright'), 1):
+                if element.text:
+                    files[f'{name} (copyright {i})'] = element.text
+        elif ((package['name'] == 'ring' and path.suffix in {'.c', '.h', '.rs', '.S', '.pl'})
+              or (package['name'] == 'libdbus-sys' and name.startswith('vendor/dbus/dbus/')
+                  and path.suffix in {'.c', '.h'})):
+            # dbus-hash.c, for example, has a separate Tcl notice later on.
+            blocks = HEADER.finditer(decode(path.read_bytes()))
+            copyrights = (m[0] for m in blocks if 'copyright' in m[0].lower())
+            for i, block in enumerate(copyrights, 1):
+                files[f'{name} (notice {i})'] = block
+    return files
+
+
+def collect(packages, directory):
+    index = indexed_texts(directory, packages)
+    inventory = []
+    texts = defaultdict(list)
+    errors = []
+    for crate, package in sorted(packages.items()):
+        expression = package['license']
+        if expression not in EXPRESSIONS:
+            errors.append(f'{crate}: unreviewed license expression {expression!r}')
+        project = package['repository'] or f"https://crates.io/crates/{package['name']}/{package['version']}"
+        inventory.append(f'{crate} | {expression} | {project}')
+        files = crate_texts(package)
+        missing = BUNDLED.get(package['name'], set()) - files.keys()
+        if missing:
+            errors.append(f'{crate}: missing bundled text {", ".join(sorted(missing))}')
+        # Neither nested font terms nor a NOTICE alone covers the crate.
+        local_license = any(('/' not in name and LICENSE.fullmatch(name)) or name == package.get('license_file')
+                            for name in files)
+        stored, notice_only = index.get(crate, ({}, False))
+        stored_license = not notice_only and any(LICENSE.fullmatch(Path(f).name) for f in stored)
+        if not local_license and not stored_license:
+            errors.append(f'{crate}: missing license text' + (' (upstream notice only)' if notice_only else ''))
+        files.update(stored)
+        for name, value in files.items():
+            if not value.strip():
+                errors.append(f'{crate}: empty text {name}')
+            texts[value].append(f'{crate} | {name}')
+    if errors:
+        raise ValueError('\n'.join(errors))
+    return inventory, texts
+
+
+def rust_notices(directory, texts):
+    """Keep Rust's library inventory separate from Molt's target trees.
+
+    The toolchain report includes other platforms and build-time dependencies.
+    Move its preformatted texts into the same exact-text groups as crate files.
+    """
+    for name in ('MIT', 'Apache-2.0', 'LLVM-exception', 'Unicode-3.0', 'BSD-2-Clause'):
+        path = directory / 'licenses' / f'{name}.txt'
+        texts[decode(path.read_bytes())].append(f'Rust standard library | licenses/{path.name}')
+
+    report = decode((directory / 'COPYRIGHT-library.html').read_bytes())
+    header, *entries = report.split('<h3>')
+    if not entries or 'id="in-tree-files"' not in header:
+        raise ValueError('unrecognized Rust standard library copyright report')
+
+    def plain(fragment):
+        content = html.unescape(re.sub(r'<[^>]+>', '', fragment))
+        return '\n'.join(line.strip() for line in content.splitlines() if line.strip())
+
+    inventory = [plain(header.partition('<body>')[-1])]
+    for entry in entries:
+        crate, details = entry.split('</h3>', 1)
+        inventory.append(plain(crate + '\n' + details.split('<details>', 1)[0]).removesuffix('\nNotices:'))
+        notices = re.findall(r'<summary><code>([^<]+)</code></summary>\s*<pre>\n(.*?)\n +</pre>', details, re.S)
+        if len(notices) != details.count('<details>') or len(notices) != details.count('<pre>'):
+            raise ValueError(f'{crate}: unrecognized Rust notice format')
+        for name, content in notices:
+            texts[html.unescape(content)].append(f'Rust standard library | {plain(crate)} | {name}')
+    return '\n\n'.join(inventory)
+
+
+def render(inventory, texts):
+    # Group whole texts only. Never strip whitespace, replace a name, or
+    # compare just the part following a copyright line.
+    sections = ['Molt third-party notices', *inventory, 'License and notice texts']
+    for value, sources in sorted(texts.items(), key=lambda item: sorted(item[1])):
+        if not value.strip():
+            raise ValueError(f'{sources[0]}: empty text')
+        sections.append('=' * 72 + '\n' + '\n'.join(sorted(sources)) + '\n\n' + value)
+    return ('\n\n'.join(sections) + '\n').encode('utf-8')
+
+
+def generate():
+    crates, texts = collect(dependencies(), LICENSES)
+    sysroot = sp.check_output(['rustc', '--print', 'sysroot'], encoding='utf-8').strip()
+    rust = sp.check_output(['rustc', '--version'], encoding='utf-8').strip()
+    library = rust_notices(Path(sysroot) / 'share/doc/rust', texts)
+    return render([
+        'Locked normal dependencies across all desktop targets, including procedural macros.\n'
+        'Crate and version | License expression | Project\n' + '\n'.join(crates),
+        f'Rust standard library | {rust} | https://github.com/rust-lang/rust\n'
+        'The toolchain inventory below also covers other targets and build dependencies.',
+        library,
+    ], texts)
+
+
+def check(path, expected):
+    # Git may check out text files with CRLF on Windows.
+    if not path.is_file() or path.read_bytes().replace(b'\r\n', b'\n') != expected:
+        raise ValueError(f'{path.name} missing or stale. Run python3 scripts/notices.py')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check', action='store_true', help='compare without writing')
+    args = parser.parse_args()
+    try:
+        data = generate()
+        if args.check:
+            check(OUTPUT, data)
+        else:
+            OUTPUT.write_bytes(data)
+        print(f'{OUTPUT.name}: {len(data)} bytes')
+    except (OSError, ValueError) as error:
+        raise SystemExit(str(error)) from error
 
 
 if __name__ == '__main__':
-    dependencies()
+    main()
