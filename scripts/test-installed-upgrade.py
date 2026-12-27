@@ -87,26 +87,37 @@ def windows_entries(app, version=''):
     # Count per-user and machine registrations, including a stale 32-bit installation.
     powershell(r"""
     $keys = @(
-        'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
-        'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
-        'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+        'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+        'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
     )
-    $apps = @(Get-ItemProperty -Path $keys | Where-Object {
+    # A fresh user may have neither an Uninstall key nor a Programs folder.
+    $apps = @($keys | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object {
+        Get-ItemProperty -Path "$_\*"
+    } | Where-Object {
         $_.DisplayName -match '^Molt(\s|$)' -or $_.PSChildName -eq 'bluepe4u.Molt_is1'
     })
     $shell = New-Object -ComObject WScript.Shell
-    $menus = [Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms')
-    $links = @(Get-ChildItem -LiteralPath $menus -Recurse -File -Filter '*.lnk' | ForEach-Object {
+    $menus = 'Programs', 'CommonPrograms' | ForEach-Object {
+        [Environment]::GetFolderPath($_, 'DoNotVerify')
+    }
+    $links = @($menus | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object {
+        Get-ChildItem -LiteralPath $_ -Recurse -File -Filter '*.lnk'
+    } | ForEach-Object {
         $target = $shell.CreateShortcut($_.FullName).TargetPath
         if ($_.BaseName -match '^Molt(\s|$)' -or $target -like '*\molt.exe') { $_ }
     })
     $count = [int][bool]$env:MOLT_VERSION
     if ($apps.Count -ne $count -or $links.Count -ne $count) {
+        $apps | Format-List DisplayName, DisplayVersion, InstallLocation
+        $links | Format-List FullName
         throw "Expected $count Molt registration(s) and shortcut(s), found $($apps.Count) and $($links.Count)"
     }
     if ($count -and ($apps[0].DisplayVersion -ne $env:MOLT_VERSION -or
                      $apps[0].InstallLocation.TrimEnd('\') -ne $env:MOLT_APP -or
                      $shell.CreateShortcut($links[0].FullName).TargetPath -ne "$env:MOLT_APP\molt.exe")) {
+        $apps | Format-List DisplayName, DisplayVersion, InstallLocation
+        Write-Host ($shell.CreateShortcut($links[0].FullName).TargetPath)
         throw 'Wrong Installed apps version, folder or Start menu target'
     }
     """, MOLT_APP=str(app), MOLT_VERSION=version)
