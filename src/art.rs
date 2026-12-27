@@ -217,6 +217,24 @@ pub fn fonts(ctx: &Context) {
             f.families.get_mut(&family).unwrap().push(name.into());
         }
     }
+    // Hack already leads monospace. Use it for box drawing in prose and
+    // emphasis only after the existing faces have had their pick.
+    f.families.get_mut(&family).unwrap().push("Hack".into());
+
+    // Noto's deeper descent puts the marks above the DM Sans and Hack
+    // baselines when egui centers the fallback face.
+    let symbols =
+        FontData::from_static(include_bytes!("../assets/Noto-Symbols.ttf")).tweak(FontTweak {
+            y_offset_factor: 0.12,
+            ..Default::default()
+        });
+    f.font_data.insert("Noto Symbols".into(), symbols.into());
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        f.families
+            .get_mut(&family)
+            .unwrap()
+            .push("Noto Symbols".into());
+    }
     let mut medium = f.families[&family].clone();
     medium.insert(0, "DM Medium".into());
     f.families.insert(FontFamily::Name("medium".into()), medium);
@@ -697,7 +715,46 @@ pub fn icon(p: &Painter, c: Pos2, glyph: Icon, color: Color32) {
 
 #[cfg(test)]
 mod tests {
-    use super::startup_frame;
+    use super::{Context, FontId, fonts, medium, startup_frame};
+
+    #[test]
+    fn answer_and_review_fonts_cover_status_marks_and_box_lines() {
+        let ctx = Context::default();
+        fonts(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            ctx.fonts_mut(|f| {
+                for font in [
+                    FontId::proportional(14.),
+                    medium(14.),
+                    FontId::monospace(13.),
+                ] {
+                    for ch in "✓✗✘✕☒●◆⇒├│└─".chars() {
+                        assert!(f.has_glyph(&font, ch), "{font:?} missing {ch}");
+                    }
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn review_font_does_not_add_invisible_characters() {
+        let ctx = Context::default();
+        fonts(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            ctx.fonts_mut(|f| {
+                let mono = FontId::monospace(13.);
+                for ch in '\u{fe00}'..='\u{fe0f}' {
+                    assert!(!f.has_glyph(&mono, ch), "unexpected glyph for {ch:?}");
+                }
+                // egui synthesizes zero-width glyphs for these controls even
+                // without a font mapping, so check the actual font tables too.
+                let mut font = f.fonts.font(&mono.family);
+                for ch in ['\u{200b}', '\u{200d}', '\u{202e}', '\u{2060}'] {
+                    assert!(!font.characters().contains_key(&ch), "font maps {ch:?}");
+                }
+            });
+        });
+    }
 
     #[test]
     fn pip_lands_opens_the_laptop_then_waves_and_settles() {
