@@ -1,0 +1,38 @@
+# Temporary, removed in the next commit: read-only check of the release steps.
+name: Temporary release probe
+on:
+  push:
+    branches: [claude/project-thread-o0hgdz]
+permissions: {}
+jobs:
+  draft-write:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions: {contents: write}
+    env: {GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}', RELEASE: v0.8.0}
+    steps:
+      - run: |
+          set -euo pipefail
+          test "$(gh release view "$RELEASE" --json isDraft --jq .isDraft)" = true && echo 'PROBE write token sees the draft'
+          gh release download "$RELEASE" --dir payload --pattern build.json || echo "PROBE no files to download, exit $?"
+  draft-read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions: {contents: read}
+    env: {GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}', RELEASE: v0.8.0}
+    steps:
+      - run: gh release view "$RELEASE" --json isDraft && echo 'PROBE read token sees the draft' || echo 'PROBE read token does not see the draft'
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: |
+          for action in submit wait info log; do echo "PROBE == $action"; xcrun notarytool "$action" --help 2>&1 | grep -E -- '--(keychain-profile|output-format|no-progress|timeout)|<submission-id>|output-path' || true; done
+      - run: python scripts/zz-release-probe.py
