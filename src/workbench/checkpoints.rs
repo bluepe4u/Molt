@@ -3,6 +3,7 @@ use super::{repository, run};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::{HashMap, HashSet},
     fs,
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
@@ -12,10 +13,16 @@ use std::{
     },
 };
 use uuid::Uuid;
+mod undo;
+pub(crate) use undo::Undo;
+pub(super) use undo::plan;
 
 const FILE: u64 = 128 * 1024;
 const CAP: usize = 4 * 1024 * 1024;
+const ENTRIES: usize = 2048;
 const POINTS: usize = 8;
+/// Names kept of files that changed without a copy.
+const UNCOPIED: usize = 64;
 const STALE: &str = "File changed since the command. No restore; inspect your newer edits first.";
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 struct Image {
@@ -25,25 +32,138 @@ struct Image {
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub(crate) struct Change {
     pub path: PathBuf,
-    before: Image,
+    /// `None` on either side means that there was no file.
+    before: Option<Image>,
     after: Option<Image>,
 }
-#[derive(Serialize, Deserialize, Debug)]
+impl Change {
+    fn size(&self) -> usize {
+        [&self.before, &self.after]
+            .into_iter()
+            .flatten()
+            .map(|i| i.text.len())
+            .sum()
+    }
+}
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(from = "Saved", into = "Saved")]
 pub(crate) struct Point {
     pub label: String,
     pub when: u64,
     pub files: Vec<Change>,
     pub skipped: usize,
+    /// Files that changed but have no copy to go back to.
+    pub uncopied: Vec<PathBuf>,
+    /// How many earlier commands of the turn this point also holds.
+    pub joined: usize,
     /// The chat and the position of the message that started the turn. Never its text.
+    turn: Option<(Uuid, usize)>,
+    /// Set when this is no command: the person undid that turn.
+    undid: Option<(Uuid, usize)>,
+}
+impl Point {
+    fn size(&self) -> usize {
+        self.files.iter().map(Change::size).sum()
+    }
+    fn idle(&self) -> bool {
+        self.files.is_empty() && self.uncopied.is_empty()
+    }
+}
+/// A point as the journal stores it. Created files are kept apart, so a build
+/// that does not know them can still read the rest.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    label: String,
+    when: u64,
+    files: Vec<Edit>,
+    skipped: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn: Option<(Uuid, usize)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    created: Vec<(PathBuf, Image)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    uncopied: Vec<PathBuf>,
+    #[serde(default)]
+    joined: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    undid: Option<(Uuid, usize)>,
+}
+#[derive(Serialize, Deserialize)]
+struct Edit {
+    path: PathBuf,
+    before: Image,
+    after: Option<Image>,
+}
+impl From<Saved> for Point {
+    fn from(p: Saved) -> Self {
+        let edits = p.files.into_iter().map(|e| Change {
+            path: e.path,
+            before: Some(e.before),
+            after: e.after,
+        });
+        let created = p.created.into_iter().map(|(path, image)| Change {
+            path,
+            before: None,
+            after: Some(image),
+        });
+        Self {
+            files: edits.chain(created).collect(),
+            label: p.label,
+            when: p.when,
+            skipped: p.skipped,
+            uncopied: p.uncopied,
+            joined: p.joined,
+            turn: p.turn,
+            undid: p.undid,
+        }
+    }
+}
+impl From<Point> for Saved {
+    fn from(p: Point) -> Self {
+        let (mut files, mut created) = (Vec::new(), Vec::new());
+        for Change {
+            path,
+            before,
+            after,
+        } in p.files
+        {
+            match (before, after) {
+                (Some(before), after) => files.push(Edit {
+                    path,
+                    before,
+                    after,
+                }),
+                (None, Some(image)) => created.push((path, image)),
+                (None, None) => (),
+            }
+        }
+        Self {
+            files,
+            created,
+            label: p.label,
+            when: p.when,
+            skipped: p.skipped,
+            uncopied: p.uncopied,
+            joined: p.joined,
+            turn: p.turn,
+            undid: p.undid,
+        }
+    }
 }
 /// Which commands of a turn were captured. Kept while any of its points is.
 #[derive(Serialize, Deserialize)]
 struct Coverage {
     turn: (Uuid, usize),
     commands: Vec<usize>,
+    /// Some change of the turn has no copy.
     lost: bool,
+    /// Every recorded command is still here, with the files it created. Journals
+    /// from before new files were covered never say so.
+    #[serde(default)]
+    whole: bool,
+    /// Files that the person returned with Undo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    undone: Vec<PathBuf>,
 }
 #[derive(Serialize, Deserialize)]
 struct Journal {
@@ -56,11 +176,77 @@ pub(crate) struct Capture {
     root: PathBuf,
     file: PathBuf,
     label: String,
+    /// Tracked files first, then the untracked ones.
     before: Vec<(PathBuf, Image)>,
+    tracked: usize,
     pending: PathBuf,
     skipped: usize,
+    /// Tracked files that did not exist.
     missing: Vec<PathBuf>,
+    /// Files without a copy, to notice a change.
+    others: Vec<(PathBuf, Option<Stamp>)>,
+    /// `None` when Git could not list the folder.
+    known: Option<Known>,
     turn: Option<TurnId>,
+}
+/// What Git lists before a command, in lower case: tracked, untracked and
+/// ignored files, and folders it does not look into. A file counts as created
+/// only when neither it nor a folder above it is here. Undo deletes created
+/// files, so a name that some file systems treat as the same is not a new one.
+struct Known(HashSet<String>);
+impl Known {
+    fn key(name: &str) -> String {
+        name.trim_end_matches('/').to_lowercase()
+    }
+    fn covers(&self, name: &str) -> bool {
+        let key = Self::key(name);
+        let above = key.match_indices('/').map(|(i, _)| &key[..i]);
+        above.chain([key.as_str()]).any(|k| self.0.contains(k))
+    }
+}
+/// Enough to notice a change to a file that Molt does not copy.
+#[derive(PartialEq)]
+struct Stamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    changed: (i64, i64),
+}
+fn stamp(full: &Path) -> Option<Stamp> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    let meta = full.symlink_metadata().ok()?;
+    Some(Stamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        #[cfg(unix)]
+        changed: (meta.ctime(), meta.ctime_nsec()),
+    })
+}
+/// Untracked and ignored names. A folder that Git does not look into ends in `/`.
+fn unlisted(root: &Path) -> Option<(Vec<String>, Vec<String>)> {
+    let raw = run(
+        root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "--no-renames",
+            "--untracked-files=all",
+            "--ignored=matching",
+            "--ignore-submodules=all",
+            "-z",
+        ],
+    )
+    .ok()?;
+    let (mut untracked, mut ignored) = (Vec::new(), Vec::new());
+    for line in raw.split_terminator('\0') {
+        match line.split_at_checked(3)? {
+            ("?? ", name) => untracked.push(name.to_owned()),
+            ("!! ", name) => ignored.push(name.to_owned()),
+            _ => (),
+        }
+    }
+    Some((untracked, ignored))
 }
 fn fail(e: io::Error) -> String {
     format!("Checkpoint: {e}")
@@ -99,22 +285,31 @@ fn linked(meta: &fs::Metadata) -> bool {
     }
     meta.is_symlink()
 }
-fn checked(root: &Path, path: &Path) -> Result<PathBuf, String> {
+/// The full path, or `None` when a folder above the file does not exist.
+fn checked(root: &Path, path: &Path) -> Result<Option<PathBuf>, String> {
     if !eligible(path) || root.canonicalize().as_deref().ok() != Some(root) {
         return Err("Unsafe checkpoint path.".into());
     }
     let mut dir = root.to_owned();
     for part in path.parent().ok_or(STALE)?.components() {
         dir.push(part);
-        let meta = dir.symlink_metadata().map_err(fail)?;
+        let meta = match dir.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(fail(e)),
+        };
         if linked(&meta) || !meta.is_dir() {
-            return Err("Linked or missing parent folder.".into());
+            return Err("Linked or replaced parent folder.".into());
         }
     }
     if dir.canonicalize().map_err(fail)? != dir {
         return Err("Project path changed.".into());
     }
-    Ok(root.join(path))
+    Ok(Some(root.join(path)))
+}
+/// The file as it is now, or `None` when it does not exist.
+fn look(root: &Path, path: &Path) -> Result<Option<Image>, String> {
+    checked(root, path)?.map_or(Ok(None), |full| image(&full))
 }
 fn image(full: &Path) -> Result<Option<Image>, String> {
     let meta = match full.symlink_metadata() {
@@ -258,12 +453,15 @@ impl Capture {
         let mut bytes = 0;
         let mut skipped = 0;
         let mut missing = Vec::new();
+        let mut others = Vec::new();
+        let mut known = HashSet::new();
         let index = run(root, &["ls-files", "--stage", "-z"])?;
+        let entries = index.split_terminator('\0').count();
         for (n, line) in index.split_terminator('\0').enumerate() {
             if stop.load(Ordering::Relaxed) {
                 return Err("Stopped".into());
             }
-            if n >= 2048 {
+            if n >= ENTRIES {
                 return Err(
                     "Over 2,048 tracked entries. Disable checkpoints or use a smaller repository."
                         .into(),
@@ -275,26 +473,34 @@ impl Capture {
             if !entry.ends_with(" 0") {
                 return Err("Resolve conflicts before capturing a checkpoint.".into());
             }
+            known.insert(Known::key(name));
             let path = PathBuf::from(name);
-            if !entry.starts_with("100") || !eligible(&path) {
-                skipped += 1;
-                continue;
-            }
-            let value = match checked(root, &path).and_then(|full| image(&full)) {
-                Ok(Some(value)) => value,
-                other => {
-                    skipped += 1;
-                    if other.is_ok() {
-                        missing.push(path);
-                    }
-                    continue;
-                }
+            let copy = if entry.starts_with("100") {
+                look(root, &path)
+            } else {
+                Err("Not a regular file.".into())
             };
-            bytes += value.text.len();
-            if bytes > CAP {
-                return Err("Eligible text exceeds the 4 MiB checkpoint limit.".into());
+            match copy {
+                Ok(Some(value)) => {
+                    bytes += value.text.len();
+                    if bytes > CAP {
+                        return Err("Eligible text exceeds the 4 MiB checkpoint limit.".into());
+                    }
+                    before.push((path, value));
+                }
+                Ok(None) => {
+                    skipped += 1;
+                    missing.push(path);
+                }
+                Err(_) => {
+                    skipped += 1;
+                    // A submodule is a folder. Git compares it, Molt does not.
+                    if !entry.starts_with("160") {
+                        let now = stamp(&root.join(&path));
+                        others.push((path, now));
+                    }
+                }
             }
-            before.push((path, value));
         }
         if before.is_empty() {
             return Err(
@@ -302,6 +508,28 @@ impl Capture {
                     .into(),
             );
         }
+        // Untracked files never stop a command. Past a limit they have no copy.
+        let tracked = before.len();
+        let known = unlisted(root).map(|(untracked, ignored)| {
+            known.extend(untracked.iter().chain(&ignored).map(|n| Known::key(n)));
+            for (n, name) in untracked.iter().enumerate() {
+                if name.ends_with('/') || stop.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let path = PathBuf::from(name);
+                if entries + n < ENTRIES
+                    && let Ok(Some(value)) = look(root, &path)
+                    && bytes + value.text.len() <= CAP
+                {
+                    bytes += value.text.len();
+                    before.push((path, value));
+                } else {
+                    let now = stamp(&root.join(&path));
+                    others.push((path, now));
+                }
+            }
+            Known(known)
+        });
         if stop.load(Ordering::Relaxed) {
             return Err("Stopped".into());
         }
@@ -320,8 +548,11 @@ impl Capture {
             file,
             label,
             before,
+            tracked,
             skipped,
             missing,
+            others,
+            known,
             turn: None,
         })
     }
@@ -331,34 +562,65 @@ impl Capture {
     }
     /// Returns what each turn with a saved checkpoint in this folder changed.
     pub(crate) fn finish(self) -> Result<Vec<Turn>, String> {
+        let root = &self.root;
+        let created = self.created();
+        let mut whole = created.is_some();
         let mut files = Vec::new();
+        let mut uncopied = Vec::new();
         let mut skipped = self.skipped;
         let mut bytes = 0;
-        // A deleted file that this command wrote again has no copy to compare with.
-        let mut lost = self.missing.iter().any(|path| {
-            checked(&self.root, path).is_ok_and(|full| full.symlink_metadata().is_ok())
-        });
-        for (path, before) in self.before {
-            let Ok(after) = checked(&self.root, &path).and_then(|full| image(&full)) else {
+        for (n, (path, before)) in self.before.into_iter().enumerate() {
+            let Ok(after) = look(root, &path) else {
                 skipped += 1;
-                lost = true;
+                uncopied.push(path);
                 continue;
             };
             if after.as_ref() != Some(&before) {
-                bytes += after.as_ref().map_or(0, |i| i.text.len());
-                if bytes > CAP {
-                    return Err("Post-command text exceeds the 4 MiB checkpoint limit.".into());
+                let size = after.as_ref().map_or(0, |i| i.text.len());
+                if bytes + size > CAP {
+                    if n < self.tracked {
+                        return Err("Post-command text exceeds the 4 MiB checkpoint limit.".into());
+                    }
+                    uncopied.push(path);
+                    continue;
                 }
+                bytes += size;
                 files.push(Change {
                     path,
-                    before,
+                    before: Some(before),
                     after,
                 });
             }
         }
-        let mut data = journal(&self.root, &self.file)?;
+        let (created, unclear) = created.unwrap_or_default();
+        uncopied.extend(unclear);
+        for path in self.missing.into_iter().chain(created) {
+            match look(root, &path) {
+                Ok(None) => (),
+                Ok(Some(after)) if bytes + after.text.len() <= CAP => {
+                    bytes += after.text.len();
+                    files.push(Change {
+                        path,
+                        before: None,
+                        after: Some(after),
+                    });
+                }
+                _ if root.join(&path).symlink_metadata().is_err() => (),
+                _ => uncopied.push(path),
+            }
+        }
+        let touched = |(path, before): (PathBuf, Option<Stamp>)| {
+            (stamp(&root.join(&path)) != before).then_some(path)
+        };
+        uncopied.extend(self.others.into_iter().filter_map(touched));
+        let lost = !uncopied.is_empty() || !whole;
+        if uncopied.len() > UNCOPIED {
+            uncopied.truncate(UNCOPIED);
+            whole = false;
+        }
+        let mut data = journal(root, &self.file)?;
         if let Some(turn) = self.turn {
-            data.cover(turn, lost);
+            data.cover(turn, lost, whole);
         }
         data.points.insert(
             0,
@@ -367,24 +629,63 @@ impl Capture {
                 when: molt::now(),
                 files,
                 skipped,
+                uncopied,
+                joined: 0,
                 turn: self.turn.map(|t| (t.chat, t.start)),
+                undid: None,
             },
         );
         data.trim();
-        let mut out =
-            tempfile::NamedTempFile::new_in(self.file.parent().ok_or(STALE)?).map_err(fail)?;
-        serde_json::to_writer(&mut out, &data).map_err(|e| e.to_string())?;
+        data.save(&self.file)?;
+        fs::remove_file(self.pending).map_err(fail)?;
+        Ok(turns(&data))
+    }
+    /// Files that Git lists now and did not before the command. The second list
+    /// may have existed, for example as an ignored file. `None` if Git cannot say.
+    fn created(&self) -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
+        let known = self.known.as_ref()?;
+        let raw = run(
+            &self.root,
+            &[
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "-z",
+            ],
+        )
+        .ok()?;
+        let compared = (self.before.iter().map(|b| &b.0))
+            .chain(&self.missing)
+            .chain(self.others.iter().map(|o| &o.0))
+            .map(PathBuf::as_path)
+            .collect::<HashSet<_>>();
+        // A conflict lists a name once for each side.
+        let names = raw.split_terminator('\0').collect::<HashSet<_>>();
+        let (unclear, created): (Vec<_>, Vec<_>) = names
+            .into_iter()
+            .filter(|name| !compared.contains(Path::new(name)))
+            .partition(|name| known.covers(name));
+        // Submodules and nested repositories are not looked into.
+        let unclear = unclear.into_iter();
+        let unclear = unclear.filter(|name| !self.root.join(name).is_dir());
+        let unclear = unclear.collect();
+        let paths = |names: Vec<&str>| names.into_iter().map(PathBuf::from).collect();
+        Some((paths(created), paths(unclear)))
+    }
+}
+impl Journal {
+    fn save(&self, file: &Path) -> Result<(), String> {
+        let mut out = tempfile::NamedTempFile::new_in(file.parent().ok_or(STALE)?).map_err(fail)?;
+        serde_json::to_writer(&mut out, self).map_err(|e| e.to_string())?;
         if out.as_file().metadata().map_err(fail)?.len() > 32 * 1024 * 1024 {
             return Err("Checkpoint encoding too large.".into());
         }
         out.as_file().sync_all().map_err(fail)?;
-        out.persist(self.file).map_err(|e| fail(e.error))?;
-        fs::remove_file(self.pending).map_err(fail)?;
-        Ok(turns(&data))
+        out.persist(file).map_err(|e| fail(e.error))?;
+        Ok(())
     }
-}
-impl Journal {
-    fn cover(&mut self, id: TurnId, lost: bool) {
+    fn cover(&mut self, id: TurnId, lost: bool, whole: bool) {
         let turn = (id.chat, id.start);
         // History only grows, so an equal or later command belongs to a turn that
         // was never saved, for example because Molt was killed just after it ran.
@@ -400,40 +701,68 @@ impl Journal {
         if let Some(c) = self.turns.iter_mut().find(|c| c.turn == turn) {
             c.commands.push(id.command);
             c.lost |= lost;
+            c.whole &= whole;
         } else {
             self.turns.push(Coverage {
                 turn,
                 commands: vec![id.command],
                 lost,
+                whole,
+                undone: Vec::new(),
             });
         }
     }
     /// Commands that changed nothing give way first, so checks after an edit do
     /// not push that edit out. The newest point always stays.
     fn trim(&mut self) {
-        let size = |p: &Point| {
-            p.files
-                .iter()
-                .map(|c| c.before.text.len() + c.after.as_ref().map_or(0, |i| i.text.len()))
-                .sum::<usize>()
-        };
         while self.points.len() > POINTS {
-            let empty = self.points.iter().rposition(|p| p.files.is_empty());
-            self.evict(empty.filter(|&i| i > 0).unwrap_or(POINTS));
+            match self.points.iter().rposition(Point::idle) {
+                Some(i) if i > 0 => drop(self.points.remove(i)),
+                _ => self.compact(),
+            }
         }
-        while self.points.iter().map(size).sum::<usize>() > CAP * 2 {
-            self.evict(self.points.len() - 1);
+        while self.points.len() > 1 && self.points.iter().map(Point::size).sum::<usize>() > CAP * 2
+        {
+            self.compact();
         }
         let points = &self.points;
         self.turns
             .retain(|c| points.iter().any(|p| p.turn == Some(c.turn)));
     }
-    fn evict(&mut self, at: usize) {
-        let old = self.points.remove(at);
-        if !old.files.is_empty()
+    /// Gives up one point. Two commands of one turn become their net change, so
+    /// the turn can still be undone. Only without such a pair is a copy lost.
+    fn compact(&mut self) {
+        let points = &self.points;
+        // The next command of the same turn, if both fit into one point.
+        let next = |old: usize| {
+            let turn = points[old].turn?;
+            let new = points[..old].iter().rposition(|p| p.turn == Some(turn))?;
+            (points[old].size() + points[new].size() <= CAP * 2).then_some((old, new))
+        };
+        let last = points.len() - 1;
+        // Keep the newest command by itself while there is another choice.
+        let pair = (2..=last).rev().filter_map(next).find(|p| p.1 > 0);
+        let pair = pair.or_else(|| next(last));
+        let old = self.points.remove(pair.map_or(last, |p| p.0));
+        if let Some((_, new)) = pair {
+            let new = &mut self.points[new];
+            let files = net(old.files.iter().chain(&new.files))
+                .iter()
+                .map(Part::change)
+                .collect();
+            new.files = files;
+            new.joined += old.joined + 1;
+            new.skipped = new.skipped.max(old.skipped);
+            for path in old.uncopied {
+                if !new.uncopied.contains(&path) {
+                    new.uncopied.push(path);
+                }
+            }
+        } else if !old.idle()
             && let Some(c) = self.turns.iter_mut().find(|c| Some(c.turn) == old.turn)
         {
             c.lost = true;
+            c.whole = false;
         }
     }
 }
@@ -451,8 +780,16 @@ pub(crate) struct Turn {
     start: usize,
     pub commands: Vec<usize>,
     pub files: Vec<String>,
+    /// How many of the files did not exist before the turn.
+    pub created: usize,
+    /// How many of the files the person returned with Undo.
+    pub undone: usize,
+    /// Files that changed but have no copy.
+    pub uncopied: Vec<String>,
     /// A change is known to be missing.
     pub lost: bool,
+    /// The state before the turn is known for every file listed.
+    pub whole: bool,
     pub clipped: bool,
     patch: String,
 }
@@ -462,85 +799,159 @@ impl Turn {
         super::diff_ui::show(ui, &self.patch, false, true, &mut None);
     }
 }
+/// The net change to one file.
+struct Part<'a> {
+    path: &'a Path,
+    before: Option<&'a Image>,
+    after: Option<&'a Image>,
+    /// Something else edited the file between two of the changes.
+    split: bool,
+}
+impl Part<'_> {
+    fn change(&self) -> Change {
+        Change {
+            path: self.path.to_owned(),
+            before: self.before.cloned(),
+            after: self.after.cloned(),
+        }
+    }
+}
+/// Joins each file's consecutive changes, oldest first. If something else edited
+/// it between two commands, the parts stay apart.
+fn net<'a>(changes: impl Iterator<Item = &'a Change>) -> Vec<Part<'a>> {
+    let mut parts: Vec<Part> = Vec::new();
+    let mut last = HashMap::new();
+    for change in changes {
+        let path = change.path.as_path();
+        let mut split = false;
+        if let Some(&i) = last.get(path) {
+            let part: &mut Part = &mut parts[i];
+            if part.after == change.before.as_ref() {
+                part.after = change.after.as_ref();
+                continue;
+            }
+            part.split = true;
+            split = true;
+        }
+        last.insert(path, parts.len());
+        parts.push(Part {
+            path,
+            before: change.before.as_ref(),
+            after: change.after.as_ref(),
+            split,
+        });
+    }
+    parts.retain(|p| p.before != p.after);
+    parts.sort_by_key(|p| p.path);
+    parts
+}
 // Every line of an open diff is laid out in each frame.
 const PATCH: usize = 32 * 1024;
 const LINES: usize = 600;
+/// A bounded diff of several files, and whether it was cut short.
+fn diff(parts: &[Part]) -> (String, bool) {
+    let mut out = String::new();
+    let mut cells = 4_000_000;
+    for part in parts {
+        let name = part.path.display().to_string();
+        let start = out.len();
+        patch(&mut out, &name, part.before, part.after, &mut cells);
+        let end = out
+            .match_indices('\n')
+            .nth(LINES - 1)
+            .map_or(out.len(), |(i, _)| i + 1);
+        let end = out.floor_char_boundary(end.min(PATCH));
+        if end < out.len() {
+            out.truncate(end);
+            // Its line counts are then not those of the whole file.
+            if let Some(i) = out[start.min(end)..].find('\n') {
+                let title = format!("+++ b/{name} · first part only\n");
+                out.insert_str(start + i + 1, &title);
+            }
+            return (out, true);
+        }
+    }
+    (out, false)
+}
+impl Journal {
+    /// A turn's changes, oldest first.
+    fn changes(&self, turn: (Uuid, usize)) -> impl Iterator<Item = &Change> {
+        let points = self.points.iter().rev();
+        points
+            .filter(move |p| p.turn == Some(turn))
+            .flat_map(|p| &p.files)
+    }
+    fn uncopied(&self, turn: (Uuid, usize)) -> std::collections::BTreeSet<&Path> {
+        let points = self.points.iter().filter(|p| p.turn == Some(turn));
+        points
+            .flat_map(|p| p.uncopied.iter().map(PathBuf::as_path))
+            .collect()
+    }
+}
 fn turns(data: &Journal) -> Vec<Turn> {
     data.turns
         .iter()
         .map(|c| {
-            // Join a file's consecutive changes. If something else edited it
-            // between two commands, keep the parts apart.
-            let mut parts: Vec<(&Path, &Image, Option<&Image>)> = Vec::new();
-            let points = data.points.iter().rev();
-            for change in points
-                .filter(|p| p.turn == Some(c.turn))
-                .flat_map(|p| &p.files)
-            {
-                match parts.iter_mut().rfind(|p| p.0 == change.path) {
-                    Some(part) if part.2 == Some(&change.before) => part.2 = change.after.as_ref(),
-                    _ => parts.push((&change.path, &change.before, change.after.as_ref())),
-                }
-            }
-            parts.retain(|(_, before, after)| Some(*before) != *after);
-            parts.sort_by_key(|p| p.0);
-            let mut turn = Turn {
+            let parts = net(data.changes(c.turn));
+            let (patch, clipped) = diff(&parts);
+            let mut files = parts.iter().map(|p| p.path).collect::<Vec<_>>();
+            files.dedup();
+            Turn {
                 chat: c.turn.0,
                 start: c.turn.1,
                 commands: c.commands.clone(),
-                files: Vec::new(),
+                created: parts.iter().filter(|p| p.before.is_none()).count(),
+                undone: files
+                    .iter()
+                    .filter(|f| c.undone.iter().any(|u| u == *f))
+                    .count(),
+                files: files.iter().map(|f| f.display().to_string()).collect(),
+                uncopied: data.uncopied(c.turn).into_iter().map(plain).collect(),
                 lost: c.lost,
-                clipped: false,
-                patch: String::new(),
-            };
-            let mut cells = 4_000_000;
-            for (path, before, after) in parts {
-                let name = path.display().to_string();
-                if !turn.clipped {
-                    let start = turn.patch.len();
-                    patch(&mut turn.patch, &name, before, after, &mut cells);
-                    let mut lines = turn.patch.match_indices('\n');
-                    let end = lines
-                        .nth(LINES - 1)
-                        .map_or(turn.patch.len(), |(i, _)| i + 1);
-                    let end = turn.patch.floor_char_boundary(end.min(PATCH));
-                    if end < turn.patch.len() {
-                        turn.clipped = true;
-                        turn.patch.truncate(end);
-                        // Its line counts are then not those of the whole file.
-                        if let Some(i) = turn.patch[start..].find('\n') {
-                            let title = format!("+++ b/{name} · first part only\n");
-                            turn.patch.insert_str(start + i + 1, &title);
-                        }
-                    }
-                }
-                if turn.files.last() != Some(&name) {
-                    turn.files.push(name);
-                }
+                whole: c.whole,
+                clipped,
+                patch,
             }
-            turn
         })
         .collect()
 }
+/// A name that has no copy was never checked. Show control characters as text.
+fn plain(path: &Path) -> String {
+    let name = path.display().to_string();
+    if name.contains(char::is_control) {
+        name.escape_debug().to_string()
+    } else {
+        name
+    }
+}
 /// A unified diff for reading only. `cells` bounds the work over a whole turn;
 /// past it, the differing middle of a file is shown as one replaced block.
-fn patch(out: &mut String, name: &str, before: &Image, after: Option<&Image>, cells: &mut usize) {
+fn patch(
+    out: &mut String,
+    name: &str,
+    before: Option<&Image>,
+    after: Option<&Image>,
+    cells: &mut usize,
+) {
     use std::fmt::Write;
-    let new = after.map_or("", |i| i.text.as_str());
-    let a = before.text.lines().collect::<Vec<_>>();
+    let text = |i: Option<&Image>| i.map_or("", |i| i.text.as_str()).to_owned();
+    let (old, new) = (text(before), text(after));
+    let a = old.lines().collect::<Vec<_>>();
     let b = new.lines().collect::<Vec<_>>();
     let _ = writeln!(out, "diff a/{name} b/{name}");
     if a == b {
-        out.push_str(match after {
-            None => "Deleted an empty file.\n",
-            Some(i) if i.text == before.text => "Only permissions changed.\n",
-            Some(_) => "Only line endings changed.\n",
+        out.push_str(match (before, after) {
+            (_, None) => "Deleted an empty file.\n",
+            (None, _) => "Created an empty file.\n",
+            _ if old == new => "Only permissions changed.\n",
+            _ => "Only line endings changed.\n",
         });
         return;
     }
-    let _ = match after {
-        None => writeln!(out, "deleted\n--- a/{name}\n+++ /dev/null"),
-        Some(_) => writeln!(out, "--- a/{name}\n+++ b/{name}"),
+    let _ = match (before, after) {
+        (_, None) => writeln!(out, "deleted\n--- a/{name}\n+++ /dev/null"),
+        (None, _) => writeln!(out, "new\n--- /dev/null\n+++ b/{name}"),
+        _ => writeln!(out, "--- a/{name}\n+++ b/{name}"),
     };
     let same = |(x, y): &(&&str, &&str)| x == y;
     let head = a.iter().zip(&b).take_while(same).count();
@@ -686,7 +1097,11 @@ impl Turns {
                 start,
                 commands: commands.to_vec(),
                 files: vec![],
+                created: 0,
+                undone: 0,
+                uncopied: vec![],
                 lost: false,
+                whole: true,
                 clipped: false,
                 patch: String::new(),
             }],
@@ -701,8 +1116,8 @@ impl Turns {
 }
 impl Change {
     pub(super) fn preview(&self) -> String {
-        let old = self.before.text.as_str();
-        let new = self.after.as_ref().map(|f| f.text.as_str()).unwrap_or("");
+        let text = |i: &Option<Image>| i.as_ref().map_or(String::new(), |i| i.text.clone());
+        let (old, new) = (text(&self.before), text(&self.after));
         let prefix = old
             .lines()
             .zip(new.lines())
@@ -717,7 +1132,11 @@ impl Change {
         let mut s = format!(
             "{} · {} → {}\n",
             self.path.display(),
-            old.len(),
+            if self.before.is_none() {
+                "no file".into()
+            } else {
+                old.len().to_string()
+            },
             if self.after.is_none() {
                 "deleted".into()
             } else {
@@ -741,39 +1160,74 @@ impl Change {
         }
         s
     }
+    pub(super) fn created(&self) -> bool {
+        self.before.is_none()
+    }
     pub(super) fn restore(&self, root: &Path, store: &Path) -> Result<(), String> {
         repository(root)?;
-        if !load(root, store)?.iter().any(|p| p.files.contains(self)) {
-            return Err("Checkpoint expired; refresh.".into());
+        let file = location(root, store)?;
+        let mut data = journal(root, &file)?;
+        let point = data.points.iter().find(|p| p.files.contains(self));
+        let undid = point.ok_or("Checkpoint expired; refresh.")?.undid;
+        let back = Change {
+            path: self.path.clone(),
+            before: self.after.clone(),
+            after: self.before.clone(),
+        };
+        let tmp = back.prepare(root)?;
+        back.write(root, tmp)?;
+        // Taking a file back out of an undo means that it is no longer undone.
+        if let Some(c) = data.turns.iter_mut().find(|c| Some(c.turn) == undid) {
+            c.undone.retain(|p| *p != self.path);
+            data.save(&file)?;
         }
-        let full = checked(root, &self.path)?;
-        if image(&full)? != self.after {
+        Ok(())
+    }
+    /// Checks that the file is still `before` and writes `after` beside its
+    /// place. Nothing in the project changes yet.
+    fn prepare(&self, root: &Path) -> Result<Option<tempfile::NamedTempFile>, String> {
+        if look(root, &self.path)? != self.before {
             return Err(STALE.into());
         }
-        let parent = full.parent().ok_or(STALE)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(fail)?;
-        tmp.write_all(self.before.text.as_bytes()).map_err(fail)?;
+        let Some(image) = &self.after else {
+            return Ok(None);
+        };
+        // The nearest folder that exists, so the last step is only a rename.
+        let mut dir = root.join(&self.path);
+        while dir.pop() && !dir.exists() {}
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(fail)?;
+        tmp.write_all(image.text.as_bytes()).map_err(fail)?;
         #[cfg(unix)]
-        {
+        let permissions = {
             use std::os::unix::fs::PermissionsExt;
-            tmp.as_file()
-                .set_permissions(fs::Permissions::from_mode(self.before.mode & 0o777))
-                .map_err(fail)?;
-        }
+            fs::Permissions::from_mode(image.mode & 0o777)
+        };
         #[cfg(not(unix))]
-        {
-            let mut perms = tmp.as_file().metadata().map_err(fail)?.permissions();
-            perms.set_readonly(self.before.mode != 0);
-            tmp.as_file().set_permissions(perms).map_err(fail)?;
-        }
+        let permissions = {
+            let mut permissions = tmp.as_file().metadata().map_err(fail)?.permissions();
+            permissions.set_readonly(image.mode != 0);
+            permissions
+        };
+        tmp.as_file().set_permissions(permissions).map_err(fail)?;
         tmp.as_file().sync_all().map_err(fail)?;
-        if checked(root, &self.path)? != full || image(&full)? != self.after {
+        Ok(Some(tmp))
+    }
+    /// Checks once more and then replaces, creates or deletes the file.
+    fn write(&self, root: &Path, tmp: Option<tempfile::NamedTempFile>) -> Result<(), String> {
+        if look(root, &self.path)? != self.before {
             return Err(STALE.into());
         }
-        if self.after.is_none() {
-            tmp.persist_noclobber(full).map_err(|e| fail(e.error))?;
-        } else {
+        let full = root.join(&self.path);
+        let Some(tmp) = tmp else {
+            return fs::remove_file(full).map_err(fail);
+        };
+        if self.before.is_some() {
             tmp.persist(full).map_err(|e| fail(e.error))?;
+        } else {
+            fs::create_dir_all(full.parent().ok_or(STALE)?).map_err(fail)?;
+            // The folders are new, so make sure that none of them is a link.
+            checked(root, &self.path)?.ok_or(STALE)?;
+            tmp.persist_noclobber(full).map_err(|e| fail(e.error))?;
         }
         Ok(())
     }
@@ -783,14 +1237,14 @@ impl Change {
 mod tests {
     use super::*;
 
-    struct Fixture {
+    pub(super) struct Fixture {
         _temp: tempfile::TempDir,
-        root: PathBuf,
-        vault: PathBuf,
-        chat: Uuid,
+        pub root: PathBuf,
+        pub vault: PathBuf,
+        pub chat: Uuid,
     }
     impl Fixture {
-        fn new(files: &[&str]) -> Self {
+        pub fn new(files: &[&str]) -> Self {
             let temp = tempfile::tempdir().unwrap();
             let base = temp.path().canonicalize().unwrap();
             let (root, vault) = (base.join("project"), base.join("vault"));
@@ -809,7 +1263,7 @@ mod tests {
                 chat: Uuid::new_v4(),
             }
         }
-        fn command(&self, start: usize, command: usize, work: impl FnOnce(&Path)) -> Vec<Turn> {
+        pub fn command(&self, start: usize, command: usize, work: impl FnOnce(&Path)) -> Vec<Turn> {
             let id = TurnId {
                 chat: self.chat,
                 start,
@@ -822,7 +1276,7 @@ mod tests {
             work(&self.root);
             capture.finish().unwrap()
         }
-        fn write(&self, start: usize, command: usize, text: &str) -> Vec<Turn> {
+        pub fn write(&self, start: usize, command: usize, text: &str) -> Vec<Turn> {
             self.command(start, command, |root| {
                 fs::write(root.join("a.txt"), text).unwrap();
             })
@@ -882,16 +1336,42 @@ mod tests {
             assert!(!turns[0].lost);
         }
         assert_eq!(load(&f.root, &f.vault).unwrap().len(), POINTS);
-        for n in 0..POINTS {
+        // Past the limit, a long turn keeps its net change instead of losing its start.
+        for n in 0..POINTS * 2 {
             let turns = f.write(0, 50 + n * 2, &format!("edit {n}\n"));
-            assert_eq!(turns[0].lost, n == POINTS - 1, "{n}");
+            assert!(turns[0].whole && !turns[0].lost, "{n}");
+            assert!(turns[0].patch.contains(&format!("-one\n+edit {n}\n")));
         }
-        // A turn without any copy left has nothing to show.
+        let points = load(&f.root, &f.vault).unwrap();
+        assert_eq!(points.len(), POINTS);
+        let commands = points.iter().map(|p| p.joined + 1).sum::<usize>();
+        assert!(points[0].joined == 0 && commands == POINTS * 2 + 1);
+        // Turns of one command cannot be joined, so the oldest goes as a whole.
         for n in 0..POINTS {
-            f.write(100, 101 + n * 2, &format!("later {n}\n"));
+            let turns = f.write(100 + n * 2, 101 + n * 2, &format!("later {n}\n"));
+            assert_eq!(turns[0].start == 0, n < POINTS - 1, "{n}");
+            assert!(turns.iter().all(|t| t.whole && !t.lost));
         }
-        let turns = f.command(100, 151, |_| ());
-        assert!(turns.len() == 1 && turns[0].start == 100 && turns[0].lost);
+        // Too much text for one point: the older copy goes, and the turn says so.
+        let f = Fixture::new(&["a.txt"]);
+        for i in 0..40 {
+            fs::write(f.root.join(format!("{i}.txt")), "x".repeat(100_000)).unwrap();
+        }
+        let fill = |n: usize, text: &str| {
+            f.command(0, n, |root| {
+                for i in 0..40 {
+                    fs::write(root.join(format!("{i}.txt")), text.repeat(100_000)).unwrap();
+                }
+            })
+        };
+        assert!(fill(1, "y")[0].whole);
+        // Something else changes every file, so the parts cannot become one.
+        for i in 0..40 {
+            fs::write(f.root.join(format!("{i}.txt")), "p".repeat(100_000)).unwrap();
+        }
+        let turns = fill(3, "z");
+        assert!(turns[0].lost && !turns[0].whole);
+        assert_eq!(load(&f.root, &f.vault).unwrap().len(), 1);
     }
 
     #[test]
@@ -899,12 +1379,14 @@ mod tests {
         let f = Fixture::new(&["a.txt", "b.txt"]);
         let turns = f.command(0, 1, |root| fs::remove_file(root.join("a.txt")).unwrap());
         assert!(turns[0].patch.contains("+++ /dev/null") && !turns[0].lost);
-        // Written again by the next command, so "deleted" alone would be wrong.
-        assert!(f.write(0, 3, "back\n")[0].lost);
+        // Written again by the next command, so it was edited, not deleted.
+        let turns = f.write(0, 3, "back\n");
+        assert!(turns[0].patch.contains("-one\n+back\n") && !turns[0].lost);
         let turns = f.command(6, 7, |root| {
             fs::write(root.join("b.txt"), vec![b'x'; FILE as usize + 1]).unwrap();
         });
         assert!(turns[1].lost && turns[1].files.is_empty());
+        assert_eq!(turns[1].uncopied, ["b.txt"]);
     }
 
     #[test]
@@ -969,7 +1451,8 @@ mod tests {
             let mut cells = if case % 2 == 0 { 4_000_000 } else { 0 };
             let mut out = String::new();
             let after = image_of(&new);
-            patch(&mut out, "a.txt", &image_of(&old), Some(&after), &mut cells);
+            let before = image_of(&old);
+            patch(&mut out, "a.txt", Some(&before), Some(&after), &mut cells);
             fs::write(f.root.join("a.txt"), &old).unwrap();
             super::super::invoke(
                 &f.root,
@@ -989,7 +1472,7 @@ mod tests {
         assert!(turns[1].patch.contains("+++ b/a.txt · first part only\n"));
         let mut out = String::new();
         let (a, b) = (image_of("x\ny\n"), image_of("x\r\ny\r\n"));
-        patch(&mut out, "a.txt", &a, Some(&b), &mut 0);
+        patch(&mut out, "a.txt", Some(&a), Some(&b), &mut 0);
         assert!(out.ends_with("Only line endings changed.\n"));
     }
 }

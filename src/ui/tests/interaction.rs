@@ -2130,7 +2130,6 @@ fn submit<'a>(w: &'a mut Window, message: &str) -> &'a mut crate::Session {
 #[test]
 fn a_finished_turn_lists_what_it_changed_and_opens_the_diff() {
     use std::{fs, time::Instant};
-    const NOTE: &str = "New files not covered";
     let shows = |out: &FullOutput, text: &str| {
         out.shapes
             .iter()
@@ -2194,7 +2193,7 @@ fn a_finished_turn_lists_what_it_changed_and_opens_the_diff() {
         // Without a checkpoint there is no line, even for a turn that wrote.
         turn(&mut w, "first", &echo("FIRST-92", "notes.txt"));
         w.settle();
-        assert!(!shows(&w.render(vec![]), NOTE));
+        assert!(!shows(&w.render(vec![]), "1 file changed · notes.txt"));
 
         w.app.chats[&id].checkpoint = true;
         turn(&mut w, "second", &echo("NEW-93", "notes.txt"));
@@ -2203,16 +2202,15 @@ fn a_finished_turn_lists_what_it_changed_and_opens_the_diff() {
         w.render(vec![]);
         let out = w.render(vec![]);
         let row = bounds(&out, "1 file changed · notes.txt");
-        bounds(&out, NOTE);
         assert!(!shows(&out, "NEW-93\n") && !shows(&out, "+NEW-93"));
         assert!(!w.app.bench.open);
 
-        // Only a new file: say that nothing tracked changed and what is not covered.
+        // A new file is part of the turn.
         turn(&mut w, "third", &echo("X", "created.txt"));
         w.settle();
         let out = w.render(vec![]);
-        bounds(&out, "No tracked files changed");
-        assert!(!shows(&out, "created.txt changed"));
+        bounds(&out, "1 file changed, 1 new · created.txt");
+        assert!(!shows(&out, "May be incomplete"));
 
         // A turn that waits for a decision has not finished. Denying it runs
         // nothing, so it never gets a line.
@@ -2229,6 +2227,8 @@ fn a_finished_turn_lists_what_it_changed_and_opens_the_diff() {
             fs::read_to_string(root.join("notes.txt")).unwrap().trim(),
             "NEW-93"
         );
+
+        let saved_notes = fs::read(root.join("notes.txt")).unwrap();
 
         // Reopened from what was saved, with nothing kept in memory.
         let saved = serde_json::to_vec(&w.app.chats[&id]).unwrap();
@@ -2265,7 +2265,8 @@ fn a_finished_turn_lists_what_it_changed_and_opens_the_diff() {
         for text in [
             "-FIRST-92",
             "+NEW-93",
-            "Tracked text files",
+            "Text files before and after",
+            "Undo this turn…",
             "Open Recovery",
         ] {
             assert!(shows(&out, text), "{text}");
@@ -2273,11 +2274,53 @@ fn a_finished_turn_lists_what_it_changed_and_opens_the_diff() {
         assert!(!shows(&out, "Stage hunk"));
         assert!(w.app.write.is_none() && w.app.workers.is_empty());
 
+        // Undo opens one review in the drawer. Opening and cancelling it writes nothing.
+        let notes = || fs::read_to_string(root.join("notes.txt")).unwrap();
+        w.click_button("Undo this turn…");
+        assert!(w.app.bench.open && w.app.write.is_none());
+        poll(&mut w, |app| app.bench.confirm.is_some());
+        w.settle();
+        let out = w.render(vec![]);
+        for text in [
+            "Undo this turn?",
+            "Return 1 file to before this turn.",
+            "Apply once",
+        ] {
+            assert!(shows(&out, text), "{text}");
+        }
+        assert!(!shows(&out, "created.txt"), "another turn's file");
+        w.click_button("Cancel");
+        assert!(w.app.bench.confirm.is_none() && w.app.write.is_none());
+        assert_eq!(notes().trim(), "NEW-93");
+        // Files that Undo cannot return are named instead of reviewed.
+        fs::write(root.join("notes.txt"), "PERSON-95\n").unwrap();
+        w.click_button("Undo this turn…");
+        poll(&mut w, |app| !app.bench.loading());
+        w.settle();
+        assert!(w.app.bench.confirm.is_none());
+        assert!(shows(&w.render(vec![]), "Nothing to undo."));
+        assert_eq!(notes(), "PERSON-95\n");
+        fs::write(root.join("notes.txt"), saved_notes).unwrap();
+        w.click_button("Undo this turn…");
+        poll(&mut w, |app| app.bench.confirm.is_some());
+        w.click_button("Apply once");
+        assert!(w.app.write.is_some());
+        poll(&mut w, |app| app.write.is_none());
+        assert_eq!(notes().trim(), "FIRST-92");
+        assert!(root.join("created.txt").exists());
+        poll(&mut w, |app| app.turns.get(id, start).unwrap().undone == 1);
+        assert!(!w.app.bench.has_write_error(&root));
+        w.app.close_drawer();
+        w.settle();
+        let out = w.render(vec![]);
+        bounds(&out, "Undone · 1 file · notes.txt");
+        assert!(!shows(&out, "Undo this turn…"));
+
         // A copy whose command is not in this chat belongs to something else.
         let history = &mut w.app.chats[&id].session.history;
         history.retain(|e| e.role != Role::Command);
         w.settle();
-        assert!(!shows(&w.render(vec![]), NOTE));
+        assert!(!shows(&w.render(vec![]), "1 file changed · notes.txt"));
     }
 }
 
@@ -2311,29 +2354,30 @@ fn a_turn_with_an_uncovered_command_is_marked_incomplete() {
             .iter()
             .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == text))
     };
-    assert!(shows(&mut w, "No tracked files changed"));
-    assert!(shows(&mut w, "New files not covered"));
+    assert!(shows(&mut w, "No file changes found"));
+    assert!(!shows(&mut w, "May be incomplete"));
     // A command that started without a checkpoint could have changed anything.
     let history = &mut w.app.chats[&id].session.history;
     history.pop();
     push(&mut w, "command", "edit b.txt");
     push(&mut w, "notice", "Stopped");
-    assert!(shows(&mut w, "No tracked file changes found"));
-    assert!(shows(&mut w, "May be incomplete · new files not covered"));
+    assert!(shows(&mut w, "No file changes found"));
+    assert!(shows(&mut w, "May be incomplete"));
     // One that never started did not.
     w.app.chats[&id].session.history.pop();
     push(&mut w, "notice", "Command not run. Checkpoint failed: test");
-    assert!(shows(&mut w, "New files not covered"));
+    assert!(shows(&mut w, "No file changes found"));
+    assert!(!shows(&mut w, "May be incomplete"));
     // While the turn still works, nothing is shown.
     let tx = followup::worker(&mut w.app, false);
-    assert!(!shows(&mut w, "New files not covered"));
+    assert!(!shows(&mut w, "No file changes found"));
     drop(tx);
     w.settle();
 }
 
 #[test]
 fn steering_keeps_one_line_for_the_whole_turn() {
-    const NOTE: &str = "New files not covered";
+    const NOTE: &str = "No file changes found";
     let propose = |s: &mut crate::Session, script: &str| {
         s.receive(Ok(Reply::Model(Completion::shell(script.into(), 5))));
         s.review().unwrap().call

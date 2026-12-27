@@ -201,9 +201,14 @@ pub(super) fn recovery(
     ui: &mut Ui,
     points: &[Point],
     pending: Option<&Pending>,
+    note: Option<&str>,
     confirm: &mut Option<Action>,
     busy: bool,
 ) {
+    if let Some(note) = note {
+        ui.add(Label::new(note).wrap().selectable(true));
+        ui.separator();
+    }
     if let Some(copy) = pending {
         if busy {
             ui.weak("Checkpoint in progress…");
@@ -246,9 +251,21 @@ pub(super) fn recovery(
                 point.files.len(),
                 point.skipped
             ));
+            if point.joined > 0 {
+                ui.small(format!(
+                    "Includes {} earlier command{} of this turn",
+                    point.joined,
+                    if point.joined == 1 { "" } else { "s" }
+                ));
+            }
             for file in &point.files {
                 ui.collapsing(file.path.display().to_string(), |ui| {
-                    if ui.button("Restore this file…").clicked() {
+                    let label = if file.created() {
+                        "Delete this new file…"
+                    } else {
+                        "Restore this file…"
+                    };
+                    if ui.button(label).clicked() {
                         *confirm = Some(Action::Restore(file.clone()));
                     }
                     ui.weak("− before / + after");

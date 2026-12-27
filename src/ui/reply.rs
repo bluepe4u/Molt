@@ -269,42 +269,77 @@ fn disclosure(
     open
 }
 
+/// What the person asks for on a turn's line.
+#[derive(Clone, Copy)]
+pub(super) enum TurnAsk {
+    Recovery,
+    Undo,
+}
 /// What a finished turn changed: one line, with the diff inside it. `partial`
-/// means that a command of the turn may have changed more than the diff shows.
-/// Returns true when the person asks for Recovery.
+/// means that a command of the turn may have changed more than the diff shows,
+/// and `known` that the state before the turn is.
 pub(super) fn turn_changes(
     ui: &mut Ui,
     turn: &crate::workbench::Turn,
     partial: bool,
+    known: bool,
     height: f32,
     c: Palette,
-) -> bool {
-    let label = match turn.files.len() {
-        0 if partial => "No tracked file changes found".to_owned(),
-        0 => "No tracked files changed".to_owned(),
-        1 => format!("1 file changed · {}", turn.files[0]),
-        n => format!("{n} files changed · {}", turn.files.join(", ")),
+) -> Option<TurnAsk> {
+    let count = |n: usize| format!("{n} file{}", if n == 1 { "" } else { "s" });
+    let (n, names) = (turn.files.len(), turn.files.join(", "));
+    let label = match (n, turn.undone) {
+        (0, _) => "No file changes found".to_owned(),
+        (n, undone) if undone == n => format!("Undone · {} · {names}", count(n)),
+        (n, undone) if undone > 0 => format!("{undone} of {} undone · {names}", count(n)),
+        (n, _) if turn.created > 0 => {
+            format!("{} changed, {} new · {names}", count(n), turn.created)
+        }
+        (n, _) => format!("{} changed · {names}", count(n)),
     };
-    let note = if partial {
-        "May be incomplete · new files not covered"
-    } else {
-        "New files not covered"
-    };
+    let note = partial.then_some("May be incomplete");
     let tips = ["Show what this turn changed", "Hide what this turn changed"];
-    if !disclosure(ui, &label, Some(note), Some(Icon::File), tips, c) {
-        return false;
+    if !disclosure(ui, &label, note, Some(Icon::File), tips, c) {
+        return None;
     }
-    let mut recovery = false;
+    let mut ask = None;
+    let weak = |ui: &mut Ui, text: &str| {
+        ui.add(Label::new(RichText::new(text).size(12.).color(c.muted)).wrap());
+    };
+    // Above the scrolling box, so a long diff cannot hide it.
+    if n > 0 {
+        ui.horizontal(|ui| {
+            if known
+                && turn.undone < n
+                && ui
+                    .small_button("Undo this turn…")
+                    .on_hover_text("Review which files go back to before this turn")
+                    .clicked()
+            {
+                ask = Some(TurnAsk::Undo);
+            }
+            if ui
+                .small_button("Open Recovery")
+                .on_hover_text("Compare or restore files, one command at a time")
+                .clicked()
+            {
+                ask = Some(TurnAsk::Recovery);
+            }
+        });
+        if !known {
+            weak(
+                ui,
+                "Undo is not available: Molt has no complete checkpoint for every command of this turn.",
+            );
+        }
+    }
     ScrollArea::vertical()
         .id_salt("turn-changes")
         .max_height(height)
         // At the end of the chat, take new space rather than what little is left.
         .min_scrolled_height(height)
         .show_named(ui, "turn changes", |ui| {
-            let weak = |ui: &mut Ui, text: &str| {
-                ui.add(Label::new(RichText::new(text).size(12.).color(c.muted)).wrap());
-            };
-            if partial {
+            if partial && turn.uncopied.is_empty() {
                 weak(
                     ui,
                     "Some changes may be missing: a command had no complete checkpoint, or newer ones replaced it.",
@@ -314,18 +349,16 @@ pub(super) fn turn_changes(
             if turn.clipped {
                 weak(ui, "Diff shortened. Recovery has the full text of each command’s changes.");
             }
+            if !turn.uncopied.is_empty() {
+                let names = turn.uncopied.join(", ");
+                weak(ui, &format!("Changed without a copy: {names}"));
+            }
             weak(
                 ui,
-                "Tracked text files, before and after this turn’s commands. New, hidden, binary and large files are not covered. Other edits made while a command ran are included.",
+                "Text files before and after this turn’s commands. Hidden, binary and large files have no copy. Files that Git ignores are not checked. Other edits made while a command ran are included.",
             );
-            if !turn.files.is_empty() {
-                recovery = ui
-                    .small_button("Open Recovery")
-                    .on_hover_text("Compare or restore files, one command at a time")
-                    .clicked();
-            }
         });
-    recovery
+    ask
 }
 
 // Command text and process output never pass through the prose formatter.

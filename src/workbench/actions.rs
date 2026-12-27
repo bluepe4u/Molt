@@ -1,5 +1,9 @@
 //! Workbench writes are transient user decisions, never model actions.
-use super::{changes::Hunk, checkpoints::Change, *};
+use super::{
+    changes::Hunk,
+    checkpoints::{Change, Undo},
+    *,
+};
 #[derive(Debug)]
 pub(crate) enum Action {
     Git(Vec<String>),
@@ -8,6 +12,7 @@ pub(crate) enum Action {
     Create(Tree, String),
     Remove(Tree, String),
     Restore(Change),
+    Undo(Undo),
     Forget { interrupted: bool },
 }
 pub(crate) enum Effect {
@@ -19,7 +24,9 @@ impl Action {
     pub(super) fn heading(&self) -> &'static str {
         match self {
             Self::Terminal(..) => "Run local command?",
+            Self::Restore(change) if change.created() => "Delete new file?",
             Self::Restore(_) => "Restore file?",
+            Self::Undo(_) => "Undo this turn?",
             Self::Forget { interrupted: true } => "Discard interrupted copy?",
             Self::Forget { interrupted: false } => "Delete saved checkpoints?",
             Self::Create(..) => "Create worktree?",
@@ -33,6 +40,7 @@ impl Action {
         match self {
             Self::Terminal(..) => "Review the terminal command first",
             Self::Restore(_) => "Review the file restore first",
+            Self::Undo(_) => "Review the undo first",
             Self::Forget { interrupted: true } => "Review the interrupted copy first",
             Self::Forget { interrupted: false } => "Review checkpoint deletion first",
             Self::Create(..) | Self::Remove(..) => "Review the worktree action first",
@@ -58,6 +66,11 @@ impl Action {
             Self::Remove(tree,head) => format!(
                 "Remove only this clean checkout at {head}. Branch {} and chat history are retained. Clear any unwanted local checkpoints before removing.\n\nReturn to: {}",
                 tree.branch(),tree.parent.display()
+            ),
+            Self::Undo(undo) => undo.describe(),
+            Self::Restore(change) if change.created() => format!(
+                "Delete {}, which did not exist before this command, from the working folder only. The index is unchanged. Refuses newer edits.\n\n− before / + after\n{}",
+                change.path.display(),change.preview()
             ),
             Self::Restore(change) => format!(
                 "Restore the earlier version of {} in the working folder only. The index is unchanged. Refuses newer edits.\n\n− before / + after\n{}",
@@ -95,6 +108,10 @@ impl Action {
             }
             Self::Restore(change) => {
                 change.restore(root, store.ok_or("Storage unavailable.")?)?;
+                View::Changes
+            }
+            Self::Undo(undo) => {
+                undo.apply(root, store.ok_or("Storage unavailable.")?)?;
                 View::Changes
             }
             Self::Forget { interrupted } => {
