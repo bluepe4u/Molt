@@ -6,13 +6,14 @@
 #
 # Steps: key:<xdotool key>   type:<text>   click:<x>,<y>   wait:<seconds>   shot:<name>
 #        resize:<width>x<height>   restart
-# The window starts at 1280x840 at 0,0, so a coordinate in a screenshot is a coordinate for click.
-# resize fails unless the window really ends up at that size, which is at most the 1280x840 screen. restart closes the window, requires a clean
-# exit and opens Molt again at 1280x840 with the same home and project.
+# The private screen leaves room for the frame around Molt's 1280x840 window. Screenshots include
+# the whole screen and its menus, so a coordinate in a screenshot is a coordinate for click.
+# resize requires the exact requested size, up to 1280x840. restart requires a clean exit and
+# opens Molt again at 1280x840 with the same home and project.
 set -euo pipefail
 if [ -z "${MOLT_VERIFY_DISPLAY:-}" ]; then
   export MOLT_VERIFY_DISPLAY=1
-  exec xvfb-run -a -s '-screen 0 1280x840x24' "$0" "$@"
+  exec xvfb-run -a -s '-screen 0 1360x920x24' "$0" "$@"
 fi
 binary=$(realpath "$1"); mkdir -p "$2"; out=$(realpath "$2"); shift 2
 tmp=$(mktemp -d); mkdir "$tmp/project"
@@ -25,8 +26,7 @@ trap cleanup EXIT
 resize() {
   local want=$1 got=""
   [[ "$want" =~ ^[0-9]+x[0-9]+$ ]] || { echo "FAIL not a size: $want"; exit 2; }
-  # A window larger than the private screen would be cropped in every screenshot.
-  [ "${want%x*}" -le 1280 ] && [ "${want#*x}" -le 840 ] || { echo "FAIL $want does not fit the 1280x840 screen"; exit 2; }
+  [ "${want%x*}" -le 1280 ] && [ "${want#*x}" -le 840 ] || { echo "FAIL $want exceeds the 1280x840 window limit"; exit 2; }
   xdotool windowsize "$wid" "${want%x*}" "${want#*x}"
   for _ in $(seq 20); do
     got=$(xdotool getwindowgeometry --shell "$wid" | awk -F= '/^WIDTH=/{w=$2} /^HEIGHT=/{h=$2} END{print w "x" h}')
