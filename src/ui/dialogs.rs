@@ -27,6 +27,7 @@ pub(crate) struct Overlay {
     pub(super) models: setup::ModelPage,
     pub(super) focus_model_choice: bool,
     pub(super) data: Option<super::settings::DataAction>,
+    pub(super) instructions: super::settings::ProjectFile,
 }
 impl Overlay {
     pub(crate) fn shutdown(&mut self) {
@@ -333,6 +334,9 @@ impl Molt {
             }
             _ => None,
         };
+        if session.sends_instructions(self.prefs.share_reads) {
+            ui.weak("Includes the project’s AGENTS.md if there is one.");
+        }
         match check.policy {
             Policy::FullAccess => {
                 ui.colored_label(CORAL, "Full access: commands run without review.");

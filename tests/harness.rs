@@ -52,7 +52,7 @@ fn the_neutral_request_shares_context_size_but_no_billing_counters() {
         max_usd: Some(0.25),
         ..Limits::default()
     };
-    let preview = s.preview_with_limits("task", false, limits).unwrap();
+    let preview = s.preview_with_limits("task", false, limits, None).unwrap();
     let mut sent: serde_json::Value = serde_json::from_str(&preview).unwrap();
     for local in ["cwd", "shell", "history"] {
         assert!(sent.as_object_mut().unwrap().remove(local).is_some());

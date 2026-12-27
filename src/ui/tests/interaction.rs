@@ -476,17 +476,8 @@ fn context_inspection_is_local_and_blocked_during_review() {
     w.settle();
     let out = w.render(vec![]);
     center(&out, "No requests yet");
-    w.click(center(&out, "Inspect input"));
-    w.settle();
-    let out = w.render(vec![]);
-    assert!(
-        out.platform_output
-            .accesskit_update
-            .unwrap()
-            .nodes
-            .iter()
-            .any(|(_, n)| n.value().is_some_and(|v| v.contains("\"unchanged\"")))
-    );
+    inspect_input(&mut w);
+    wait_for(&mut w, "\"unchanged\"");
     w.press(Key::Escape, Modifiers::NONE);
     w.restored();
     let session = &mut w.app.chats[0].session;
@@ -503,6 +494,81 @@ fn context_inspection_is_local_and_blocked_during_review() {
         "Unavailable: Finish the current turn or review to inspect the next input.",
     );
     assert!(w.app.session().review().is_some() && w.app.workers.is_empty());
+}
+
+/// Below the fold in the smallest window, so scroll to it as a person would.
+fn inspect_input(w: &mut Window) {
+    let middle = w.size.to_pos2() / 2.;
+    w.render(vec![
+        Event::PointerMoved(middle),
+        Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0., -400.),
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    w.settle();
+    let out = w.render(vec![]);
+    w.click(center(&out, "Inspect input"));
+}
+/// The page reads AGENTS.md on a worker, so wait for a label instead of a frame count.
+fn wait_for(w: &mut Window, label: &str) {
+    let start = Instant::now();
+    loop {
+        let out = w.render(vec![]);
+        let tree = out.platform_output.accesskit_update.unwrap();
+        if tree.nodes.iter().any(|(_, n)| {
+            [n.label(), n.value()]
+                .into_iter()
+                .flatten()
+                .any(|text| text.contains(label))
+        }) {
+            return;
+        }
+        assert!(start.elapsed().as_secs() < 10, "missing {label}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+#[test]
+fn context_page_says_whether_project_instructions_are_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let file = root.join("AGENTS.md");
+    let mut w = Window::new(COMPACT);
+    w.app.chats[0].session = crate::agent::Session::new(root);
+    let open = |w: &mut Window| {
+        w.app.page = Page::Context;
+        w.app.open(Dialog::Settings);
+        w.settle();
+    };
+    open(&mut w);
+    wait_for(
+        &mut w,
+        "Molt sends AGENTS.md from the project folder when there is one.",
+    );
+    // Opening the page again picks up a new file.
+    std::fs::write(&file, "Run `make check`.").unwrap();
+    open(&mut w);
+    wait_for(&mut w, "17 bytes");
+    inspect_input(&mut w);
+    wait_for(&mut w, "Run `make check`.");
+    std::fs::write(&file, [0xff]).unwrap();
+    open(&mut w);
+    wait_for(&mut w, "Cannot read as UTF-8 text");
+    std::fs::write(&file, "Run `make check`.").unwrap();
+    w.app.prefs.share_reads = false;
+    open(&mut w);
+    wait_for(
+        &mut w,
+        "Share project reads automatically is off in General",
+    );
+    w.app.chats[0].session.policy = crate::Policy::Plan;
+    open(&mut w);
+    wait_for(&mut w, "17 bytes");
+    w.app.chats[0].session.policy = crate::Policy::ChatOnly;
+    open(&mut w);
+    wait_for(&mut w, "Chat only sends no project files.");
+    assert!(w.app.workers.is_empty() && w.app.session().history.is_empty());
 }
 
 #[test]
