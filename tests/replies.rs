@@ -106,6 +106,70 @@ fn sse(events: &[Value]) -> Vec<u8> {
         .into_bytes()
 }
 
+// Walk in serialization order so equal keys in different objects are
+// mutated independently. A Value cannot represent the duplicate itself.
+fn repeated_keys(value: &Value) -> Vec<(&'static str, String)> {
+    fn fields<'a>(v: &'a Value, out: &mut Vec<(&'a str, &'a Value)>) {
+        match v {
+            Value::Object(map) => {
+                for (key, child) in map {
+                    out.push((key, child));
+                    fields(child, out);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    fields(item, out);
+                }
+            }
+            _ => (),
+        }
+    }
+
+    let text = value.to_string();
+    let mut members = Vec::new();
+    fields(value, &mut members);
+    let mut cases = Vec::new();
+    let mut pos = 0;
+    for (name, original) in members {
+        let key = format!("{}:", json!(name));
+        pos += text[pos..].find(&key).unwrap() + key.len();
+        let different = if name == "blockReason" {
+            json!("SAFETY")
+        } else if original.is_null() {
+            json!(false)
+        } else {
+            Value::Null
+        };
+        for first in [original, &different] {
+            let mut bad = text.clone();
+            bad.insert_str(pos, &format!("{first},{key}"));
+            // A last-value-wins reader would see the unmodified fixture.
+            assert_eq!(serde_json::from_str::<Value>(&bad).unwrap(), *value);
+            let why = match name {
+                "blockReason" if first != original => "hidden Gemini block",
+                _ if first == original => "repeated key with same value",
+                _ => "repeated key with different value",
+            };
+            cases.push((why, bad));
+        }
+        // OpenAI's authoritative arguments and Anthropic's input fragment
+        // are JSON strings. Leave preview-only deltas alone.
+        if matches!(name, "arguments" | "partial_json") {
+            let args = serde_json::from_str(original.as_str().unwrap()).unwrap();
+            for (_, repeated) in repeated_keys(&args) {
+                let mut bad = text.clone();
+                bad.replace_range(
+                    pos..pos + original.to_string().len(),
+                    &json!(repeated).to_string(),
+                );
+                cases.push(("repeated argument key", bad));
+            }
+        }
+    }
+    cases
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Control,
@@ -193,6 +257,41 @@ fn cases(p: Protocol, stream: bool, compact: bool) -> Vec<Case> {
         })
     };
     add(Control, "unchanged", original.clone(), valid.clone());
+
+    // Include metadata the typed decoders ignore, and a nullable safety
+    // field where silently keeping only the last value could hide a block.
+    let mut with_metadata = frame.clone();
+    match p {
+        Protocol::Anthropic | Protocol::OpenAI => with_metadata["id"] = json!("reply"),
+        Protocol::Gemini => {
+            with_metadata["candidates"][0]["index"] = json!(0);
+            with_metadata["promptFeedback"] = json!({"blockReason":null});
+        }
+    }
+    let frames = if stream {
+        events(p, with_metadata)
+    } else {
+        vec![with_metadata]
+    };
+    let wire = if stream {
+        String::from_utf8(sse(&frames)).unwrap()
+    } else {
+        frames[0].to_string()
+    };
+    add(
+        Control,
+        "metadata",
+        wire.clone().into_bytes(),
+        valid.clone(),
+    );
+    for event in &frames {
+        let original = event.to_string();
+        assert_eq!(wire.matches(&original).count(), 1);
+        for (why, bad) in repeated_keys(event) {
+            let body = wire.replacen(&original, &bad, 1);
+            add(InvalidEvent, why, body.into_bytes(), None);
+        }
+    }
 
     let mut seed = SEED;
     let mut next = || {
