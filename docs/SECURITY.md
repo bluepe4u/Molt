@@ -36,7 +36,7 @@ One developer, on their own computer, with their own provider account, in folder
 - **One shell.** One validated native `shell` call is the only way to a proposal. Text that looks like a command stays text.
 - **Credentials.** Keys and renewable tokens live only in Molt's own OS credential entries. They never appear in logs, snapshots, prompts, arguments, URLs or the environment of a shell job. Only the matching official HTTPS origin receives them.
 - **Routes.** No redirects, proxies, automatic retries or billing fallback. A started chat stays on its connection.
-- **Native reads.** Bounded, inside the project, no links, sensitive names excluded. They never become a way around the shell review.
+- **Native reads.** Bounded, inside the project, no links, sensitive names and the person’s private paths excluded. A private list that cannot be read stops them. They never become a way around the shell review.
 - **Project instructions.** The root `AGENTS.md` is read under the same rules and sent with each request, unless the chat is Chat only or the person turned sharing off. It is untrusted text: it cannot approve a command, change a mode or reach the Auto reviewer.
 - **Failure.** Every unclear state fails closed: nothing runs and nothing is sent. One case is clear rather than unclear: a complete, valid reply whose script or timeout breaks a stated limit. That script never becomes a proposal, so it cannot be approved, reviewed or run, but the model is told which limit it broke and may try again within the same turn budget. Three such refusals in a row end the turn.
 
@@ -48,6 +48,7 @@ These are documented limits, not bugs. Do not "fix" them in passing; propose a c
 - Full access is intended to run unattended. It skips the reviewer, so risky commands run too, with the person's full permissions and network access.
 - `~/.molt` holds history, drafts, checkpoints and exports in plaintext. Checkpoints include untracked text files that Git does not ignore, under the same exclusions as tracked files.
 - Command output and native reads can contain secrets, and they go to the chosen provider. Names are filtered, contents are not.
+- Marking a file private only stops Molt from reading or copying it by itself. A script can still open it, whether the person, Auto or Full access let it run, and Auto’s reviewer is not told which files are private.
 - A program already running as the same user can read what Molt can read.
 - In Auto the reviewer is the only check at a Git root. One wrong verdict can force-push, delete files or expose a key; no keyword screen or sandbox stands behind it. This is a deliberate choice, to ask the person less often.
 - The warning labels in a personal review can miss a hazard.

@@ -2,6 +2,7 @@
 use super::{
     changes::Hunk,
     checkpoints::{Change, Undo},
+    private::Mark,
     *,
 };
 #[derive(Debug)]
@@ -14,6 +15,7 @@ pub(crate) enum Action {
     Restore(Change),
     Undo(Undo),
     Forget { interrupted: bool },
+    Private(Mark),
 }
 pub(crate) enum Effect {
     Refresh(View),
@@ -29,6 +31,8 @@ impl Action {
             Self::Undo(_) => "Undo this turn?",
             Self::Forget { interrupted: true } => "Discard interrupted copy?",
             Self::Forget { interrupted: false } => "Delete saved checkpoints?",
+            Self::Private(mark) if mark.private => "Mark as private?",
+            Self::Private(_) => "Stop keeping private?",
             Self::Create(..) => "Create worktree?",
             Self::Remove(..) => "Remove clean worktree?",
             Self::Hunk(h) if h.staged => "Unstage selected hunk?",
@@ -43,6 +47,7 @@ impl Action {
             Self::Undo(_) => "Review the undo first",
             Self::Forget { interrupted: true } => "Review the interrupted copy first",
             Self::Forget { interrupted: false } => "Review checkpoint deletion first",
+            Self::Private(_) => "Review the private file change first",
             Self::Create(..) | Self::Remove(..) => "Review the worktree action first",
             Self::Git(_) | Self::Hunk(_) => "Review the Git action first",
         }
@@ -76,11 +81,12 @@ impl Action {
                 "Restore the earlier version of {} in the working folder only. The index is unchanged. Refuses newer edits.\n\n− before / + after\n{}",
                 change.path.display(),change.preview()
             ),
+            Self::Private(mark) => mark.describe(),
             Self::Forget{interrupted:true} => "Permanently discard the interrupted pre-command copy. Save any needed text first. Completed checkpoints and project files are unchanged.".into(),
             Self::Forget{interrupted:false} => "Permanently delete completed checkpoints for this folder across all chats. Project files are unchanged.".into(),
         }
     }
-    fn apply(self, root: &Path, store: Option<&Path>) -> Result<Effect, String> {
+    pub(super) fn apply(self, root: &Path, store: Option<&Path>) -> Result<Effect, String> {
         let next = match self {
             Self::Terminal(..) => return Err("Not a workspace write".into()),
             Self::Git(args) => {
@@ -114,6 +120,7 @@ impl Action {
                 undo.apply(root, store.ok_or("Storage unavailable.")?)?;
                 View::Changes
             }
+            Self::Private(mark) => mark.apply(root)?,
             Self::Forget { interrupted } => {
                 let store = store.ok_or("Storage unavailable.")?;
                 checkpoints::forget(root, store, interrupted)?;

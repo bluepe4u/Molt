@@ -196,6 +196,35 @@ fn odd_files_send_a_reason_and_none_of_their_text() {
     assert!(refused(&root, secret).contains("regular file"));
 }
 
+#[test]
+fn a_private_mark_or_an_unusable_list_keeps_the_file_back() {
+    let secret = "synthetic-secret";
+    let (_dir, root) = project(secret);
+    let list = root.join(".moltignore");
+    for rule in ["AGENTS.md", "/agents.MD", "*.md", "**"] {
+        fs::write(&list, format!("{rule}\n")).unwrap();
+        let reason = "It is marked private in .moltignore.";
+        assert!(refused(&root, secret).ends_with(reason), "{rule}");
+    }
+    // The reason names the line to fix, never what it says.
+    fs::write(&list, "notes.txt\n!synthetic-secret\n").unwrap();
+    assert!(refused(&root, secret).contains(".moltignore, line 2: "));
+    // Read again for the next call, like the file itself.
+    for other in ["notes.txt\n", "docs/AGENTS.md\n"] {
+        fs::write(&list, other).unwrap();
+        assert!(
+            !Instructions::read(&root)
+                .unwrap()
+                .detail
+                .contains("left out")
+        );
+    }
+    // Nothing is said about a file that is not there.
+    fs::write(&list, "AGENTS.md\n").unwrap();
+    fs::remove_file(root.join("AGENTS.md")).unwrap();
+    assert!(Instructions::read(&root).is_none());
+}
+
 #[cfg(unix)]
 #[test]
 fn links_and_special_files_are_never_followed() {

@@ -2731,3 +2731,95 @@ fn steering_keeps_one_line_for_the_whole_turn() {
     let restored: crate::Chat = serde_json::from_slice(&saved).unwrap();
     assert_eq!(restored.turn_starts, [0, start]);
 }
+
+#[test]
+fn a_file_is_marked_private_only_after_the_review_says_what_that_does() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    for name in [
+        "notes.txt",
+        "data.csv",
+        ".env",
+        "long-name-".repeat(9).as_str(),
+    ] {
+        std::fs::write(root.join(name), "text\n").unwrap();
+    }
+    let list = root.join(".moltignore");
+    let mut w = Window::new(COMPACT);
+    w.app.new_chat(root.clone());
+    w.app.work(&w.ctx.clone(), View::Files(Default::default()));
+    let has = |w: &mut Window, label: &str| {
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let tree = w.render(vec![]).platform_output.accesskit_update.unwrap();
+            if tree.nodes.iter().any(|(_, n)| n.label() == Some(label)) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "missing {label}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    has(&mut w, "Mark notes.txt as private");
+    // The lock is a target of its own: it never opens the file, and it fits.
+    let (file, lock) = (
+        w.control("notes.txt"),
+        w.control("Mark notes.txt as private"),
+    );
+    assert!(file.right() <= lock.left() && lock.right() <= COMPACT.x);
+    w.click(lock.center());
+    let says = |w: &mut Window, text: &str| {
+        let out = w.render(vec![]);
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text().contains(text)))
+    };
+    assert!(
+        says(&mut w, "Mark as private?")
+            && says(
+                &mut w,
+                "Add this line to .moltignore in this project:\n/notes.txt\n"
+            )
+    );
+    assert!(says(
+        &mut w,
+        "Commands can still open it: any you approve, any Auto approves"
+    ));
+    w.press(Key::Escape, Modifiers::NONE);
+    assert!(w.app.bench.confirm.is_none() && w.app.write.is_none() && !list.exists());
+    w.click_button("Mark notes.txt as private");
+    w.click_button("Apply once");
+    has(&mut w, "Stop keeping notes.txt private");
+    assert!(
+        std::fs::read_to_string(&list)
+            .unwrap()
+            .ends_with("\n/notes.txt\n")
+    );
+    // Open the file: the same state in words, and the same way back.
+    w.click_button("notes.txt");
+    has(&mut w, "Stop keeping private");
+    assert!(says(
+        &mut w,
+        "Private. Molt doesn’t read it for the model. Commands can still open it."
+    ));
+    w.click_button("Stop keeping private");
+    w.click_button("Apply once");
+    has(&mut w, "Mark as private");
+    assert!(!std::fs::read_to_string(&list).unwrap().contains("notes"));
+    // A wider rule or a credential name can only be changed where it comes from.
+    std::fs::write(&list, "*.csv\n").unwrap();
+    w.app.work(&w.ctx.clone(), View::Files(Default::default()));
+    has(&mut w, "data.csv. Private: “*.csv”, line 1 of .moltignore.");
+    has(
+        &mut w,
+        ".env. Always private: the name looks like a credential.",
+    );
+    // A list Molt cannot use is reported here, not treated as empty.
+    std::fs::write(&list, "*.csv\n!data.csv\n").unwrap();
+    w.app.work(&w.ctx.clone(), View::Files(Default::default()));
+    has(&mut w, "Mark data.csv as private");
+    assert!(says(
+        &mut w,
+        "Molt stopped its own reads and checkpoints here. .moltignore, line 2:"
+    ));
+    assert!(w.app.workers.is_empty());
+}

@@ -1,5 +1,6 @@
 //! Desktop-only, opt-in, bounded local recovery. No data enters model history.
 use super::{repository, run};
+use crate::files::Private;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -197,6 +198,8 @@ pub(crate) struct Capture {
     others: Vec<(PathBuf, Option<Stamp>)>,
     /// `None` when Git could not list the folder.
     known: Option<Known>,
+    /// As it was before the command, which could have changed it.
+    private: Private,
     turn: Option<TurnId>,
 }
 /// What Git lists before a command, in lower case: tracked, untracked and
@@ -320,6 +323,13 @@ fn checked(root: &Path, path: &Path) -> Result<Option<PathBuf>, String> {
 /// The file as it is now, or `None` when it does not exist.
 fn look(root: &Path, path: &Path) -> Result<Option<Image>, String> {
     checked(root, path)?.map_or(Ok(None), |full| image(&full))
+}
+/// The same for a copy that Molt keeps, so never a file the person marked private.
+fn copy(root: &Path, path: &Path, private: &Private) -> Result<Option<Image>, String> {
+    if private.covers(path) {
+        return Err("Private.".into());
+    }
+    look(root, path)
 }
 fn image(full: &Path) -> Result<Option<Image>, String> {
     let meta = match full.symlink_metadata() {
@@ -453,6 +463,7 @@ impl Capture {
         repository(root)?;
         let file = location(root, store)?;
         journal(root, &file)?;
+        let private = Private::load(root)?;
         let pending = file.with_extension("pending.json");
         if pending.try_exists().map_err(fail)? {
             return Err(
@@ -486,7 +497,7 @@ impl Capture {
             known.insert(Known::key(name));
             let path = PathBuf::from(name);
             let copy = if entry.starts_with("100") {
-                look(root, &path)
+                copy(root, &path, &private)
             } else {
                 Err("Not a regular file.".into())
             };
@@ -528,7 +539,7 @@ impl Capture {
                 }
                 let path = PathBuf::from(name);
                 if entries + n < ENTRIES
-                    && let Ok(Some(value)) = look(root, &path)
+                    && let Ok(Some(value)) = copy(root, &path, &private)
                     && bytes + value.text.len() <= CAP
                 {
                     bytes += value.text.len();
@@ -563,6 +574,7 @@ impl Capture {
             missing,
             others,
             known,
+            private,
             turn: None,
         })
     }
@@ -605,7 +617,7 @@ impl Capture {
         let (created, unclear) = created.unwrap_or_default();
         uncopied.extend(unclear);
         for path in self.missing.into_iter().chain(created) {
-            match look(root, &path) {
+            match copy(root, &path, &self.private) {
                 Ok(None) => (),
                 Ok(Some(after)) if bytes + after.text.len() <= CAP => {
                     bytes += after.text.len();

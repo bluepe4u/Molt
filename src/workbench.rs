@@ -6,6 +6,7 @@ pub(crate) use checkpoints::{Capture, Turn, TurnId, Turns, Undo};
 mod changes;
 mod diff_ui;
 mod panels;
+mod private;
 mod projects;
 use crate::ui::scroll::NamedScroll;
 use crate::{
@@ -16,6 +17,7 @@ use crate::{
     ui::panels::{empty_state, segments, tool},
 };
 use eframe::egui::*;
+pub(crate) use private::Mark;
 pub(crate) use projects::Tree;
 use std::{
     collections::BTreeMap,
@@ -45,10 +47,13 @@ struct FileRow {
     name: String,
     directory: bool,
     bytes: Option<u64>,
+    state: private::State,
 }
 
 enum Data {
-    Files(Vec<FileRow>),
+    /// With the reason when the project's private list cannot be used.
+    Files(Vec<FileRow>, Option<String>),
+    Preview(String, private::State),
     Status(String, Vec<(String, String)>),
     Text(String),
     Points {
@@ -193,6 +198,10 @@ fn query(root: &Path, view: &View) -> Result<Data, String> {
             // The native reader already checked the directory. Keep per-entry
             // metadata on this worker and never follow a replaced file link.
             let base = root.join(path);
+            let (marks, broken) = match files::Private::load(root) {
+                Ok(list) => (list, None),
+                Err(e) => (Default::default(), Some(e)),
+            };
             let entries = files::list(root, path)?
                 .into_iter()
                 .map(|(name, directory)| {
@@ -206,15 +215,19 @@ fn query(root: &Path, view: &View) -> Result<Data, String> {
                             .map(|m| m.len())
                     };
                     FileRow {
+                        state: private::State::of(&marks, &path.join(&name)),
                         name,
                         directory,
                         bytes,
                     }
                 })
                 .collect();
-            Data::Files(entries)
+            Data::Files(entries, broken)
         }
-        View::Preview(path) => Data::Text(files::read(root, path, 65536)?),
+        View::Preview(path) => Data::Preview(
+            files::read(root, path, 65536)?,
+            private::State::of(&files::Private::load(root).unwrap_or_default(), path),
+        ),
         View::Changes | View::Git => {
             let raw = run(&[
                 "status",
@@ -598,7 +611,7 @@ impl Workbench {
                     "Checkpoint before each approved shell",
                 ),
             );
-            ui.weak("This chat until restart. Shared local plaintext. Text that Git doesn’t ignore · 128 KiB/file · 4 MiB total. Hidden, sensitive-name and build files skipped. Not a full backup.");
+            ui.weak("This chat until restart. Shared local plaintext. Text that Git doesn’t ignore · 128 KiB/file · 4 MiB total. Hidden, private, sensitive-name and build files skipped. Not a full backup.");
             ui.separator();
         }
         if let Some(Ok(Data::Status(branch, changes))) = &self.data
@@ -734,7 +747,16 @@ impl Workbench {
                                 &mut self.confirm,
                             );
                         }
-                        Some(Ok(Data::Files(files))) => {
+                        Some(Ok(Data::Files(files, broken))) => {
+                            if let Some(reason) = broken {
+                                ui.colored_label(
+                                    ui.visuals().warn_fg_color,
+                                    format!(
+                                        "Molt stopped its own reads and checkpoints here. {reason}"
+                                    ),
+                                );
+                                ui.add_space(4.);
+                            }
                             if files.is_empty() {
                                 ui.add_space(52.);
                                 empty_state(
@@ -752,14 +774,21 @@ impl Workbench {
                                     name,
                                     directory: dir,
                                     bytes,
+                                    state,
                                 } in files
                                 {
                                     if !name.to_lowercase().contains(&query) {
                                         continue;
                                     }
                                     matched = true;
-                                    let (r, hit) = ui.allocate_exact_size(
+                                    let (full, over) = ui.allocate_exact_size(
                                         vec2(ui.available_width(), 28.),
+                                        Sense::hover(),
+                                    );
+                                    let (r, side) = full.split_left_right_at_x(full.right() - 30.);
+                                    let hit = ui.interact(
+                                        r,
+                                        ui.id().with(("file", name)),
                                         Sense::click(),
                                     );
                                     crate::ui::named_button(ui, &hit, name);
@@ -798,6 +827,15 @@ impl Workbench {
                                         FontId::proportional(13.),
                                         c.ink,
                                     );
+                                    let near = over.contains_pointer() || hit.has_focus();
+                                    if private::lock(ui, side, name, state, near, blocked) {
+                                        self.confirm = Some(Action::Private(Mark {
+                                            path: base.join(name),
+                                            folder: *dir,
+                                            private: *state == private::State::Shared,
+                                            back: self.view.clone(),
+                                        }));
+                                    }
                                     if hit
                                         .on_hover_cursor(CursorIcon::PointingHand)
                                         .on_hover_text(name)
@@ -837,6 +875,39 @@ impl Workbench {
                                 }
                             }
                         }
+                        Some(Ok(Data::Preview(text, state))) => {
+                            let View::Preview(path) = &self.view else {
+                                return;
+                            };
+                            if text.is_empty() {
+                                ui.weak("This file is empty.");
+                            }
+                            ui.horizontal(|ui| {
+                                if !text.is_empty()
+                                    && chat.session.policy != crate::Policy::ChatOnly
+                                    && ui.button("Add text to draft").clicked()
+                                {
+                                    attach = Some(format!(
+                                        "\nFile: {}\n```\n{text}\n```\n",
+                                        path.display()
+                                    ));
+                                }
+                                if let Some(private) = private::button(ui, state, blocked) {
+                                    self.confirm = Some(Action::Private(Mark {
+                                        path: path.clone(),
+                                        folder: false,
+                                        private,
+                                        back: self.view.clone(),
+                                    }));
+                                }
+                            });
+                            private::note(ui, state);
+                            ui.add(
+                                Label::new(RichText::new(text).monospace().size(12.))
+                                    .selectable(true)
+                                    .wrap(),
+                            );
+                        }
                         Some(Ok(Data::Text(text))) => {
                             if text.is_empty() {
                                 ui.add_space(58.);
@@ -851,13 +922,6 @@ impl Workbench {
                                     _ => ("Nothing to display", "This view is empty."),
                                 };
                                 empty_state(ui, Icon::Code, title, detail);
-                            }
-                            if let View::Preview(path) = &self.view
-                                && chat.session.policy != crate::Policy::ChatOnly
-                                && ui.button("Add text to draft").clicked()
-                            {
-                                attach =
-                                    Some(format!("\nFile: {}\n```\n{text}\n```\n", path.display()));
                             }
                             if self.view == View::Branches {
                                 ui.spacing_mut().item_spacing.y = 2.;

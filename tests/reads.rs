@@ -510,3 +510,372 @@ fn automatic_reads_withhold_private_key_blocks_before_selection_or_search() {
         data
     );
 }
+
+fn private_list(root: &Path, list: &str) {
+    fs::write(root.join(".moltignore"), list).unwrap();
+}
+#[test]
+fn private_paths_are_withheld_from_reads_search_and_discovery() {
+    let (_dir, root) = fixture();
+    for folder in ["plans/deep", "docs/plans", "src"] {
+        fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    for file in [
+        "notes.txt",
+        "src/notes.txt",
+        "src/main.rs",
+        "plans/a.md",
+        "plans/deep/b.md",
+        "docs/plans/c.md",
+        "q3.csv.txt",
+        "q4.csv.txt",
+    ] {
+        fs::write(root.join(file), "needle\n").unwrap();
+    }
+    private_list(&root, "# mine\n\n/plans/\nnotes.txt\n  q*.CSV.txt  \r\n");
+    let withheld = [
+        "cat notes.txt",
+        "cat NOTES.txt",
+        "cat src/notes.txt",
+        "head -n 1 plans/a.md",
+        "tail -n 1 Plans/deep/b.md",
+        "sed -n '1,1p' q3.csv.txt",
+        "ls plans",
+        "ls plans/deep",
+        "ls plans/missing",
+        "cat plans/missing.md",
+        "grep -rn needle plans",
+        "grep -rn needle src/notes.txt",
+    ];
+    for request in withheld {
+        let out = answer(&root, request);
+        assert!(out.starts_with("Not shared:"), "{request}: {out}");
+    }
+    for request in [
+        "cat notes.txt | head -5",
+        "rg --files plans",
+        "rg needle ./plans",
+    ] {
+        let out = Inspect::parse_plan(request).unwrap().run(&root).unwrap();
+        assert!(out.starts_with("Not shared:"), "{request}: {out}");
+    }
+    assert_eq!(answer(&root, "ls"), "docs/\nsrc/");
+    assert_eq!(answer(&root, "ls src"), "main.rs");
+    // The rule is tied to the project folder, so another `plans` stays shared.
+    assert_eq!(answer(&root, "cat docs/plans/c.md"), "needle\n");
+    let shared = ["docs/plans/c.md", "src/main.rs"].map(|p| p.split('/').collect::<PathBuf>());
+    let rows = |tail: &str| {
+        shared
+            .each_ref()
+            .map(|p| format!("{}{tail}\n", p.display()))
+    };
+    assert_eq!(answer(&root, "grep -rn needle"), rows(":1:needle").concat());
+    for request in ["rg --files", "find . -type f"] {
+        let out = Inspect::parse_plan(request).unwrap().run(&root).unwrap();
+        assert_eq!(out, rows("").concat(), "{request}");
+    }
+    // Molt never hands over the list itself.
+    assert!(Inspect::parse("cat .moltignore").is_none());
+    fs::remove_file(root.join(".moltignore")).unwrap();
+    assert_eq!(answer(&root, "cat notes.txt"), "needle\n");
+}
+#[test]
+fn a_private_list_that_cannot_be_used_stops_every_read() {
+    let (_dir, root) = fixture();
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("a.txt"), "needle").unwrap();
+    let requests = ["cat a.txt", "ls", "grep -rn needle", "git status --short"];
+    for (list, line) in [
+        ("fine.txt\n!a.txt", 2),
+        ("a?.txt", 1),
+        ("[ab].txt", 1),
+        ("*.{csv,tsv}", 1),
+        ("plans\\a.txt", 1),
+        ("a.txt\\", 1),
+        ("a.txt\\\u{2003}", 1),
+        ("./a.txt", 1),
+        ("../a.txt", 1),
+        ("plans//a.txt", 1),
+        ("/", 1),
+        ("a\u{7}.txt", 1),
+    ] {
+        private_list(&root, list);
+        for request in requests {
+            let error = Inspect::parse(request).unwrap().run(&root).unwrap_err();
+            assert!(
+                error.starts_with(&format!(".moltignore, line {line}: ")),
+                "{list}: {error}"
+            );
+            assert!(!error.contains("a.txt"), "{error}");
+        }
+    }
+    let list = root.join(".moltignore");
+    for bytes in [
+        b"\xff\xfea\0.\0t\0x\0t\0".to_vec(),
+        "x\n".repeat(201).into_bytes(),
+        "#".repeat(8193).into_bytes(),
+    ] {
+        fs::write(&list, bytes).unwrap();
+        for request in requests {
+            let error = Inspect::parse(request).unwrap().run(&root).unwrap_err();
+            assert!(error.contains(".moltignore"), "{error}");
+        }
+    }
+    fs::remove_file(&list).unwrap();
+    fs::create_dir(&list).unwrap();
+    assert!(Inspect::parse("cat a.txt").unwrap().run(&root).is_err());
+    #[cfg(unix)]
+    {
+        fs::remove_dir(&list).unwrap();
+        std::os::unix::fs::symlink("missing", &list).unwrap();
+        assert!(Inspect::parse("cat a.txt").unwrap().run(&root).is_err());
+    }
+    // Where Molt is does not depend on the list.
+    assert_eq!(answer(&root, "pwd"), root.display().to_string());
+}
+#[test]
+fn git_leaves_out_the_same_private_paths_as_the_other_reads() {
+    use molt::files::Private;
+    let (_dir, root) = fixture();
+    git(&root, &["init", "-q"]);
+    git(&root, &["config", "core.quotePath", "false"]);
+    let files = [
+        "keep.txt",
+        "notes.txt",
+        "sub/Notes.TXT",
+        "plans/a.md",
+        "plans/deep/b.md",
+        "docs/plans/c.md",
+        "a/x/y/end.txt",
+        "a/end.txt",
+        "app/[id]/page.txt",
+        "app/i/page.txt",
+        "ex*act.txt",
+        "exact.txt",
+        "R\u{e9}sum\u{e9}.txt",
+        "deep/Re\u{301}sume\u{301}.txt",
+        "\u{c9}t\u{e9}.txt",
+        "計画.txt",
+        "予定.txt",
+        "Планы/Идеи.txt",
+        "ΣΑΣΑ.txt",
+        // The Kelvin sign, which is another spelling of an ASCII letter.
+        "\u{212a}.txt",
+    ];
+    // Windows has no `*` in names.
+    let files = files.map(|f| {
+        if cfg!(windows) {
+            f.replace('*', "+")
+        } else {
+            f.into()
+        }
+    });
+    for file in &files {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "one\n").unwrap();
+    }
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "initial"]);
+    git(&root, &["branch", "first"]);
+    // Every file is changed twice, so both diffs list all of them.
+    for text in ["two\n", "three\n"] {
+        for file in &files {
+            fs::write(root.join(file), text).unwrap();
+        }
+        if text == "two\n" {
+            git(&root, &["add", "."]);
+        }
+    }
+    // Git on macOS lists the composed form of a decomposed name.
+    let composed = |s: &str| s.replace("e\u{301}", "\u{e9}").replace('\u{212a}', "K");
+    let shown = |private: &Private| {
+        files
+            .iter()
+            .filter(|f| !private.covers(Path::new(f)))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    for (list, hidden) in [
+        ("", 0),
+        ("notes.txt", 2),
+        ("/notes.txt", 1),
+        ("plans", 3),
+        ("/plans/", 2),
+        ("plans/*", 2),
+        ("plans/**", 2),
+        ("docs/plans", 1),
+        ("**/plans/*.md", 2),
+        ("a/**/end.txt", 2),
+        ("*.md", 3),
+        ("app/\\[id]", 1),
+        ("app/\\[*\\]/page.txt", 1),
+        ("ex\\*act.txt", if cfg!(windows) { 0 } else { 1 }),
+        ("r\u{e9}sum\u{e9}.txt", 2),
+        ("RE\u{301}SUME\u{301}.TXT", 2),
+        ("\u{e9}t\u{e9}.txt", 1),
+        ("計画.txt", 1),
+        ("計*", 1),
+        ("/планы", 1),
+        ("идеи.*", 1),
+        ("σασ*", 1),
+        ("k.txt", 1),
+        ("**", 20),
+        ("*", 20),
+        ("\u{feff}notes.txt", 2),
+    ] {
+        private_list(&root, list);
+        let private = Private::load(&root).unwrap();
+        let expected = shown(&private);
+        assert_eq!(files.len() - expected.len(), hidden, "{list}: {expected:?}");
+        for request in ["git diff", "git diff --cached"] {
+            let out = answer(&root, request);
+            let mut seen = out
+                .lines()
+                .filter_map(|l| l.strip_prefix("+++ b/"))
+                .map(|l| composed(l.trim_end_matches('\t')))
+                .collect::<Vec<_>>();
+            seen.sort();
+            let mut expected = expected.iter().map(|f| composed(f)).collect::<Vec<_>>();
+            expected.sort();
+            assert_eq!(seen, expected, "{list}: {request}");
+        }
+        for request in ["git status --short", "git diff --stat --cached"] {
+            let out = answer(&root, request);
+            // A name also ends a longer path here, so count rows instead.
+            let rows = out
+                .lines()
+                .filter(|l| l.contains(".txt") || l.contains(".TXT") || l.contains(".md"));
+            assert_eq!(rows.count(), expected.len(), "{list}: {out}");
+        }
+    }
+    git(&root, &["reset", "-q", "--hard"]);
+    // A merge has its own way of listing files.
+    git(&root, &["checkout", "-qb", "side"]);
+    for file in ["Планы/Идеи.txt", "keep.txt"] {
+        fs::write(root.join(file), "side\n").unwrap();
+    }
+    git(&root, &["commit", "-qam", "side"]);
+    git(&root, &["checkout", "-q", "-"]);
+    fs::write(root.join("exact.txt"), "main\n").unwrap();
+    git(&root, &["commit", "-qam", "main"]);
+    git(&root, &["merge", "-q", "--no-ff", "-m", "join", "side"]);
+    private_list(&root, "идеи.txt");
+    let out = answer(&root, "git show --stat HEAD");
+    assert!(!out.contains("Идеи") && out.contains("keep.txt"), "{out}");
+    private_list(&root, "/notes.txt");
+    let out = answer(&root, "git show --stat first");
+    assert!(
+        !out.contains(" notes.txt") && out.contains("keep.txt"),
+        "{out}"
+    );
+}
+#[test]
+fn a_task_worktree_keeps_the_private_list_of_its_main_checkout() {
+    let (_dir, root) = fixture();
+    let main = root.join("main");
+    fs::create_dir(&main).unwrap();
+    git(&main, &["init", "-q"]);
+    fs::write(main.join("notes.txt"), "needle").unwrap();
+    fs::write(main.join("own.txt"), "needle").unwrap();
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-qm", "initial"]);
+    git(&main, &["worktree", "add", "-q", "../task"]);
+    let task = root.join("task");
+    // Never committed, so the new checkout has no copy.
+    private_list(&main, "notes.txt");
+    private_list(&task, "own.txt");
+    for request in ["cat notes.txt", "cat own.txt"] {
+        assert!(answer(&task, request).starts_with("Not shared:"));
+    }
+    assert!(answer(&task, "ls").is_empty());
+    assert_eq!(answer(&main, "cat own.txt"), "needle");
+    private_list(&main, "!broken");
+    assert!(Inspect::parse("ls").unwrap().run(&task).is_err());
+}
+#[test]
+fn marking_a_path_writes_one_line_that_covers_only_that_path() {
+    use molt::files::{Private, private_entry};
+    let (_dir, root) = fixture();
+    for name in [
+        "notes.txt",
+        "deep/a b.txt",
+        " lead.txt",
+        "trail ",
+        "#x.txt",
+        "!x.txt",
+        "app/[id].tsx",
+        "q?.txt",
+        "a*b.txt",
+        "{x}.ts",
+        "計画.md",
+        "Re\u{301}sume\u{301}.txt",
+    ] {
+        for folder in [false, true] {
+            let path = Path::new(name);
+            let text = Private::edit("", path, folder, true).unwrap();
+            assert_eq!(text, private_entry(path, folder).unwrap() + "\n");
+            private_list(&root, &text);
+            let private = Private::load(&root).unwrap();
+            assert!(private.covers(path) && private.listed(path), "{name}");
+            assert!(private.covers(&path.join("inside")));
+            for other in [
+                "other.txt",
+                "in/notes.txt",
+                "qq.txt",
+                "a1b.txt",
+                "app/i.tsx",
+            ] {
+                assert!(!private.covers(Path::new(other)), "{name}: {other}");
+            }
+            assert_eq!(Private::edit(&text, path, folder, true).unwrap(), text);
+            assert_eq!(Private::edit(&text, path, folder, false).unwrap(), "");
+        }
+    }
+    let path = Path::new("notes.txt");
+    // Everything else in the list stays byte for byte.
+    let old = "\u{feff}# mine\r\n*.csv\r\nplans";
+    let new = Private::edit(old, path, false, true).unwrap();
+    assert_eq!(new, format!("{old}\r\n/notes.txt\r\n"));
+    let back = Private::edit(&new, path, false, false).unwrap();
+    assert_eq!(back, format!("{old}\r\n"));
+    // The same path spelled by hand is found. A wider rule is not touched.
+    assert_eq!(
+        Private::edit("/Notes.txt/\n", path, false, false).unwrap(),
+        ""
+    );
+    assert_eq!(
+        Private::edit("notes.txt\n", path, false, false).unwrap(),
+        "notes.txt\n"
+    );
+    private_list(&root, "notes.txt\n");
+    let private = Private::load(&root).unwrap();
+    assert!(private.covers(path) && !private.listed(path));
+    for (text, name) in [
+        ("!keep\n", "notes.txt"),
+        ("", "a\nb.txt"),
+        ("", "../a.txt"),
+        ("", "trail\u{3000}"),
+    ] {
+        assert!(
+            Private::edit(text, Path::new(name), false, true).is_err(),
+            "{name}"
+        );
+    }
+    let full = format!("{}\n", "a".repeat(8185));
+    assert!(Private::edit(&full, path, false, true).is_err());
+}
+#[test]
+fn many_wildcards_are_matched_quickly() {
+    use molt::files::Private;
+    let (_dir, root) = fixture();
+    private_list(
+        &root,
+        &format!("{}x\n{}\n", "**/a/".repeat(60), "*a".repeat(200)),
+    );
+    let private = Private::load(&root).unwrap();
+    let path = "a/".repeat(200) + &"a".repeat(150) + "b";
+    let start = std::time::Instant::now();
+    assert!(!private.covers(Path::new(&path)));
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+}

@@ -366,7 +366,7 @@ pub(super) fn turn_changes(
             }
             weak(
                 ui,
-                "Text files before and after this turn’s commands. Hidden, binary and large files have no copy. Files that Git ignores are not checked. Other edits made while a command ran are included.",
+                "Text files before and after this turn’s commands. Hidden, private, binary and large files have no copy. Files that Git ignores are not checked. Other edits made while a command ran are included.",
             );
         });
     ask

@@ -1,6 +1,8 @@
 //! Host-side answers to exact read requests. Never evaluate a command string.
 mod git;
 mod plan;
+mod private;
+pub use private::{LIST, Private, entry as private_entry};
 use std::{
     fs,
     io::Read,
@@ -260,11 +262,21 @@ impl Inspect {
         plan: bool,
     ) -> Result<String, String> {
         let source_limit = if plan { PLAN_SOURCE_LIMIT } else { LIMIT };
+        let private = match self {
+            Self::Directory => Private::default(),
+            _ => Private::load(root)?,
+        };
+        // Answer before looking, and as a result, so the turn can go on without it.
+        if self.path().is_some_and(|path| private.covers(path)) {
+            return Ok(private::WITHHELD.into());
+        }
         let mut output = match self {
             Self::Directory => root.display().to_string(),
             Self::List(path) => list(root, &path)?
                 .into_iter()
-                .filter(|(n, _)| !n.starts_with('.') && !sensitive_name(n))
+                .filter(|(n, _)| {
+                    !n.starts_with('.') && !sensitive_name(n) && !private.covers(&path.join(n))
+                })
                 .map(|(n, dir)| if dir { format!("{n}/") } else { n })
                 .collect::<Vec<_>>()
                 .join("\n"),
@@ -294,17 +306,28 @@ impl Inspect {
                         ignore,
                         source_limit,
                     },
+                    &private,
                     stop,
                 )?
             }
-            Self::Find(path, glob) => walk(root, path, Query::Files(glob), stop)?,
-            Self::Git(query) => shareable(query.run(root, stop)?)?,
+            Self::Find(path, glob) => walk(root, path, Query::Files(glob), &private, stop)?,
+            Self::Git(query) => shareable(query.run(root, &private, stop)?)?,
         };
         if output.len() > LIMIT {
             output.truncate(output.floor_char_boundary(LIMIT - TRUNCATED.len()));
             output.push_str(TRUNCATED);
         }
         Ok(output)
+    }
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Self::List(path)
+            | Self::Read(path)
+            | Self::Lines(path, _)
+            | Self::Search(_, _, path)
+            | Self::Find(path, _) => Some(path),
+            Self::Directory | Self::Git(_) => None,
+        }
     }
 }
 
@@ -317,7 +340,13 @@ enum Query {
     Files(Option<String>),
 }
 
-fn walk(root: &Path, start: PathBuf, query: Query, stop: &AtomicBool) -> Result<String, String> {
+fn walk(
+    root: &Path,
+    start: PathBuf,
+    query: Query,
+    private: &Private,
+    stop: &AtomicBool,
+) -> Result<String, String> {
     // Larger Plan sources must not multiply the aggregate scan budget.
     let mut bytes_left = LIMIT * ENTRIES;
     let mut todo = vec![start];
@@ -346,8 +375,9 @@ fn walk(root: &Path, start: PathBuf, query: Query, stop: &AtomicBool) -> Result<
                 } else {
                     text_name(&name)
                 };
-                if eligible {
-                    todo.push(path.join(name));
+                let path = path.join(name);
+                if eligible && !private.covers(&path) {
+                    todo.push(path);
                 }
             }
             continue;
@@ -567,7 +597,12 @@ pub(crate) fn instructions(root: &Path) -> Option<Result<String, String>> {
         Ok(meta) if linked(&meta) => Some(Err(
             "It is a link, and Molt reads regular files only.".into()
         )),
-        Ok(_) => Some(read(root, name, PLAN_SOURCE_LIMIT).and_then(shareable)),
+        Ok(_) => Some(Private::load(root).and_then(|private| {
+            if private.covers(name) {
+                return Err(format!("It is marked private in {LIST}."));
+            }
+            read(root, name, PLAN_SOURCE_LIMIT).and_then(shareable)
+        })),
     }
 }
 #[cfg(test)]

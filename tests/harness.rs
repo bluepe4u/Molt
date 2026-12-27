@@ -793,3 +793,49 @@ fn no_redraft_after_a_command_or_after_switching_to_chat_only() {
     s.receive(Err("Stopped".into()));
     assert_eq!(s.unanswered_message(), None);
 }
+#[test]
+fn a_private_file_is_refused_to_the_model_and_the_turn_goes_on() {
+    use molt::agent::{Policy, Reply};
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("notes.txt"), "hush").unwrap();
+    std::fs::write(root.path().join(".moltignore"), "notes.txt\n").unwrap();
+    let stop = AtomicBool::new(false);
+    for policy in [Policy::Manual, Policy::Auto, Policy::Plan] {
+        let mut s = session(root.path());
+        s.policy = policy;
+        let ask = s.submit_with_reads("task".into(), None, true);
+        let read = s
+            .receive(ask.run_with(&stop, |_, _| {
+                Ok(Completion::shell("cat notes.txt".into(), 5))
+            }))
+            .unwrap();
+        // Answered by Molt: no shell, no review and no reviewer call.
+        assert!(!read.running_shell() && s.review().is_none());
+        let ask = s.receive(read.run(&stop)).unwrap();
+        let next = ask.run_with(&stop, |req, _| {
+            assert!(req.review.is_none());
+            let sent = serde_json::to_string(&req.input).unwrap();
+            assert!(sent.contains("the person marked this path private"));
+            assert!(!sent.contains("hush"));
+            Ok(Completion::shell("ls".into(), 5))
+        });
+        let read = s.receive(next).unwrap();
+        let Ok(Reply::Output(names)) = read.run(&stop) else {
+            panic!("no listing")
+        };
+        assert_eq!(names, "");
+    }
+    // Without native reads a person decides, and a private mark does not.
+    let mut s = session(root.path());
+    proposed(&mut s, "task", "cat notes.txt");
+    // A list Molt cannot use ends the turn with the line to fix.
+    std::fs::write(root.path().join(".moltignore"), "!notes.txt\n").unwrap();
+    let mut s = session(root.path());
+    let ask = s.submit_with_reads("task".into(), None, true);
+    let read = s
+        .receive(ask.run_with(&stop, |_, _| Ok(Completion::shell("ls".into(), 5))))
+        .unwrap();
+    assert!(s.receive(read.run(&stop)).is_none());
+    let last = s.history.last().unwrap();
+    assert!(last.role == Role::Notice && last.text.starts_with(".moltignore, line 1: "));
+}
