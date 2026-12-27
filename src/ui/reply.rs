@@ -37,16 +37,23 @@ pub(super) fn references(text: &str) -> Vec<&str> {
     paths
 }
 
+/// Models add U+FE0F to ask for a color emoji. No bundled font has a glyph for it,
+/// so prose leaves it out instead of drawing an empty box. Code, output and every
+/// review keep showing the box: there a character without a glyph must stand out.
+fn prose(text: &str) -> String {
+    text.replace('\u{fe0f}', "")
+}
+
 fn inline(line: &str, size: f32, c: Palette) -> LayoutJob {
     let mut job = LayoutJob::default();
     let mut rest = line;
     let plain = TextFormat::simple(FontId::proportional(size), c.ink);
     while !rest.is_empty() {
         let Some(pos) = rest.find(['*', '`']) else {
-            job.append(rest, 0., plain.clone());
+            job.append(&prose(rest), 0., plain.clone());
             break;
         };
-        job.append(&rest[..pos], 0., plain.clone());
+        job.append(&prose(&rest[..pos]), 0., plain.clone());
         rest = &rest[pos..];
         let marker = if rest.starts_with("**") {
             "**"
@@ -59,18 +66,18 @@ fn inline(line: &str, size: f32, c: Palette) -> LayoutJob {
         };
         let body = &rest[marker.len()..];
         let Some((part, next)) = body.split_once(marker) else {
-            job.append(rest, 0., plain.clone());
+            job.append(&prose(rest), 0., plain.clone());
             break;
         };
-        let format = if marker == "`" {
-            TextFormat {
+        if marker == "`" {
+            let code = TextFormat {
                 background: c.hover,
                 ..TextFormat::simple(FontId::monospace(size - 1.), c.ink)
-            }
+            };
+            job.append(part, 0., code);
         } else {
-            TextFormat::simple(medium(size), c.ink)
-        };
-        job.append(part, 0., format);
+            job.append(&prose(part), 0., TextFormat::simple(medium(size), c.ink));
+        }
         rest = next;
     }
     for section in &mut job.sections {
@@ -456,7 +463,9 @@ pub(super) fn show(ui: &mut Ui, body: &str, size: f32, c: Palette) {
                             |ui| {
                                 ui.set_width(w);
                                 if heading {
-                                    ui.label(RichText::new(cell).size(size - 1.).color(c.muted));
+                                    ui.label(
+                                        RichText::new(prose(cell)).size(size - 1.).color(c.muted),
+                                    );
                                 } else {
                                     ui.add(
                                         Label::new(inline(cell, size - 1., c))
@@ -492,9 +501,11 @@ pub(super) fn show(ui: &mut Ui, body: &str, size: f32, c: Palette) {
                 ui.add_space(ui.spacing().item_spacing.y * 2.);
             }
             ui.add(
-                Label::new(RichText::new(label).font(medium(heading_size(size, marks.len()))))
-                    .wrap()
-                    .selectable(true),
+                Label::new(
+                    RichText::new(prose(label)).font(medium(heading_size(size, marks.len()))),
+                )
+                .wrap()
+                .selectable(true),
             );
         } else if let Some(quote) = line.strip_prefix("> ") {
             let r = Frame::new()
@@ -666,6 +677,11 @@ mod tests {
             inline("A **word** and `**literal**`", 14., c).text,
             "A word and **literal**"
         );
+        assert_eq!(
+            inline("⚠\u{fe0f} **Careful ❤\u{fe0f}** `a\u{fe0f}`", 14., c).text,
+            "⚠ Careful ❤ a\u{fe0f}"
+        );
+        assert_eq!(code_job("a\u{fe0f}", "", 13., c).text, "a\u{fe0f}");
         assert_eq!(table_start("| A | B |", "| --- | ---: |"), Some(2));
         assert_eq!(table_start("| A | B |", "| 1 | 2 |"), None);
     }

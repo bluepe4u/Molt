@@ -1481,6 +1481,38 @@ fn lookalike_spaces_are_named_in_both_reviews_and_nothing_is_replaced() {
 }
 
 #[test]
+fn an_emoji_selector_shows_no_box_in_answers_but_still_blocks_both_reviews() {
+    let script = "echo ⚠\u{fe0f}";
+    let mut w = Window::new(COMPACT);
+    w.app.chats[0].session.history.push(
+        serde_json::from_value(
+            json!({"role":"assistant","text":"## Done ✔\u{fe0f}\n⚠\u{fe0f} Careful"}),
+        )
+        .unwrap(),
+    );
+    w.settle();
+    let out = w.render(vec![]);
+    bounds(&out, "Done ✔");
+    bounds(&out, "⚠ Careful");
+
+    let mut w = reviewing();
+    let call = w.app.session().review().unwrap().call;
+    w.app.chats[0].session.edit(call, script.into()).unwrap();
+    w.settle();
+    let out = w.render(vec![]);
+    bounds(&out, script);
+    bounds(&out, "Unsupported characters. Run disabled.");
+    assert!(!enabled(&out, "Run once"));
+
+    let mut w = Window::new(COMPACT);
+    w.app.work(&w.ctx, View::Terminal);
+    let root = w.app.session().cwd().to_owned();
+    w.app.bench.confirm = Some(crate::workbench::Action::Terminal(root, script.into()));
+    w.settle();
+    assert!(!enabled(&w.render(vec![]), "Run once"));
+}
+
+#[test]
 fn terminal_refuses_a_folder_it_cannot_show_exactly() {
     let refusal = "Cannot display the folder path exactly. Run disabled.";
     for (name, readable) in [

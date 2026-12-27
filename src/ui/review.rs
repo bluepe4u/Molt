@@ -17,6 +17,7 @@ pub(crate) fn literal(text: &str, font: &FontId, c: Palette) -> LayoutJob {
         if plain.len() < part.len() {
             let mark = TextFormat {
                 background: c.accent,
+                expand_bg: 0., // Never cover the letters beside it.
                 ..TextFormat::simple(font.clone(), c.ink)
             };
             job.append(&part[plain.len()..], 0., mark);
