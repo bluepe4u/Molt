@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-second
+  group: ${{ github.workflow }}-${{ github.ref }}-third
   cancel-in-progress: true
 
 jobs:
@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest]
-        part: [reach]
+        part: [reach, broken]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:

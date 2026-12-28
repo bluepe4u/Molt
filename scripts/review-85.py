@@ -121,68 +121,29 @@ def kept(before, folder):
     return 'ALL KEPT' if not gone else f'LOST OR CHANGED {gone}'
 
 def reach(tmp, fixed, main, follows, env, project, profile):
-    both = (('fixed', fixed), ('main', main))
-    for name, b in (('main', main), ('fix that follows links', follows)):
-        for mark in ('link', 'both'):
-            with scenario(f'{name}: molt.exe is a link to the person\'s file, read-only: {mark}'):
-                keep = Path(tempfile.mkdtemp(dir=tmp)); (keep / 'chats.json').write_text('person'); install(b)
-                (APP / EXE).unlink(); os.symlink(keep / 'chats.json', APP / EXE)
-                if mark in ('target', 'both'): os.chmod(keep / 'chats.json', stat.S_IREAD)
-                if mark in ('link', 'both'): sp.run(['attrib', '+R', APP / EXE, '/L'], check=True)
-                mine = files(keep); print('before', files(APP)[EXE], mine)
-                print('exit', silent(), '|', kept(mine, keep), '|', left())
-    for name, b in both:
-        with scenario(f'{name}: molt.exe is a second name (hard link) of the person\'s read-only file'):
-            keep = Path(tempfile.mkdtemp(dir=tmp)); (keep / 'chats.json').write_text('person'); install(b)
-            (APP / EXE).unlink(); os.link(keep / 'chats.json', APP / EXE); os.chmod(keep / 'chats.json', stat.S_IREAD)
-            mine = files(keep); print('exit', silent(), '|', kept(mine, keep), '|', left())
-        with scenario(f'{name}: molt.exe is a folder with the person\'s file'):
-            install(b); (APP / EXE).unlink(); (APP / EXE).mkdir(); (APP / EXE / 'x.txt').write_text('person')
-            mine = {k: v for k, v in files(APP).items() if k.startswith(EXE)}
-            print('exit', silent(), '|', kept(mine, APP), '|', left())
-        with scenario(f'{name}: program folder moved, a junction in its place, read-only'):
-            install(b); away = Path(tempfile.mkdtemp(dir=tmp)) / 'moved'; shutil.move(APP, away)
-            _winapi.CreateJunction(str(away), str(APP)); (away / 'mine.txt').write_text('person'); os.chmod(away / EXE, stat.S_IREAD)
-            print('exit', silent(), '|', left(), '| moved folder', sorted(files(away)))
-        with scenario(f'{name}: another copy of Molt is open, the installed one is not'):
-            install(b); other = Path(tempfile.mkdtemp(dir=tmp)) / 'portable'; other.mkdir(); shutil.copyfile(APP / EXE, other / EXE)
-            with t.window(other, project, env) as client:
-                print('exit', silent(), '| copy still open', client.poll() is None, '| copy there', (other / EXE).exists(), '|', left())
-        for sharing in (1, 3, 5, 7):
-            with scenario(f'{name}: read-only and held, sharing {sharing}'):
-                install(b); before = files(APP); os.chmod(APP / EXE, stat.S_IREAD); marked = files(APP)
-                with t.held_program(APP / EXE, sharing): print('exit', silent(), '|', 'unchanged' if files(APP) == marked else 'changed', '|', left())
+    for name, b in (('fixed', fixed), ('main', main)):
         with scenario(f'{name}: Windows permission to delete is missing'):
-            install(b); before = files(APP); me = os.environ['USERNAME']
-            sp.run(['icacls', APP / EXE, '/deny', f'{me}:(D)'], check=True, capture_output=True)
+            install(b); names = {p.name for p in APP.rglob('*')}; me = os.environ['USERNAME']
+            sp.run(['icacls', APP / EXE, '/deny', f'{me}:(DE)'], check=True, capture_output=True)
             sp.run(['icacls', APP, '/deny', f'{me}:(DC)'], check=True, capture_output=True)
-            try: print('exit', silent(), '|', 'unchanged' if files(APP) == before else 'changed', '|', left())
+            def now(): left = {p.name for p in APP.rglob('*')}; return f"entry {value('DisplayVersion')}, shortcut {t.start_link().exists()}, missing {sorted(names - left)}"
+            try: print('exit', silent(), '|', now())
             finally:
                 sp.run(['icacls', APP, '/remove:d', me], capture_output=True); sp.run(['icacls', APP / EXE, '/remove:d', me], capture_output=True)
-            if (APP / 'unins000.exe').exists(): print('after the permission is back: exit', silent(), '|', left())
-        with scenario(f'{name}: only a text file is held, Molt closed'):
-            install(b)
-            with t.held_program(APP / 'docs/LICENSE', 1): print('exit', silent(), '|', left())
-
-    for name, b in both:
-        with scenario(f'{name}: the commands Windows itself runs, Molt open with chats'):
-            install(b); quiet, normal = value('QuietUninstallString'), value('UninstallString'); print(quiet, '|', normal)
-            (profile / 'sessions.json').write_text(json.dumps(dict(schema=1, data=t.prepare(project))), encoding='utf-8')
-            saved = t.open_and_save(APP, project, env); before = files(APP)
-            with t.window(APP, project, env) as client:
-                code = sp.run(quiet, timeout=120).returncode; time.sleep(3)
-                print('quiet: exit', code, '| Molt open', client.poll() is None, '|', left())
-                if name == 'fixed':
-                    p = sp.Popen(normal)
-                    t.button(p, 'Yes', t.CONFIRM_REMOVE); t.button(p, 'Retry', t.REMOVE_BUSY, click=False)
-                    look(tmp, 'refused'); t.button(p, 'Cancel', t.REMOVE_BUSY)
-                    print('visible: exit', p.wait(timeout=60), '| Molt open', client.poll() is None)
-            if name == 'fixed':
-                print('after closing Molt:', 'program folder unchanged' if files(APP) == before else 'CHANGED', '|', left())
-                print('Molt still opens, saves and keeps its data:', t.open_and_save(APP, project, env) == saved)
-                install(b); print('installing over it works:', t.open_and_save(APP, project, env) == saved)
-                mine = files(profile); p = sp.Popen(normal); t.button(p, 'Yes', t.CONFIRM_REMOVE); t.finish_visible_uninstall(APP, p)
-                print('removed with Molt closed:', kept(mine, profile), '|', left())
+            if (APP / 'unins000.exe').exists(): print('after the permission is back: exit', silent(), '|', now(), APP.exists())
+    # Is one second enough before the test takes its "nothing changed" picture?
+    (profile / 'sessions.json').write_text(json.dumps(dict(schema=1, data=t.prepare(project))), encoding='utf-8')
+    for label in ['first open of this data'] + [f'later open {n}' for n in range(1, 9)]:
+        with scenario(f'when Molt writes after opening: {label}'):
+            install(fixed); path = profile / 'sessions.json'; old = path.stat().st_mtime_ns
+            with t.window(APP, project, env):
+                start = time.monotonic(); seen = []
+                while time.monotonic() - start < 6:
+                    try: m = path.stat().st_mtime_ns
+                    except OSError: m = old
+                    if m != old: seen.append(round(time.monotonic() - start, 2)); old = m
+                    time.sleep(.05)
+                print('writes seconds after the window opened:', seen)
     clean()
 
 FLAGS = 'DispositionDelete or PosixSemantics or ForceImageCheck or IgnoreReadOnly'
@@ -214,11 +175,21 @@ def variants():
             ('      Log(RemoveBusy);\n', "      Log(RemoveBusy);\n      Later(ExpandConstant('{app}\\molt.exe'), 0, 4);\n")),
     }
 
+def differences(app, profile, saved, code):
+    now = t.busy_state(app, profile)
+    for label, a, b in zip(('program folder', 'entry', 'shortcut', 'profile'), saved, now):
+        if a != b: print('DIFFERS', label, {k: (a.get(k), b.get(k)) for k in {*a, *b} if a.get(k) != b.get(k)} if isinstance(a, dict) else '')
+    return real_refusal(app, profile, saved, code)
+real_refusal, t.check_refusal = t.check_refusal, differences
+
 def broken(tmp, env, project, home):
     # The 121-second wait looks for late changes. No variant makes one, so shorten it.
     real = time.sleep
     t.time = SimpleNamespace(sleep=lambda s: real(min(s, 3)), monotonic=time.monotonic)
-    for n, (name, text) in enumerate(variants().items()):
+    skip = ('open read-only Molt is not checked', 'read-only is not ignored', 'silent carries on', 'Cancel carries on', 'check comes after the removal', 'closes Molt itself')
+    todo = [(k, v) for k, v in variants().items() if k not in skip]
+    todo[1:1] = [(f'the fix as it is, again {n}', GOOD) for n in range(2, 6)]
+    for n, (name, text) in enumerate(todo):
         print(f'\n===== {name}', flush=True)
         try: b = build(tmp, f'v{n}', text)
         except Exception as e: print(f'RESULT {name}: DID NOT BUILD {e}', flush=True); continue
@@ -226,7 +197,8 @@ def broken(tmp, env, project, home):
         for p in profile.iterdir(): shutil.rmtree(p) if p.is_dir() else p.unlink()
         (profile / 'sessions.json').write_text(json.dumps(dict(schema=1, data=t.prepare(project))), encoding='utf-8')
         (profile / 'note.txt').write_text('keep me too\n')
-        for part in (t.busy_uninstall, t.uninstall_file_cases):
+        clean(); install(b); t.open_and_save(APP, project, env, observe=3)
+        for part in (t.busy_uninstall,):
             clean()
             try:
                 part(APP, project, env, b); print(f'RESULT {name}: {part.__name__} ACCEPTED', flush=True)
