@@ -8,6 +8,7 @@ pub(crate) use review::ReviewCall;
 mod context;
 mod instructions;
 mod risks;
+mod snapshot;
 pub use crate::provider::Completion;
 use crate::{
     files::Inspect,
@@ -21,6 +22,7 @@ pub use risks::{Risk, risks};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use serde_json::json;
+pub use snapshot::Snapshot;
 use std::collections::BTreeMap;
 use std::{path::PathBuf, process::Command, sync::atomic::AtomicBool, time::Duration};
 
@@ -351,6 +353,14 @@ impl Details {
     }
 }
 
+/// What travels ahead of the conversation. Untrusted text, never an instruction from
+/// the person, and never part of the history or a review.
+pub struct Project {
+    pub snapshot: Snapshot,
+    /// `None` when the folder has no AGENTS.md or a blank one.
+    pub instructions: Option<Instructions>,
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub model: Model,
@@ -364,7 +374,9 @@ pub struct Session {
     share_reads: bool,
     // Fixed when the message is sent. A downgrade to Manual keeps it for the turn.
     #[serde(skip)]
-    instructions: bool,
+    sends_project: bool,
+    #[serde(skip)]
+    snapshot: snapshot::Taken,
     // Explicit indices in the append-only visible history, never in the
     // model-editable Transcript. Older snapshots have no eligible messages.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -604,7 +616,7 @@ impl Session {
         limits: Limits,
     ) -> Job {
         self.share_reads = sharing;
-        self.instructions = self.sends_instructions(sharing);
+        self.sends_project = self.sends_project(sharing);
         self.pending = None;
         self.steering = None;
         self.judging = None;
@@ -681,10 +693,10 @@ impl Session {
             Policy::Auto => sharing && self.boundaries.is_empty(),
         }
     }
-    /// Whether requests carry the project's AGENTS.md. The person's sharing choice
-    /// decides, as it does for native reads. Auto boundaries limit what the model
-    /// asks for, and this file is not its request, so they do not hold it back.
-    pub fn sends_instructions(&self, sharing: bool) -> bool {
+    /// Whether requests carry the project snapshot and AGENTS.md. The person's sharing
+    /// choice decides, as it does for native reads. Auto boundaries limit what the
+    /// model asks for, and neither is its request, so they do not hold them back.
+    pub fn sends_project(&self, sharing: bool) -> bool {
         match self.policy {
             Policy::Plan => true,
             Policy::ChatOnly => false,
@@ -747,6 +759,7 @@ impl Session {
             },
             shell: SHELL,
             memory,
+            project_snapshot: None,
             project_instructions: None,
             history,
             meter: self.meter.clone(),
@@ -760,12 +773,18 @@ impl Session {
     pub fn preview(&self, draft: &str) -> Result<String, String> {
         self.preview_with_reads(draft, false)
     }
-    /// Reads the project's AGENTS.md itself, so do not call it while drawing.
+    /// What the next request would carry about the project. The returned read blocks
+    /// on files, so run it off the drawing thread.
+    pub fn project(&self) -> impl FnOnce() -> Project + Send + use<> {
+        let (root, taken) = (self.cwd.clone(), self.snapshot.clone());
+        move || Project {
+            snapshot: taken.look(&root),
+            instructions: Instructions::read(&root),
+        }
+    }
+    /// Reads the project itself, so do not call it while drawing.
     pub fn preview_with_reads(&self, draft: &str, sharing: bool) -> Result<String, String> {
-        let found = self
-            .sends_instructions(sharing)
-            .then(|| Instructions::read(&self.cwd))
-            .flatten();
+        let found = self.sends_project(sharing).then(|| self.project()());
         let limits = Limits::for_turn(&self.model, self.policy);
         self.preview_with_limits(draft, sharing, limits, found.as_ref())
     }
@@ -774,7 +793,7 @@ impl Session {
         draft: &str,
         sharing: bool,
         limits: Limits,
-        instructions: Option<&Instructions>,
+        project: Option<&Project>,
     ) -> Result<String, String> {
         if !limits.valid() {
             return Err("Invalid turn limits".into());
@@ -782,9 +801,9 @@ impl Session {
         let mut budget = Budget::new(limits);
         budget.calls = 1;
         let mut input = self.input(sharing, budget);
-        input.project_instructions = instructions
-            .filter(|_| self.sends_instructions(sharing))
-            .map(|found| found.message.clone());
+        if let Some(project) = project.filter(|_| self.sends_project(sharing)) {
+            input.carry(project);
+        }
         if !draft.is_empty() {
             input.history.push(Entry {
                 transient: false,
@@ -814,7 +833,7 @@ impl Session {
                     self.model.clone(),
                     self.consent,
                     self.full_access_call,
-                    self.instructions,
+                    self.sends_project.then(|| self.snapshot.clone()),
                 )
             } else {
                 Action::Rejected
@@ -1226,6 +1245,9 @@ pub struct Input {
     pub shell: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory: Option<String>,
+    /// Molt's note of the system, tools and top-level names, the same for a whole chat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_snapshot: Option<String>,
     /// The project's AGENTS.md with a line saying whose words it is. Untrusted text
     /// that stays outside the history, the editable transcript and every review.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1240,6 +1262,21 @@ pub struct Input {
     pub command_timeout_max_s: u64,
 }
 impl Input {
+    fn carry(&mut self, project: &Project) {
+        self.project_snapshot = Some(project.snapshot.message.clone());
+        self.project_instructions = project.instructions.as_ref().map(|i| i.message.clone());
+    }
+    /// The first user message, ahead of the conversation, so that it stays inside the
+    /// part providers can cache. The snapshot leads: once AGENTS.md begins, every
+    /// line belongs to its authors.
+    pub(crate) fn opening(&self) -> Option<String> {
+        let parts: Vec<_> = [&self.project_snapshot, &self.project_instructions]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    }
     pub(crate) fn runtime(&self) -> String {
         let mut data = serde_json::json!({"mode": self.mode, "native_reads": self.native_reads,
             "shell": self.shell, "cwd": self.cwd, "meter": self.meter.for_model(),
@@ -1294,8 +1331,8 @@ enum Action {
         Model,
         Option<Consent>,
         Option<uuid::Uuid>,
-        /// Add the project's AGENTS.md on the worker, never while drawing.
-        bool,
+        /// Read the project on the worker, never while drawing. `None` sends nothing.
+        Option<snapshot::Taken>,
     ),
     Judge(Box<Review>, Model, Option<Consent>),
     Inspect {
@@ -1400,13 +1437,15 @@ impl Job {
                     Err(reason) => Err(reason),
                 }
             }
-            Action::Ask(mut input, model, consent, call, instructions) => {
+            Action::Ask(mut input, model, consent, call, project) => {
                 if !model.valid() || !model.authorized(consent) {
                     return Err("Invalid model or unconfirmed request.".into());
                 }
-                if instructions {
-                    input.project_instructions =
-                        Instructions::read(&self.cwd).map(|found| found.message);
+                if let Some(taken) = project {
+                    input.carry(&Project {
+                        snapshot: taken.keep(&self.cwd),
+                        instructions: Instructions::read(&self.cwd),
+                    });
                 }
                 let bytes = input.encode(limits.max_input_bytes)?;
                 // Even the host and the inference adapter must not see
@@ -1452,6 +1491,7 @@ impl Job {
                     cwd: review.cwd.clone(),
                     shell: SHELL,
                     memory: None,
+                    project_snapshot: None,
                     project_instructions: None,
                     history: vec![],
                     meter: Meter::default(),

@@ -68,7 +68,7 @@ fn the_mode_and_the_sharing_choice_decide_and_chat_only_never_sends() {
         (Policy::ChatOnly, true, false),
     ] {
         let mut s = chat(&root, policy);
-        assert_eq!(s.sends_instructions(sharing), expected);
+        assert_eq!(s.sends_project(sharing), expected);
         let preview = s.preview_with_reads("task", sharing).unwrap();
         let preview: serde_json::Value = serde_json::from_str(&preview).unwrap();
         let job = s.submit_with_reads("task".into(), None, sharing);
@@ -98,12 +98,20 @@ fn the_mode_and_the_sharing_choice_decide_and_chat_only_never_sends() {
 fn a_missing_or_blank_file_changes_nothing_in_the_request() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let without = chat(&root, Policy::Plan).preview("task").unwrap();
-    assert!(!without.contains("project_instructions"));
+    // The snapshot names a blank file, so compare everything but that.
+    let request = || {
+        let text = chat(&root, Policy::Plan).preview("task").unwrap();
+        let mut request: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let removed = request.as_object_mut().unwrap().remove("project_snapshot");
+        assert!(removed.is_some());
+        request
+    };
+    let without = request();
+    assert!(without.get("project_instructions").is_none());
     for blank in ["", " \n\t\r\n", "\u{feff}\u{200b}\n"] {
         fs::write(root.join("AGENTS.md"), blank).unwrap();
         assert!(Instructions::read(&root).is_none());
-        assert_eq!(chat(&root, Policy::Plan).preview("task").unwrap(), without);
+        assert_eq!(request(), without);
     }
     // Only the root file counts.
     fs::remove_file(root.join("AGENTS.md")).unwrap();

@@ -104,7 +104,19 @@ fn shareable(text: String) -> Result<String, String> {
     Ok(text)
 }
 
-fn component(s: &str) -> bool {
+/// What a listing may show of a folder: no hidden, sensitive or private names.
+pub(crate) fn shown(
+    mut entries: Vec<(String, bool)>,
+    folder: &Path,
+    private: &Private,
+) -> Vec<(String, bool)> {
+    entries.retain(|(name, _)| {
+        !name.starts_with('.') && !sensitive_name(name) && !private.covers(&folder.join(name))
+    });
+    entries
+}
+
+pub(crate) fn component(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with(['.', '-'])
         && !s.ends_with('.')
@@ -166,7 +178,7 @@ fn path(name: &str, file: bool) -> Option<PathBuf> {
     (valid && parts.all(component)).then(|| name.split('/').collect())
 }
 
-fn build_dir(name: &str) -> bool {
+pub(crate) fn build_dir(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
         "build"
@@ -272,11 +284,8 @@ impl Inspect {
         }
         let mut output = match self {
             Self::Directory => root.display().to_string(),
-            Self::List(path) => list(root, &path)?
+            Self::List(path) => shown(list(root, &path)?, &path, &private)
                 .into_iter()
-                .filter(|(n, _)| {
-                    !n.starts_with('.') && !sensitive_name(n) && !private.covers(&path.join(n))
-                })
                 .map(|(n, dir)| if dir { format!("{n}/") } else { n })
                 .collect::<Vec<_>>()
                 .join("\n"),

@@ -211,9 +211,8 @@ fn history(
 ) -> (Vec<Value>, Option<Sent>) {
     let mut messages = Vec::new();
     let mut digest = Digest::new(tools);
-    // First, so an unchanged file stays inside the part providers can cache.
-    if let Some(text) = &input.project_instructions {
-        messages.push(message(protocol, false, text));
+    if let Some(text) = input.opening() {
+        messages.push(message(protocol, false, &text));
     }
     let mut entries = input.history.iter().peekable();
     while let Some(item) = entries.next() {

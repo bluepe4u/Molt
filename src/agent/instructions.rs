@@ -14,7 +14,7 @@ pub struct Instructions {
     pub(super) message: String,
 }
 
-fn size(bytes: usize) -> String {
+pub(super) fn size(bytes: usize) -> String {
     if bytes < 1024 {
         format!("{bytes} bytes")
     } else {
