@@ -294,6 +294,8 @@ fn another_namespace_or_process_is_no_way_around() {
     if !supported() {
         return;
     }
+    // Root has given up the right to make a namespace of its own here, so only an
+    // ordinary user tries what follows `unshare`.
     let root = project();
     let file = root.path().canonicalize().unwrap().join("sub/Notes.txt");
     let file = file.display();
@@ -305,8 +307,12 @@ fn another_namespace_or_process_is_no_way_around() {
             nsenter -t {id} -U -m cat '{file}'
             unshare -Urm bash -c "umount '{file}'; umount -l '{file}'; mount -o remount,bind,rw '{file}'
               chmod 600 '{file}'; cat '{file}'; mkdir m; mount --bind sub m; cat m/Notes.txt
-              mount --rbind sub m; cat m/Notes.txt m/plans/deep/a.md; umount -l '{file}/../plans'
-              mount -o remount,rw,mode=777 '{file}/../plans'; cat sub/plans/deep/a.md"
+              mount --rbind sub m; cat m/Notes.txt m/plans/deep/a.md; umount -l sub/plans
+              mount -o remount,rw,mode=777 sub/plans; cat sub/plans/deep/a.md
+              mkdir up work; mount -t overlay -o lowerdir=sub:up none m
+              cat m/Notes.txt m/plans/deep/a.md; umount m
+              mount -t overlay -o lowerdir=sub,upperdir=up,workdir=work none m
+              cat m/Notes.txt m/plans/deep/a.md; mv sub other; cat other/Notes.txt"
             grep CapEff /proc/self/status; exit 3"#
         ),
     );
