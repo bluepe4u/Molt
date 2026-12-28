@@ -113,6 +113,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 - Screen readers can now reach the question, shell and time limit as text in command reviews, alongside the literal directory and script.
 - Added a [build provenance verifier](docs/install.md#verify-github-build-provenance) for eligible main-branch packages. Development branch packages are not attested releases.
+- Every package now includes `THIRD-PARTY-NOTICES.txt`, with the license texts of the libraries inside Molt.
 
 - Missing tools no longer finish setup or enable Send. Save a default offline, install and rescan, or choose another route without losing the draft.
 - Direct API and gateway fields keep their labels. Paid checks and key deletion are separate from local setup.

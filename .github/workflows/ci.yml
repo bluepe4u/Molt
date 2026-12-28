@@ -125,6 +125,8 @@ jobs:
         run: python scripts/test-signed-package.py
       - name: Check offline macOS signing steps
         run: python scripts/test-sign-macos.py
+      - name: Check offline license notice rules
+        run: python scripts/test-notices.py
       - name: Check Inno Setup availability
         if: runner.os == 'Windows'
         run: |
