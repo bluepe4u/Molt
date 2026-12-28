@@ -1,7 +1,8 @@
 """Generate the shared desktop notices. Run after cargo fetch --locked.
 
 Cargo supplies the matching source trees. For omissions in published crates,
-assets/licenses/index.json identifies files copied from the same VCS revision.
+assets/licenses/index.json records release sources and the few explicitly
+reviewed later texts. See #71 for the provisional dispatch exception.
 """
 import argparse
 from collections import defaultdict
@@ -17,6 +18,16 @@ from package import ROOT, TARGETS
 
 LICENSES = ROOT / 'assets/licenses'
 OUTPUT = ROOT / 'assets/THIRD-PARTY-NOTICES.txt'
+
+# Only these releases have approval to use this particular later commit.
+# The index must still explicitly supply the release notice and later files.
+OBJC2_LATER = 'https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19'
+OBJC2_MIT = {'block2 0.6.2', 'objc2 0.6.5', 'objc2-encode 4.1.0', 'objc2-foundation 0.3.2'}
+OBJC2_TRIPLE = {
+    'dispatch2 0.3.1', 'objc2-app-kit 0.3.2', 'objc2-core-foundation 0.3.2',
+    'objc2-core-graphics 0.3.2', 'objc2-core-location 0.3.2', 'objc2-user-notifications 0.3.2',
+}
+DISPATCH_RELEASE = '82d6c7a5b75dc0c71c3f46f87bb6c16a476f7748'
 
 # Exact expressions from the reviewed Cargo inventory. Inclusion here records
 # what was inspected, not a choice between alternatives or release approval.
@@ -108,6 +119,30 @@ def decode(data):
     return data.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
 
 
+def cargo_revision(crate, package):
+    root = Path(package['manifest_path']).parent
+    try:
+        revision = json.loads((root / '.cargo_vcs_info.json').read_bytes())['git']['sha1']
+        if re.fullmatch(r'[0-9a-f]{40}', revision):
+            return revision
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ValueError(f'{crate}: cannot read Cargo revision') from error
+    raise ValueError(f'{crate}: invalid Cargo revision')
+
+
+def stored_texts(directory, crate, entry):
+    files = {}
+    for name, expected in entry['files'].items():
+        path = directory / name
+        if not path.resolve().is_relative_to(directory.resolve()) or not path.is_file():
+            raise ValueError(f'{crate}: missing stored text {name}')
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError(f'{crate}: SHA-256 mismatch for {name}')
+        files[f"{entry['source']}/{path.name}"] = decode(data)
+    return files
+
+
 def indexed_texts(directory, packages):
     index = {}
     for entry in json.loads((directory / 'index.json').read_bytes()):
@@ -116,23 +151,29 @@ def indexed_texts(directory, packages):
                 raise ValueError(f'{crate}: index version absent from locked target trees')
             if crate in index:
                 raise ValueError(f'{crate}: duplicate index entry')
-            root = Path(packages[crate]['manifest_path']).parent
-            revision = json.loads((root / '.cargo_vcs_info.json').read_bytes())['git']['sha1']
+            revision = cargo_revision(crate, packages[crate])
             source = entry['source']
             repository = packages[crate]['repository'].split('/tree/')[0]
             prefix = f'{repository}/blob/{revision}'
-            if not re.fullmatch(r'[0-9a-f]{40}', revision) or not (source + '/').startswith(prefix + '/'):
+            if not (source + '/').startswith(prefix + '/'):
                 raise ValueError(f'{crate}: index source does not match Cargo revision')
-            files = {}
-            for name, expected in entry['files'].items():
-                path = directory / name
-                if not path.resolve().is_relative_to(directory.resolve()) or not path.is_file():
-                    raise ValueError(f'{crate}: missing stored text {name}')
-                data = path.read_bytes()
-                if hashlib.sha256(data).hexdigest() != expected:
-                    raise ValueError(f'{crate}: SHA-256 mismatch for {name}')
-                files[f'{source}/{path.name}'] = decode(data)
-            index[crate] = files, entry.get('notice_only', False)
+            files = stored_texts(directory, crate, entry)
+            notice_only = entry.get('notice_only', False)
+            if crate in OBJC2_MIT or crate in OBJC2_TRIPLE:
+                if not notice_only or set(entry['files']) != {'objc2/LICENSE.md'}:
+                    raise ValueError(f'{crate}: missing release explanation')
+                later = entry.get('later', {})
+                required = {'objc2/LICENSE-MIT.txt'}
+                if crate in OBJC2_TRIPLE:
+                    required.update({'objc2/LICENSE-ZLIB.txt', 'objc2/LICENSE-APACHE.txt'})
+                if later.get('source') != OBJC2_LATER or set(later.get('files', {})) != required:
+                    raise ValueError(f'{crate}: missing or unapproved later license texts')
+                for url, value in stored_texts(directory, crate, later).items():
+                    files[f'License text from a later commit (release {revision}) | {url}'] = value
+                notice_only = False
+            elif 'later' in entry:
+                raise ValueError(f'{crate}: later license source not allowed')
+            index[crate] = files, notice_only
     return index
 
 
@@ -175,7 +216,6 @@ def collect(packages, directory):
         if expression not in EXPRESSIONS:
             errors.append(f'{crate}: unreviewed license expression {expression!r}')
         project = package['repository'] or f"https://crates.io/crates/{package['name']}/{package['version']}"
-        inventory.append(f'{crate} | {expression} | {project}')
         files = crate_texts(package)
         missing = BUNDLED.get(package['name'], set()) - files.keys()
         if missing:
@@ -186,7 +226,14 @@ def collect(packages, directory):
         stored, notice_only = index.get(crate, ({}, False))
         stored_license = not notice_only and any(LICENSE.fullmatch(Path(f).name) for f in stored)
         if not local_license and not stored_license:
-            errors.append(f'{crate}: missing license text' + (' (upstream notice only)' if notice_only else ''))
+            if (crate == 'dispatch 0.2.0' and expression == 'MIT'
+                    and project == 'http://github.com/SSheldon/rust-dispatch'
+                    and cargo_revision(crate, package) == DISPATCH_RELEASE):
+                project = (f'https://github.com/SSheldon/rust-dispatch/tree/{DISPATCH_RELEASE}'
+                           ' | The project publishes no license text.')
+            else:
+                errors.append(f'{crate}: missing license text' + (' (upstream notice only)' if notice_only else ''))
+        inventory.append(f'{crate} | {expression} | {project}')
         files.update(stored)
         for name, value in files.items():
             if not value.strip():
@@ -236,7 +283,8 @@ def render(inventory, texts):
         if not value.strip():
             raise ValueError(f'{sources[0]}: empty text')
         sections.append('=' * 72 + '\n' + '\n'.join(sorted(sources)) + '\n\n' + value)
-    return ('\n\n'.join(sections) + '\n').encode('utf-8')
+    output = '\n\n'.join(sections).encode('utf-8')
+    return output if output.endswith(b'\n') else output + b'\n'
 
 
 def generate():

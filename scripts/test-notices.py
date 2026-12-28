@@ -89,6 +89,92 @@ class Notices(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'alpha 1.0.0: index source'):
             self.generate()
 
+    def objc2_entry(self, name='objc2', version='0.6.5', kinds=('MIT',)):
+        (self.alpha / 'LICENSE').write_bytes(b'alpha text')
+        path = self.crate(name, version)
+        crate = f'{name} {version}'
+        repo = 'https://github.com/madsmtm/objc2'
+        self.packages[crate].update(repository=repo, license='MIT' if len(kinds) == 1 else 'Zlib OR Apache-2.0 OR MIT')
+        revision = 'a' * 40
+        (path / '.cargo_vcs_info.json').write_text(json.dumps({'git': {'sha1': revision}}))
+        (self.saved / 'objc2').mkdir()
+
+        def file(filename):
+            key = 'objc2/' + filename
+            data = f'sample {filename}\n'.encode()
+            (self.saved / key).write_bytes(data)
+            return key, hashlib.sha256(data).hexdigest()
+
+        return dict(crates=[crate], source=f'{repo}/blob/{revision}', notice_only=True,
+                    files=dict([file('LICENSE.md')]),
+                    later=dict(source=notices.OBJC2_LATER,
+                               files=dict(file(f'LICENSE-{kind}.txt') for kind in kinds)))
+
+    def test_later_text_requires_both_the_release_and_the_explicit_later_pin(self):
+        entry = self.objc2_entry()
+        with self.assertRaisesRegex(ValueError, 'objc2 0.6.5: missing license'):
+            self.generate()
+        self.index.write_text(json.dumps([entry]))
+        output = self.generate().decode()
+        self.assertIn('sample LICENSE.md', output)
+        self.assertIn('sample LICENSE-MIT.txt', output)
+        self.assertIn(entry['source'] + '/LICENSE.md', output)
+        self.assertIn('later commit (release ' + 'a' * 40 + ') | ' + notices.OBJC2_LATER, output)
+        for change, reason in [
+            ({'files': {}}, 'release explanation'),
+            ({'source': notices.OBJC2_LATER}, 'index source'),
+            ({'later': {}}, 'later license'),
+            ({'later': {**entry['later'], 'source': entry['source']}}, 'later license'),
+        ]:
+            self.index.write_text(json.dumps([{**entry, **change}]))
+            with self.assertRaisesRegex(ValueError, 'objc2 0.6.5: .*' + reason):
+                self.generate()
+        self.index.write_text(json.dumps([entry]))
+        (self.saved / 'objc2/LICENSE-MIT.txt').write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'objc2 0.6.5: SHA-256'):
+            self.generate()
+
+    def test_later_source_cannot_follow_an_update_or_another_crate(self):
+        entry = self.objc2_entry(version='0.6.6')
+        self.index.write_text(json.dumps([entry]))
+        with self.assertRaisesRegex(ValueError, 'objc2 0.6.6: later license source not allowed'):
+            self.generate()
+        self.store(later=entry['later'])
+        with self.assertRaisesRegex(ValueError, 'alpha 1.0.0: later license source not allowed'):
+            self.generate()
+
+    def test_all_three_later_texts_required_for_dispatch2(self):
+        entry = self.objc2_entry('dispatch2', '0.3.1', ('ZLIB', 'APACHE', 'MIT'))
+        self.index.write_text(json.dumps([entry]))
+        self.assertEqual(self.generate().count(b'sample LICENSE-'), 3)
+        del entry['later']['files']['objc2/LICENSE-ZLIB.txt']
+        self.index.write_text(json.dumps([entry]))
+        with self.assertRaisesRegex(ValueError, 'dispatch2 0.3.1: .*later license'):
+            self.generate()
+
+    def test_dispatch_exception_is_for_one_release_only(self):
+        (self.alpha / 'LICENSE').write_bytes(b'alpha text')
+        path = self.crate('dispatch', '0.2.0')
+        self.packages['dispatch 0.2.0']['repository'] = 'http://github.com/SSheldon/rust-dispatch'
+        vcs = path / '.cargo_vcs_info.json'
+        vcs.write_text(json.dumps({'git': {'sha1': notices.DISPATCH_RELEASE}}))
+        output = self.generate().decode()
+        self.assertIn('dispatch 0.2.0 | MIT | https://github.com/SSheldon/rust-dispatch/tree/'
+                      + notices.DISPATCH_RELEASE + ' | The project publishes no license text.', output)
+        self.assertEqual(output.count('dispatch 0.2.0'), 1)
+        self.assertNotIn('Copyright', output)
+        vcs.write_text(json.dumps({'git': {'sha1': 'b' * 40}}))
+        with self.assertRaisesRegex(ValueError, 'dispatch 0.2.0: missing license'):
+            self.generate()
+        vcs.write_text(json.dumps({'git': {'sha1': notices.DISPATCH_RELEASE}}))
+        for name, version in [('dispatch', '0.2.1'), ('other', '0.2.0')]:
+            with self.subTest(name=name, version=version):
+                key = f'{name} {version}'
+                self.packages[key] = dict(self.packages['dispatch 0.2.0'], name=name, version=version)
+                with self.assertRaisesRegex(ValueError, f'{key}: missing license'):
+                    self.generate()
+                del self.packages[key]
+
     def test_stored_checksum_is_over_original_bytes(self):
         path = self.store()
         self.assertIn(b'synthetic text  \n', self.generate())
