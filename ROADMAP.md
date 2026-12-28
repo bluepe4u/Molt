@@ -17,7 +17,7 @@ Molt should let someone open a repository, understand a proposed change, authori
 | 0.5.0 · Live conversations | Internal milestone, not released | Bounded desktop streaming, reviewed command output, input inspection, local exports and backup recovery. |
 | 0.6.0 · Recovery and parallel projects | Internal milestone, not released | Opt-in checkpoints, per-file recovery, isolated task worktrees, conversation forks and Git hunk review. |
 | 0.7.0 · Developer workbench | Internal milestone, not released | Reviewed local PTY commands, Activity navigation, source previews and loopback browser handoff. |
-| 0.8.0 · Install and access | Current source, not released | Development packages, installation checks, accessible controls, opt-in notifications, per-message budgets, a summary of what each turn changed, and Manual, Auto, Full access, Plan and Chat only modes. |
+| 0.8.0 · Install and access | Current source, not released | Development packages, installation checks, accessible controls, opt-in notifications, per-message budgets, a summary of what each turn changed with undo, the project’s `AGENTS.md`, private files, and Manual, Auto, Full access, Plan and Chat only modes. |
 | 0.9.0 · Compatibility beta | Proposed | Compatibility and upgrade qualification. |
 | 1.0.0 · Stable desktop | Conditional on evidence | A supported workflow across Windows, Linux and macOS, with documented upgrade guarantees. |
 

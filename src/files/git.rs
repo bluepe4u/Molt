@@ -33,11 +33,47 @@ fn revision(s: &str) -> bool {
 }
 
 const NAMES: usize = 1024 * 1024;
+const PASSES: usize = 5;
 const UNSAFE: &str = "Native Git reads require a self-contained repository at the project root without links, includes or process filters.";
 
 // Git can open files independently of the host. Refuse redirected metadata,
 // linked worktrees, alternates and external clean/process filter definitions.
 fn repository(root: &Path, stop: &AtomicBool) -> Result<(), String> {
+    settled(root, stop, &mut |_| ())?;
+    let config = read(root, Path::new(".git/config"), LIMIT)?.to_ascii_lowercase();
+    if [
+        "[include",
+        "[filter",
+        "[extensions",
+        "promisor",
+        "partialclone",
+        "alternaterefscommand",
+        "orderfile",
+    ]
+    .iter()
+    .any(|key| config.contains(key))
+    {
+        return Err(UNSAFE.into());
+    }
+    Ok(())
+}
+
+// Git removes its own files at any time, such as a maintenance lock just after a
+// commit. Never skip an entry that vanished: start over, and accept only one whole
+// pass in which every entry was still there to be checked.
+fn settled(root: &Path, stop: &AtomicBool, seen: &mut dyn FnMut(&Path)) -> Result<(), String> {
+    for _ in 0..PASSES {
+        if intact(root, stop, seen)? {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Err(UNSAFE.into())
+}
+
+/// `false` if an entry vanished before it was checked. `seen` runs before each check.
+fn intact(root: &Path, stop: &AtomicBool, seen: &mut dyn FnMut(&Path)) -> Result<bool, String> {
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let dir = checked(root, Path::new(".git"))?;
     if !dir.is_dir() {
         return Err(UNSAFE.into());
@@ -45,13 +81,21 @@ fn repository(root: &Path, stop: &AtomicBool) -> Result<(), String> {
     let mut pending = vec![dir];
     let mut count = 0;
     while let Some(path) = pending.pop() {
-        for entry in fs::read_dir(path).map_err(|_| UNSAFE)? {
+        let entries = match fs::read_dir(path) {
+            Err(e) if gone(&e) => return Ok(false),
+            entries => entries.map_err(|_| UNSAFE)?,
+        };
+        for entry in entries {
             count += 1;
             if count > 65536 || stop.load(Ordering::Relaxed) {
                 return Err(UNSAFE.into());
             }
             let entry = entry.map_err(|_| UNSAFE)?;
-            let meta = entry.metadata().map_err(|_| UNSAFE)?;
+            seen(&entry.path());
+            let meta = match entry.metadata() {
+                Err(e) if gone(&e) => return Ok(false),
+                meta => meta.map_err(|_| UNSAFE)?,
+            };
             if linked(&meta)
                 || !(meta.is_file() || meta.is_dir())
                 || matches!(
@@ -70,22 +114,7 @@ fn repository(root: &Path, stop: &AtomicBool) -> Result<(), String> {
             }
         }
     }
-    let config = read(root, Path::new(".git/config"), LIMIT)?.to_ascii_lowercase();
-    if [
-        "[include",
-        "[filter",
-        "[extensions",
-        "promisor",
-        "partialclone",
-        "alternaterefscommand",
-        "orderfile",
-    ]
-    .iter()
-    .any(|key| config.contains(key))
-    {
-        return Err(UNSAFE.into());
-    }
-    Ok(())
+    Ok(true)
 }
 
 impl Query {
@@ -285,5 +314,97 @@ impl Query {
         }
         cmd.args(exclude);
         Ok(cmd)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    // Folders stand in for Git's lock file: Windows keeps a listed file's metadata
+    // after it is gone, but on every system a removed folder can no longer be opened.
+    fn fixture() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join(".git/objects/gone")).unwrap();
+        fs::write(root.join(".git/config"), "[core]\n").unwrap();
+        (dir, root)
+    }
+
+    #[test]
+    fn an_entry_that_vanishes_during_the_check_starts_it_over() {
+        let (_dir, root) = fixture();
+        let (mut removed, mut config) = (0, 0);
+        settled(&root, &AtomicBool::new(false), &mut |path| {
+            config += usize::from(path.ends_with("config"));
+            if path.ends_with("gone") {
+                fs::remove_dir(path).unwrap();
+                removed += 1;
+            }
+        })
+        .unwrap();
+        assert_eq!(removed, 1);
+        assert_eq!(config, 2, "the second pass must check everything again");
+    }
+
+    #[test]
+    fn a_vanished_entry_cannot_hide_a_later_redirect() {
+        for name in ["alternates", "commondir", "config.worktree"] {
+            let (_dir, root) = fixture();
+            // The replacement goes into a folder that the first pass already listed.
+            let moved = root.join(".git").join(name);
+            let result = settled(&root, &AtomicBool::new(false), &mut |path| {
+                if path.ends_with("gone") {
+                    fs::remove_dir(path).unwrap();
+                    fs::write(&moved, "/elsewhere").unwrap();
+                }
+            });
+            assert_eq!(result.unwrap_err(), UNSAFE, "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_swapped_for_a_link_is_refused() {
+        let (_dir, root) = fixture();
+        let result = settled(&root, &AtomicBool::new(false), &mut |path| {
+            if path.ends_with("gone") && !path.is_symlink() {
+                fs::remove_dir(path).unwrap();
+                std::os::unix::fs::symlink("/", path).unwrap();
+            }
+        });
+        assert_eq!(result.unwrap_err(), UNSAFE);
+    }
+
+    #[test]
+    fn a_repository_that_never_settles_is_refused() {
+        let (_dir, root) = fixture();
+        let mut passes = 0;
+        let result = settled(&root, &AtomicBool::new(false), &mut |path| {
+            if path.ends_with("objects") {
+                passes += 1;
+                fs::create_dir_all(path.join("gone")).unwrap();
+            } else if path.ends_with("gone") {
+                fs::remove_dir(path).unwrap();
+            }
+        });
+        assert_eq!(result.unwrap_err(), UNSAFE);
+        assert_eq!(passes, PASSES);
+    }
+
+    #[test]
+    fn stopping_ends_the_check_between_passes() {
+        let (_dir, root) = fixture();
+        let stop = AtomicBool::new(false);
+        let mut removed = 0;
+        let result = settled(&root, &stop, &mut |path| {
+            if path.ends_with("gone") {
+                fs::remove_dir(path).unwrap();
+                removed += 1;
+                stop.store(true, Ordering::Relaxed);
+            }
+        });
+        assert_eq!((result.unwrap_err().as_str(), removed), (UNSAFE, 1));
     }
 }
