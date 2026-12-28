@@ -222,9 +222,14 @@ notes.txt
 *.csv
 ```
 
-`/plans/` is one folder in the project root. A name without a slash is private in every folder. `*` stands for any part of a name. If Molt can’t understand a line, it stops its own reads and checkpoints and tells you which line to fix.
+`/plans/` is one folder in the project root. A name without a slash is private in every folder. `*` stands for any part of a name. If Molt can’t understand a line, it stops its own reads and checkpoints, and commands where it keeps them out, and tells you which line to fix.
 
-Molt then leaves those paths out of its own reads, search, Git reads and new checkpoints, so **Undo this turn…** can’t bring them back. Copies from before you marked a file stay: undoing a turn from that time can still return it. **It does not block commands.** A command can still open a private file if you approve it, if **Auto** approves it, or in **Full access**. For the strongest protection use **Plan**, where the model can only use Molt’s own reads, or **Chat only**, which sends no project data. Text already in a chat, earlier checkpoints and files you add to a draft yourself are not affected.
+Molt then leaves those paths out of its own reads, search, Git reads and new checkpoints, so **Undo this turn…** can’t bring them back. Copies from before you marked a file stay: undoing a turn from that time can still return it. For the strongest protection use **Plan**, where the model can only use Molt’s own reads, or **Chat only**, which sends no project data. Text already in a chat, earlier checkpoints and files you add to a draft yourself are not affected.
+
+**Commands from the model can’t open, change or delete them either,** in every mode, on macOS and on Linux systems that allow it. The lock in **Files** says whether this computer does. It never works on Windows, where a command can still open a private file. On Ubuntu 26.04 it needs the `bubblewrap` package. Ubuntu 24.04 also needs that package’s [AppArmor profile](https://discourse.ubuntu.com/t/understanding-apparmor-user-namespace-restriction/58007), which an administrator has to add.
+
+- **Some tools will fail.** Vite stops when it can’t read a private `.env`, and Git can’t stage or stash a private file that `.gitignore` doesn’t list. On Linux, Git also can’t commit everything, stash or switch branches if a private file is in the repository, and `git mv` can’t move files into or out of a folder that holds a private one. While a project has private files, `sudo` doesn’t work in its commands. On macOS neither do `swift build` without `--disable-sandbox` or Google Chrome. On Linux, SSH and Chromium may fail, depending on the distribution. To give a tool the file, stop keeping it private, or run the command yourself in **Terminal**, which is not limited.
+- **It is not a sandbox for anything else.** A command can still read what Git has committed, a copy under another name, and every file you did not list. Another program that already runs, such as Docker, can still open the file for it. On Linux, a file you save while a command is running opens to that command. A name without a slash covers your project’s own folders, not a folder elsewhere that a link leads to; list `/link/name` for that.
 
 ### Project instructions
 

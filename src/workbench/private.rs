@@ -1,9 +1,10 @@
-//! The person's marks in `.moltignore`. A mark stops Molt's own reads and copies,
-//! not commands, and every surface here has to say so.
+//! The person's marks in `.moltignore`. A mark stops Molt's own reads and copies.
+//! It stops commands only where the system can, so every surface here says which.
 use super::View;
 use crate::{
     art,
     files::{self, LIST, Private},
+    process::confine,
 };
 use eframe::egui::*;
 use std::{
@@ -11,34 +12,46 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) const LIMIT: &str = "Commands can still open it.";
+fn limit(shut: bool) -> &'static str {
+    if shut {
+        "Commands can’t open, change or delete it."
+    } else {
+        "Commands can still open it."
+    }
+}
 
 /// Why Molt does or does not read a path for the model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum State {
     Shared,
-    /// Listed by its own line, so one click can undo it.
-    Listed,
+    /// Listed by its own line, so one click can undo it. True if commands are
+    /// kept out as well.
+    Listed(bool),
     /// Covered by something wider. The text says by what.
-    Covered(String),
+    Covered(String, bool),
 }
 impl State {
     pub fn of(private: &Private, path: &Path) -> Self {
         let hidden = |name: &std::ffi::OsStr| files::sensitive_name(&name.to_string_lossy());
+        let rule = private.rule(path);
+        // Commands are kept from what the list names, never from a name Molt guessed.
+        let shut = rule.is_some() && confine::known();
         if path.iter().any(hidden) {
-            Self::Covered("Always private: the name looks like a credential.".into())
+            let why = "Always private: the name looks like a credential.";
+            Self::Covered(why.into(), shut)
         } else if private.listed(path) {
-            Self::Listed
-        } else if let Some(rule) = private.rule(path) {
+            Self::Listed(shut)
+        } else if let Some(rule) = rule {
             let place = if rule.main {
                 " of the main checkout"
             } else {
                 ""
             };
-            Self::Covered(format!(
+            let why = format!(
                 "Private: “{}”, line {} of {LIST}{place}.",
                 rule.text, rule.line
-            ))
+            );
+            Self::Covered(why, shut)
         } else {
             Self::Shared
         }
@@ -47,15 +60,20 @@ impl State {
     fn label(&self, name: &str) -> String {
         match self {
             Self::Shared => format!("Mark {name} as private"),
-            Self::Listed => format!("Stop keeping {name} private"),
-            Self::Covered(why) => format!("{name}. {why}"),
+            Self::Listed(_) => format!("Stop keeping {name} private"),
+            Self::Covered(why, _) => format!("{name}. {why}"),
         }
     }
     fn tip(&self) -> String {
         match self {
             Self::Shared => "Mark as private".into(),
-            Self::Listed => format!("Private. {LIMIT}\nClick to stop keeping it private."),
-            Self::Covered(why) => format!("{why}\n{LIMIT}"),
+            Self::Listed(shut) => {
+                format!(
+                    "Private. {}\nClick to stop keeping it private.",
+                    limit(*shut)
+                )
+            }
+            Self::Covered(why, shut) => format!("{why}\n{}", limit(*shut)),
         }
     }
 }
@@ -72,12 +90,17 @@ impl Mark {
     pub(super) fn describe(&self) -> String {
         let entry = files::private_entry(&self.path, self.folder).unwrap_or_else(|e| e);
         if self.private {
+            let commands = if confine::known() {
+                "Commands can’t open, change or delete it either, so a tool that needs it fails. What Git has committed stays readable."
+            } else {
+                "Commands can still open it on this computer: any you approve, any Auto approves, and all of them in Full access."
+            };
             format!(
-                "Add this line to {LIST} in this project:\n{entry}\n\nMolt leaves it out of its own reads, search, Git reads and new checkpoints, so undo can’t bring it back.\n\nCommands can still open it: any you approve, any Auto approves, and all of them in Full access. Text already in a chat and earlier checkpoints stay."
+                "Add this line to {LIST} in this project:\n{entry}\n\nMolt leaves it out of its own reads, search, Git reads and new checkpoints, so undo can’t bring it back.\n\n{commands} Text already in a chat and earlier checkpoints stay."
             )
         } else {
             format!(
-                "Remove this line from {LIST}:\n{entry}\n\nMolt can then share it with the model."
+                "Remove this line from {LIST}:\n{entry}\n\nMolt can then share it with the model, and commands can open it."
             )
         }
     }
@@ -120,7 +143,7 @@ impl Mark {
         Ok(self.back)
     }
 }
-const HEADER: &str = "# Molt leaves these paths out of its own reads and checkpoints.\n# Commands can still open them.\n";
+const HEADER: &str = "# Molt leaves these paths out of its own reads and checkpoints.\n# Where the system allows it, commands can’t open them either.\n";
 fn fail(e: io::Error) -> String {
     format!("{LIST}: {e}")
 }
@@ -158,7 +181,7 @@ fn padlock(p: &Painter, c: Pos2, closed: bool, color: Color32) {
 /// long list stays quiet.
 pub(super) fn lock(ui: &Ui, r: Rect, name: &str, state: &State, row: bool, blocked: bool) -> bool {
     let c = art::colors(!ui.visuals().dark_mode);
-    let on = !blocked && !matches!(state, State::Covered(_));
+    let on = !blocked && !matches!(state, State::Covered(..));
     let sense = if on { Sense::click() } else { Sense::hover() };
     let hit = ui.interact(r, ui.id().with(("private", name)), sense);
     crate::ui::named_button(ui, &hit, &state.label(name));
@@ -190,17 +213,17 @@ pub(super) fn lock(ui: &Ui, r: Rect, name: &str, state: &State, row: bool, block
 pub(super) fn button(ui: &mut Ui, state: &State, blocked: bool) -> Option<bool> {
     let (label, private) = match state {
         State::Shared => ("Mark as private", true),
-        State::Listed => ("Stop keeping private", false),
-        State::Covered(_) => return None,
+        State::Listed(_) => ("Stop keeping private", false),
+        State::Covered(..) => return None,
     };
     let clicked = ui.add_enabled(!blocked, Button::new(label)).clicked();
     clicked.then_some(private)
 }
 pub(super) fn note(ui: &mut Ui, state: &State) {
-    let why = match state {
+    let (why, shut) = match state {
         State::Shared => return,
-        State::Listed => "Private. Molt doesn’t read it for the model.",
-        State::Covered(why) => why,
+        State::Listed(shut) => ("Private. Molt doesn’t read it for the model.", shut),
+        State::Covered(why, shut) => (why.as_str(), shut),
     };
-    ui.weak(format!("{why} {LIMIT}"));
+    ui.weak(format!("{why} {}", limit(*shut)));
 }

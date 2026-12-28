@@ -192,6 +192,10 @@ fn query(root: &Path, view: &View) -> Result<Data, String> {
     ) {
         repository(root)?;
     }
+    if matches!(view, View::Files(_) | View::Preview(_)) {
+        // Ask here, off the window's thread. The marks and their review say the answer.
+        crate::process::confine::available();
+    }
     Ok(match view {
         View::Web | View::Terminal => unreachable!(),
         View::Files(path) => {

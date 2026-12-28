@@ -11,7 +11,10 @@ mod risks;
 pub use crate::provider::Completion;
 use crate::{
     files::Inspect,
-    process::{Watch, capture_live},
+    process::{
+        Watch, capture_live,
+        confine::{Confine, NOTE},
+    },
     provider::{self, Consent, Intent, Limit, Model, NativeCall, Provider},
 };
 pub use context::Transcript;
@@ -1522,8 +1525,15 @@ impl Job {
                         "Command not run. Project moved or unavailable. Reopen the folder.".into(),
                     );
                 }
-                cmd.current_dir(self.cwd)
+                cmd.current_dir(&self.cwd)
                     .env("MOLT_TRANSCRIPT", &workspace.path);
+                let confine =
+                    Confine::find(&self.cwd, stop).map_err(|e| format!("Command not run. {e}"))?;
+                if let Some(confine) = &confine {
+                    cmd = confine.wrap(cmd, workspace.folder()).map_err(|e| {
+                        format!("Command not run. Cannot block private files: {e}.")
+                    })?;
+                }
                 let watch = sink
                     .map(|out| {
                         let err = out.clone();
@@ -1555,6 +1565,9 @@ impl Job {
                     edit => edit,
                 };
                 let mut output = format!("{}\n{}{}", out.status, out.stdout, err);
+                if confine.is_some() && !out.status.success() {
+                    output = format!("{}\n{}", output.trim_end(), NOTE);
+                }
                 if edited {
                     output = format!(
                         "The user edited the script before running it:\n{script}\n{output}"

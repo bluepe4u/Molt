@@ -2780,10 +2780,13 @@ fn a_file_is_marked_private_only_after_the_review_says_what_that_does() {
                 "Add this line to .moltignore in this project:\n/notes.txt\n"
             )
     );
-    assert!(says(
-        &mut w,
-        "Commands can still open it: any you approve, any Auto approves"
-    ));
+    let shut = molt::process::confine::available();
+    let commands = if shut {
+        "Commands can’t open, change or delete it either"
+    } else {
+        "Commands can still open it on this computer: any you approve"
+    };
+    assert!(says(&mut w, commands));
     w.press(Key::Escape, Modifiers::NONE);
     assert!(w.app.bench.confirm.is_none() && w.app.write.is_none() && !list.exists());
     w.click_button("Mark notes.txt as private");
@@ -2797,10 +2800,12 @@ fn a_file_is_marked_private_only_after_the_review_says_what_that_does() {
     // Open the file: the same state in words, and the same way back.
     w.click_button("notes.txt");
     has(&mut w, "Stop keeping private");
-    assert!(says(
-        &mut w,
+    let commands = if shut {
+        "Private. Molt doesn’t read it for the model. Commands can’t open, change or delete it."
+    } else {
         "Private. Molt doesn’t read it for the model. Commands can still open it."
-    ));
+    };
+    assert!(says(&mut w, commands));
     w.click_button("Stop keeping private");
     w.click_button("Apply once");
     has(&mut w, "Mark as private");
