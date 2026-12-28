@@ -4,11 +4,12 @@ use crate::files::Private;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     sync::{
+        Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -65,6 +66,8 @@ pub(crate) struct Point {
     turn: Option<(Uuid, usize)>,
     /// Set when this is no command: the person undid that turn.
     undid: Option<(Uuid, usize)>,
+    /// Set until that undo is over. Names the files that wait to take their place.
+    open: Option<Uuid>,
 }
 impl Point {
     fn size(&self) -> usize {
@@ -94,6 +97,8 @@ struct Saved {
     joined: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     undid: Option<(Uuid, usize)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    open: Option<Uuid>,
 }
 #[derive(Serialize, Deserialize)]
 struct Edit {
@@ -126,6 +131,7 @@ impl From<Saved> for Point {
             joined: p.joined,
             turn: p.turn,
             undid: p.undid,
+            open: p.open,
         }
     }
 }
@@ -158,11 +164,12 @@ impl From<Point> for Saved {
             joined: p.joined,
             turn: p.turn,
             undid: p.undid,
+            open: p.open,
         }
     }
 }
 /// Which commands of a turn were captured. Kept while any of its points is.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Coverage {
     turn: (Uuid, usize),
     commands: Vec<usize>,
@@ -175,8 +182,11 @@ struct Coverage {
     /// Files that the person returned with Undo.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     undone: Vec<PathBuf>,
+    /// The last undo never finished, and files still wait for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    cut: bool,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Journal {
     root: PathBuf,
     points: Vec<Point>,
@@ -332,6 +342,16 @@ fn copy(root: &Path, path: &Path, private: &Private) -> Result<Option<Image>, St
     look(root, path)
 }
 fn image(full: &Path) -> Result<Option<Image>, String> {
+    let Some((bytes, mode)) = bytes(full)? else {
+        return Ok(None);
+    };
+    let text = String::from_utf8(bytes).map_err(|_| "Not UTF-8 text.")?;
+    if text.contains('\0') || crate::files::private_key_marker(&text) {
+        return Err("Not UTF-8 text.".into());
+    }
+    Ok(Some(Image { text, mode }))
+}
+fn bytes(full: &Path) -> Result<Option<(Vec<u8>, u32)>, String> {
     let meta = match full.symlink_metadata() {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -350,7 +370,7 @@ fn image(full: &Path) -> Result<Option<Image>, String> {
     };
     #[cfg(not(unix))]
     let mode = meta.permissions().readonly() as u32;
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -362,12 +382,12 @@ fn image(full: &Path) -> Result<Option<Image>, String> {
         .open(full)
         .map_err(fail)?
         .take(FILE + 1)
-        .read_to_string(&mut text)
+        .read_to_end(&mut bytes)
         .map_err(fail)?;
-    if text.len() as u64 > FILE || text.contains('\0') || crate::files::private_key_marker(&text) {
-        return Err("Not UTF-8 text.".into());
+    if bytes.len() as u64 > FILE {
+        return Err("Not a small regular file.".into());
     }
-    Ok(Some(Image { text, mode }))
+    Ok(Some((bytes, mode)))
 }
 fn location(root: &Path, store: &Path) -> Result<PathBuf, String> {
     let dir = store.canonicalize().map_err(fail)?;
@@ -398,8 +418,31 @@ fn journal(root: &Path, file: &Path) -> Result<Journal, String> {
     }
     Ok(data)
 }
+/// One reader or writer at a time for each journal. A read can also close an
+/// unfinished undo, which must never be one that is still running.
+fn lock(file: &Path) -> MutexGuard<'static, ()> {
+    // One small lock for each folder that was opened.
+    static LOCKS: Mutex<BTreeMap<PathBuf, &'static Mutex<()>>> = Mutex::new(BTreeMap::new());
+    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    let lock = *locks
+        .entry(file.to_owned())
+        .or_insert_with(|| Box::leak(Box::default()));
+    drop(locks);
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+/// The journal, after closing the record of an undo that never finished.
+fn settled(root: &Path, store: &Path) -> Result<Journal, String> {
+    let file = location(root, store)?;
+    let _alone = lock(&file);
+    let mut data = journal(root, &file)?;
+    if undo::settle(root, &mut data) {
+        // Without room to save, the next read does this again.
+        let _ = data.save(&file);
+    }
+    Ok(data)
+}
 pub(super) fn load(root: &Path, store: &Path) -> Result<Vec<Point>, String> {
-    Ok(journal(root, &location(root, store)?)?.points)
+    Ok(settled(root, store)?.points)
 }
 fn read_json<T: serde::de::DeserializeOwned>(file: &Path) -> Result<T, String> {
     let meta = file.symlink_metadata().map_err(fail)?;
@@ -446,6 +489,7 @@ pub(super) fn pending(root: &Path, store: &Path) -> Result<Option<Pending>, Stri
 }
 pub(super) fn forget(root: &Path, store: &Path, interrupted: bool) -> Result<(), String> {
     let file = location(root, store)?;
+    let _alone = lock(&file);
     let target = if interrupted {
         file.with_extension("pending.json")
     } else {
@@ -462,7 +506,7 @@ impl Capture {
     ) -> Result<Self, String> {
         repository(root)?;
         let file = location(root, store)?;
-        journal(root, &file)?;
+        settled(root, store)?;
         let private = Private::load(root)?;
         let pending = file.with_extension("pending.json");
         if pending.try_exists().map_err(fail)? {
@@ -640,6 +684,7 @@ impl Capture {
             uncopied.truncate(UNCOPIED);
             whole = false;
         }
+        let _alone = lock(&self.file);
         let mut data = journal(root, &self.file)?;
         if let Some(turn) = self.turn {
             data.cover(turn, lost, whole);
@@ -655,6 +700,7 @@ impl Capture {
                 joined: 0,
                 turn: self.turn.map(|t| (t.chat, t.start)),
                 undid: None,
+                open: None,
             },
         );
         data.trim();
@@ -731,6 +777,7 @@ impl Journal {
                 lost,
                 whole,
                 undone: Vec::new(),
+                cut: false,
             });
         }
     }
@@ -802,6 +849,8 @@ pub(crate) struct Turn {
     pub created: usize,
     /// How many of the files the person returned with Undo.
     pub undone: usize,
+    /// The last undo never finished, for example because Molt was killed.
+    pub cut: bool,
     /// Files that changed but have no copy.
     pub uncopied: Vec<String>,
     /// A change is known to be missing.
@@ -934,6 +983,7 @@ fn turns(data: &Journal) -> Vec<Turn> {
                     .iter()
                     .filter(|f| c.undone.iter().any(|u| u == *f))
                     .count(),
+                cut: c.cut,
                 files: files.iter().map(|f| f.display().to_string()).collect(),
                 uncopied: data.uncopied(c.turn).into_iter().map(plain).collect(),
                 lost: c.lost,
@@ -1108,8 +1158,7 @@ impl Turns {
             std::thread::spawn(move || {
                 // Recovery reports a journal that cannot be read. Here there is
                 // then no checkpoint to show.
-                let list = location(&root, &store)
-                    .and_then(|file| journal(&root, &file))
+                let list = settled(&root, &store)
                     .map(|data| turns(&data))
                     .unwrap_or_default();
                 let _ = tx.send((root, Some(edition), list));
@@ -1128,6 +1177,7 @@ impl Turns {
                 files: vec![],
                 created: 0,
                 undone: 0,
+                cut: false,
                 uncopied: vec![],
                 lost: false,
                 whole: true,
@@ -1136,6 +1186,25 @@ impl Turns {
             }],
             ..Self::default()
         }
+    }
+    /// Gives the turns of a fixture one changed file, and perhaps an undo that
+    /// never finished.
+    #[cfg(test)]
+    pub(crate) fn with_file(mut self, name: &str, text: &str, cut: bool) -> Self {
+        let change = Change {
+            path: name.into(),
+            before: None,
+            after: Some(Image {
+                text: text.into(),
+                mode: 0o644,
+            }),
+        };
+        for turn in &mut self.list {
+            turn.files = vec![name.into()];
+            turn.cut = cut;
+            (turn.patch, turn.clipped) = diff(&net([&change].into_iter()));
+        }
+        self
     }
     pub(crate) fn get(&self, chat: Uuid, start: usize) -> Option<&Turn> {
         self.list
@@ -1195,6 +1264,7 @@ impl Change {
     pub(super) fn restore(&self, root: &Path, store: &Path) -> Result<(), String> {
         repository(root)?;
         let file = location(root, store)?;
+        let _alone = lock(&file);
         let mut data = journal(root, &file)?;
         let point = data.points.iter().find(|p| p.files.contains(self));
         let undid = point.ok_or("Checkpoint expired; refresh.")?.undid;
@@ -1203,7 +1273,7 @@ impl Change {
             before: self.after.clone(),
             after: self.before.clone(),
         };
-        let tmp = back.prepare(root)?;
+        let tmp = back.prepare(root, None)?;
         back.write(root, tmp)?;
         // Taking a file back out of an undo means that it is no longer undone.
         if let Some(c) = data.turns.iter_mut().find(|c| Some(c.turn) == undid) {
@@ -1213,8 +1283,12 @@ impl Change {
         Ok(())
     }
     /// Checks that the file is still `before` and writes `after` beside its
-    /// place. Nothing in the project changes yet.
-    fn prepare(&self, root: &Path) -> Result<Option<tempfile::NamedTempFile>, String> {
+    /// place, under a random name unless one is given. No project file changes yet.
+    fn prepare(
+        &self,
+        root: &Path,
+        name: Option<&str>,
+    ) -> Result<Option<tempfile::NamedTempFile>, String> {
         if look(root, &self.path)? != self.before {
             return Err(STALE.into());
         }
@@ -1224,7 +1298,15 @@ impl Change {
         // The nearest folder that exists, so the last step is only a rename.
         let mut dir = root.join(&self.path);
         while dir.pop() && !dir.exists() {}
-        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(fail)?;
+        let tmp = match name {
+            // Never opens a file that already has this name.
+            Some(name) => tempfile::Builder::new()
+                .prefix(name)
+                .rand_bytes(0)
+                .tempfile_in(dir),
+            None => tempfile::NamedTempFile::new_in(dir),
+        };
+        let mut tmp = tmp.map_err(fail)?;
         tmp.write_all(image.text.as_bytes()).map_err(fail)?;
         #[cfg(unix)]
         let permissions = {
@@ -1346,6 +1428,7 @@ mod tests {
                 joined: 0,
                 turn: None,
                 undid: None,
+                open: None,
             };
             let json = serde_json::to_string(&point).unwrap();
             serde_json::from_str::<Point>(&json).unwrap().files
