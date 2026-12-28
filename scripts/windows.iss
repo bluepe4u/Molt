@@ -29,6 +29,16 @@ const
   ReadOnlyAttribute = 1;
   RemoveBusy = 'Uninstall can''t remove Molt. If Molt is open, quit it, then try again.';
 
+  DeleteAccess = $10000;
+  ShareAll = 7;
+  OpenExisting = 3;
+  OpenReparsePoint = $200000;
+  FileDispositionInfoEx = 21;
+  DispositionDelete = 1;
+  PosixSemantics = 2;
+  ForceImageCheck = 4;
+  IgnoreReadOnly = $10;
+
 var
   ProgramVerified: Boolean;
 
@@ -128,16 +138,6 @@ function CloseFileHandle(FileHandle: THandle): BOOL;
   external 'CloseHandle@kernel32.dll stdcall uninstallonly';
 
 function RemoveProgram: Boolean;
-const
-  DeleteAccess = $10000;
-  ShareAll = 7;
-  OpenExisting = 3;
-  OpenReparsePoint = $200000;
-  FileDispositionInfoEx = 21;
-  DispositionDelete = 1;
-  PosixSemantics = 2;
-  ForceImageCheck = 4;
-  IgnoreReadOnly = $10;
 var
   Path: String;
   ErrorCode: Integer;
