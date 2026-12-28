@@ -89,8 +89,6 @@ BUNDLED = {
 
 LICENSE = re.compile(r'(?:(?:un)?licen[cs]e|copying)(?:[-._].*)?$', re.I)
 NOTICE = re.compile(r'(?:notices?|copyright|authors|attribution|third[-_ .]?party)(?:[-._].*)?$', re.I)
-SOURCE = {'.rs', '.c', '.h', '.cc', '.cpp', '.cxx', '.hpp', '.m', '.mm', '.s', '.asm',
-          '.inc', '.pl', '.py', '.sh', '.js', '.java', '.glsl', '.wgsl'}
 # Keep adjacent Rust doc comments separate from a // license header.
 HEADER = re.compile(r'/\*.*?\*/|(?:^[ \t]*//[!/][^\n]*(?:\n|$))+|'
                     r'(?:^[ \t]*(?://(?![!/])|[#@](?= |$))[^\n]*(?:\n|$))+', re.M | re.S)
@@ -212,7 +210,8 @@ def khronos_notice(path):
 
 def source_notices(path, keep_all):
     data = path.read_bytes()
-    if b'copyright' not in data.lower() and b'\xc2\xa9' not in data:
+    # Included sources can use any extension (e.g. ring's .inl files).
+    if b'\0' in data or (b'copyright' not in data.lower() and b'\xc2\xa9' not in data):
         return
     for match in HEADER.finditer(decode(data)):
         block = match[0]
@@ -240,7 +239,7 @@ def crate_texts(package):
             for i, element in enumerate(ET.parse(path).findall('copyright'), 1):
                 if element.text:
                     files[f'{name} (copyright {i})'] = element.text
-        elif path.suffix.lower() in SOURCE:
+        else:
             # ring and vendored D-Bus also rely on short copyright-only headers.
             keep_all = package['name'] == 'ring' or (package['name'] == 'libdbus-sys'
                                                      and name.startswith('vendor/dbus/dbus/'))

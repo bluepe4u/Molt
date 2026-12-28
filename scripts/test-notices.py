@@ -279,6 +279,18 @@ class Notices(unittest.TestCase):
         self.assertNotIn('fn f()', data)
         self.assertNotIn('unrelated documentation', data)
 
+    def test_included_sources_do_not_depend_on_a_filename_allowlist(self):
+        (self.alpha / 'LICENSE').write_bytes(b'wrapper')
+        header = b'/* Copyright A\n * Permission to use ... */'
+        for filename in ('limbs.inl', 'webgl.idl', 'Makefile', 'other.custom'):
+            (self.alpha / filename).write_bytes(header)
+        (self.alpha / 'data.bin').write_bytes(b'\0\xff' + header)
+        output = self.generate()
+        self.assertEqual(output.count(header), 1)
+        for filename in ('limbs.inl', 'webgl.idl', 'Makefile', 'other.custom'):
+            self.assertIn(f'alpha 1.0.0 | {filename} (notice 1)'.encode(), output)
+        self.assertNotIn(b'data.bin', output)
+
     def test_third_party_notices_and_required_apple_file(self):
         (self.alpha / 'LICENSE').write_bytes(b'wrapper')
         (self.alpha / 'third-party.txt').write_bytes(b'Additional terms')
