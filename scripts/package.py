@@ -111,28 +111,6 @@ def windows(stage, binary, version, package):
     return payload / 'molt.exe'
 
 
-def measure_previous_size(stage, version, extension):
-    """One-off #71 comparison on native runners. Discard the copy before upload."""
-    with tempfile.TemporaryDirectory() as temp:
-        scratch = Path(temp)
-        copy = scratch / 'compare'
-        shutil.copytree(stage, copy, ignore=shutil.ignore_patterns('THIRD-PARTY-NOTICES.txt', 'molt-v*'))
-        if extension == 'zip':
-            app = copy / 'Molt.app'
-            sp.run(['codesign', '--force', '--sign', '-', app], check=True)
-            sp.run(['codesign', '--verify', '--strict', '--deep', app], check=True)
-            previous = scratch / 'baseline.zip'
-            sp.run(['ditto', '-c', '-k', '--keepParent', app, previous], check=True)
-        elif extension == 'exe':
-            compiler = shutil.which('iscc') or Path(os.environ['ProgramFiles(x86)']) / 'Inno Setup 6/ISCC.exe'
-            sp.run([compiler, '/Q', f'/DVersion={version}', 'windows.iss'], cwd=copy, check=True)
-            previous = copy / 'setup.exe'
-        else:
-            previous = scratch / 'baseline.deb'
-            sp.run(['dpkg-deb', '--root-owner-group', '--build', copy / 'payload', previous], check=True)
-        print(f'Before third-party notices: {previous.stat().st_size} bytes')
-
-
 def main():
     version = tomllib.loads((ROOT / 'Cargo.toml').read_text())['package']['version']
     rust = output('rustc', '-vV')
@@ -147,7 +125,6 @@ def main():
         stage = Path(temp)
         package = stage / f'molt-v{version}-{target}.{extension}'
         executable = {'zip': mac, 'deb': linux, 'exe': windows}[extension](stage, binary, version, package)
-        measure_previous_size(stage, version, extension)
         manifest = dict(version=version, target=target, commit=output('git', 'rev-parse', 'HEAD'),
                         dirty=bool(output('git', 'status', '--porcelain')), rustc=rust,
                         cargo=output('cargo', '--version'), lock_sha256=digest(ROOT / 'Cargo.lock'),

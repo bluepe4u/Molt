@@ -21,7 +21,9 @@ OUTPUT = ROOT / 'assets/THIRD-PARTY-NOTICES.txt'
 
 # Only these releases have approval to use this particular later commit.
 # The index must still explicitly supply the release notice and later files.
-OBJC2_LATER = 'https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19'
+OBJC2 = 'https://github.com/madsmtm/objc2'
+OBJC2_LATER = f'{OBJC2}/blob/ee9a7ada2131f5944b8750428e265c15632f2a19'
+OBJC2_TEXTS = {'objc2/LICENSE-MIT.txt', 'objc2/LICENSE-ZLIB.txt', 'objc2/LICENSE-APACHE.txt'}
 OBJC2_MIT = {'block2 0.6.2', 'objc2 0.6.5', 'objc2-encode 4.1.0', 'objc2-foundation 0.3.2'}
 OBJC2_TRIPLE = {
     'dispatch2 0.3.1', 'objc2-app-kit 0.3.2', 'objc2-core-foundation 0.3.2',
@@ -143,6 +145,19 @@ def stored_texts(directory, crate, entry):
     return files
 
 
+def later_texts(directory, crate, entry, revision):
+    if (entry['source'] != f'{OBJC2}/blob/{revision}' or not entry.get('notice_only')
+            or set(entry['files']) != {'objc2/LICENSE.md'}):
+        raise ValueError(f'{crate}: missing release explanation')
+    later = entry.get('later')
+    required = OBJC2_TEXTS if crate in OBJC2_TRIPLE else {'objc2/LICENSE-MIT.txt'}
+    if (not isinstance(later, dict) or later.get('source') != OBJC2_LATER
+            or set(later.get('files', {})) != required):
+        raise ValueError(f'{crate}: missing or unapproved later license texts')
+    return {f'License text from a later commit (release {revision}) | {url}': value
+            for url, value in stored_texts(directory, crate, later).items()}
+
+
 def indexed_texts(directory, packages):
     index = {}
     for entry in json.loads((directory / 'index.json').read_bytes()):
@@ -157,19 +172,12 @@ def indexed_texts(directory, packages):
             prefix = f'{repository}/blob/{revision}'
             if not (source + '/').startswith(prefix + '/'):
                 raise ValueError(f'{crate}: index source does not match Cargo revision')
+            if OBJC2_TEXTS.intersection(entry['files']):
+                raise ValueError(f'{crate}: later license texts require an explicit later source')
             files = stored_texts(directory, crate, entry)
             notice_only = entry.get('notice_only', False)
             if crate in OBJC2_MIT or crate in OBJC2_TRIPLE:
-                if not notice_only or set(entry['files']) != {'objc2/LICENSE.md'}:
-                    raise ValueError(f'{crate}: missing release explanation')
-                later = entry.get('later', {})
-                required = {'objc2/LICENSE-MIT.txt'}
-                if crate in OBJC2_TRIPLE:
-                    required.update({'objc2/LICENSE-ZLIB.txt', 'objc2/LICENSE-APACHE.txt'})
-                if later.get('source') != OBJC2_LATER or set(later.get('files', {})) != required:
-                    raise ValueError(f'{crate}: missing or unapproved later license texts')
-                for url, value in stored_texts(directory, crate, later).items():
-                    files[f'License text from a later commit (release {revision}) | {url}'] = value
+                files.update(later_texts(directory, crate, entry, revision))
                 notice_only = False
             elif 'later' in entry:
                 raise ValueError(f'{crate}: later license source not allowed')

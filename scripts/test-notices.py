@@ -143,6 +143,12 @@ class Notices(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'alpha 1.0.0: later license source not allowed'):
             self.generate()
 
+    def test_later_text_cannot_be_listed_as_a_release_file(self):
+        entry = self.objc2_entry()
+        self.store(files=entry['later']['files'])
+        with self.assertRaisesRegex(ValueError, 'alpha 1.0.0: .*explicit later source'):
+            self.generate()
+
     def test_all_three_later_texts_required_for_dispatch2(self):
         entry = self.objc2_entry('dispatch2', '0.3.1', ('ZLIB', 'APACHE', 'MIT'))
         self.index.write_text(json.dumps([entry]))
