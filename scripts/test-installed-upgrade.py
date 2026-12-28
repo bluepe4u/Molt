@@ -129,8 +129,8 @@ FAILED = 'Molt was not installed. If Molt is open, quit it, then run Setup again
 
 
 @contextmanager
-def visible_setup(installer):
-    setup = sp.Popen([installer, '/SP-', '/NORESTART', '/RESTARTEXITCODE=42'])
+def visible_setup(installer, *args):
+    setup = sp.Popen([installer, *args, '/SP-', '/NORESTART', '/RESTARTEXITCODE=42'])
     try:
         yield setup
     finally:
@@ -139,7 +139,7 @@ def visible_setup(installer):
             sp.run(['taskkill', '/PID', str(setup.pid), '/T', '/F'], timeout=15)
 
 
-def button(setup, caption, message='', *, click=True):
+def button(setup, caption, message='', *, click=True, uninstall=False):
     # Restrict UI Automation to this installer's child process. Inno's Delphi
     # buttons and task dialog command links don't all expose InvokePattern.
     powershell(r"""
@@ -169,15 +169,21 @@ def button(setup, caption, message='', *, click=True):
             $_.Name.Replace('&','') -eq $env:CAPTION
         })
         if ($buttons.Count -eq 1 -and (!$env:MESSAGE -or $controls.Name -contains $env:MESSAGE)) {
+            if ($env:UNINSTALL) {
+                Write-Host "Uninstall dialog: $($controls.Name -join ' | ')"
+            }
             Write-Host "Setup [$env:MESSAGE] $env:ACTION $($buttons[0].Name)"
             if ($env:ACTION -eq 'click' -and ![SetupButton]::PostMessage(
                     $buttons[0].NativeWindowHandle, 0xF5, 0, 0)) { throw 'BM_CLICK failed' }
             return
         }
-    } while ((Get-Date) -lt $end -and (Get-Process -Id $env:SETUP_PID -ErrorAction SilentlyContinue))
+        # The original uninstaller exits before its child displays the final message.
+    } while ((Get-Date) -lt $end -and ($env:UNINSTALL -or
+             (Get-Process -Id $env:SETUP_PID -ErrorAction SilentlyContinue)))
     $controls | Format-Table ClassName, Name, IsEnabled -Wrap
     throw "Did not find $env:CAPTION with '$env:MESSAGE'"
-    """, SETUP_PID=str(setup.pid), CAPTION=caption, MESSAGE=message, ACTION='click' if click else 'saw')
+    """, SETUP_PID=str(setup.pid), CAPTION=caption, MESSAGE=message,
+         UNINSTALL='1' if uninstall else '', ACTION='click' if click else 'saw')
 
 
 def registration():
@@ -356,20 +362,99 @@ def failed_copy(tmp, app, old, new):
     print(f'PASS skipped copy failed (exit {code}), program and Installed apps both 0.7')
 
 
+def pending_deletes(app):
+    import winreg
+    key = r'SYSTEM\CurrentControlSet\Control\Session Manager'
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as handle:
+        try:
+            paths, _ = winreg.QueryValueEx(handle, 'PendingFileRenameOperations')
+        except FileNotFoundError:
+            return 'value absent'
+    return [path for path in paths if str(app).lower() in path.lower()
+            or path.lower().endswith(('\\molt.exe', '\\unins000.exe'))]
+
+
+@contextmanager
+def held_program(program, sharing):
+    import _winapi as win
+    handle = win.CreateFile(str(program), win.GENERIC_READ, sharing, win.NULL,
+                            win.OPEN_EXISTING, 0, win.NULL)
+    try:
+        yield
+    finally:
+        win.CloseHandle(handle)
+
+
 def observe_busy_uninstall(app, project, env, new):
-    # Separate from the normal removal assertions. Report what the uninstaller
-    # does on this disposable VM without assuming it refuses or cleans up.
-    install(app, new)
-    with window(app, project, env) as client:
-        result = sp.run([app / 'unins000.exe', *SILENT, '/RESTARTEXITCODE=42'], timeout=120)
+    profile = Path(env['HOME']) / '.molt'
+    log = project.parent / 'uninstall.log'
+
+    def report(when):
         try:
             _, values = registration()
             entry = next(v for k, v, _ in values if k == 'DisplayVersion')
         except FileNotFoundError:
             entry = 'absent'
-        print(f'Busy uninstall: exit {result.returncode}, still open {client.poll() is None}, '
-              f'Installed apps {entry}, shortcut {start_link().exists()}')
-    print(f'After closing Molt, remaining files: {sorted(map(str, payload(app)))}')
+        files = sorted(str(p.relative_to(app)) for p in app.rglob('*'))
+        print(f'{when}: Installed apps {entry}, shortcut {start_link().exists()}, '
+              f'folder {app.exists()}, contents {files}, PendingFileRenameOperations {pending_deletes(app)}')
+
+    def run(visible):
+        log.unlink(missing_ok=True)
+        print(f'Before: PendingFileRenameOperations {pending_deletes(app)}')
+        command = [app / 'unins000.exe', f'/LOG={log}']
+        if visible:
+            with visible_setup(*command) as setup:
+                button(setup, 'Yes', uninstall=True)
+                button(setup, 'OK', uninstall=True)
+                code = setup.wait(timeout=60)
+        else:
+            code = sp.run([*command, *SILENT, '/RESTARTEXITCODE=42'], timeout=120).returncode
+        print(f'Uninstaller exit {code}')
+
+    def finish():
+        # The original process can exit before the temporary child deletes it.
+        time.sleep(3)
+        for line in log.read_text(encoding='utf-8-sig', errors='replace').splitlines():
+            if any(word in line.lower() for word in
+                   ('molt.exe', 'failed', 'restart', 'read-only', 'removed all', 'log closed')):
+                print(line)
+        report('After child cleanup')
+        windows_entries(app)
+        if app.exists():
+            # Isolate leftovers from this disposable install before the next trial.
+            with tempfile.TemporaryDirectory(dir=app.parent) as temp:
+                app.rename(Path(temp) / 'leftovers')
+
+    for visible in (False, True):
+        mode = 'visible' if visible else 'silent'
+        print(f'BASELINE {mode}, Molt open')
+        install(app, new)
+        with window(app, project, env) as client:
+            run(visible)
+            print(f'Still open {client.poll() is None}')
+        closed = time.monotonic()
+        report('Immediately after closing Molt')
+        time.sleep(121)
+        report(f'{time.monotonic() - closed:.1f}s after closing Molt')
+        finish()
+
+        # FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, FILE_SHARE_DELETE = 4.
+        for sharing in (None, 1, 3, 5, 7):
+            print(f'BASELINE {mode}, Molt closed, '
+                  + ('read-only' if sharing is None else f'held with sharing {sharing}'))
+            saved = tree(profile)
+            install(app, new)
+            if sharing is None:
+                (app / EXE).chmod(stat.S_IREAD)
+                run(visible)
+            else:
+                with held_program(app / EXE, sharing):
+                    run(visible)
+                    report('While held')
+            report('After uninstall and handle release')
+            finish()
+            require(tree(profile) == saved, 'Uninstall changed the profile')
 
 
 def check_program(binary, build):
