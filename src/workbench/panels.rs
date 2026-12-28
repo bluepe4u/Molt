@@ -85,13 +85,8 @@ pub(super) fn review(
     let literal = format!("{}\n\n{}", root.display(), action.describe());
     let font = FontId::monospace(12.5);
     let folder_readable = !terminal || crate::agent::reviewable_folder(root);
-    let readable = !terminal
-        || (folder_readable
-            && ui.fonts_mut(|f| {
-                literal
-                    .chars()
-                    .all(|ch| matches!(ch, '\n' | '\t') || f.has_glyph(&font, ch))
-            }));
+    let readable =
+        !terminal || (folder_readable && ui.fonts_mut(|f| crate::ui::readable(f, &font, &literal)));
     let enabled = !blocked && readable;
     let mut cancel = false;
     let mut apply = false;
@@ -140,7 +135,7 @@ pub(super) fn review(
                         .max_height((ui.available_height() - 60.).max(48.))
                         .show_named(ui, "action review", |ui| {
                             if let Action::Terminal(cwd, script) = action {
-                                crate::ui::lookalike_note(ui, &literal, c);
+                                crate::ui::marked_note(ui, &literal, c);
                                 crate::ui::risk_chips(ui, &crate::agent::risks(script, cwd));
                             }
                             let text = if terminal {
