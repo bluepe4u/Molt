@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import stat
 import subprocess as sp
 import sys
 import tarfile
@@ -123,8 +124,8 @@ def windows_entries(app, version=''):
     """, MOLT_APP=str(app), MOLT_VERSION=version)
 
 
-BUSY = 'Molt is open. Quit Molt, then try again.'
-FAILED = 'Molt was not installed. Quit Molt, then run Setup again.'
+BUSY = "Setup can't replace Molt. If Molt is open, quit it, then try again."
+FAILED = 'Molt was not installed. If Molt is open, quit it, then run Setup again.'
 
 
 @contextmanager
@@ -265,6 +266,55 @@ def retry_visible(app, project, env, old, new, before):
     check_program(app / EXE, new)
     windows_entries(app, new.version)
     print('PASS visible retry after closing 0.7 installed 0.8')
+
+
+def held_by_another_program(app, profile, old, new):
+    import _winapi as win
+
+    # Molt is closed. Share reads only, so Setup's write probe fails.
+    # The ordinary Python handle in skip_copy allows that probe.
+    before = busy_state(app, profile)
+    share_read = 1
+    handle = win.CreateFile(str(app / EXE), win.GENERIC_READ, share_read, win.NULL,
+                            win.OPEN_EXISTING, 0, win.NULL)
+    try:
+        with visible_setup(new.installer) as setup:
+            button(setup, 'Install')
+            button(setup, 'Retry', BUSY)
+            button(setup, 'Cancel', BUSY)
+            refused(setup.wait(timeout=60))
+    finally:
+        win.CloseHandle(handle)
+    require(busy_state(app, profile) == before, 'Cancel changed files, entry, link or profile')
+    check_program(app / EXE, old)
+    windows_entries(app, old.version)
+    print(f'PASS another program blocked writes, Cancel left 0.7 unchanged (exit {setup.returncode})')
+
+
+def read_only_upgrade(app, old, new):
+    program = app / EXE
+    program.chmod(stat.S_IREAD)
+    with visible_setup(new.installer) as setup:
+        button(setup, 'Install')
+        button(setup, 'Keep the existing file')
+        button(setup, 'OK', FAILED)
+        refused(setup.wait(timeout=60))
+    check_program(program, old)
+    windows_entries(app, old.version)
+    require(program.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY,
+            'Keep cleared the read-only attribute')
+    print(f'PASS Keep left the read-only program and Installed apps at 0.7 (exit {setup.returncode})')
+
+    with visible_setup(new.installer) as setup:
+        button(setup, 'Install')
+        button(setup, 'Remove the read-only attribute and try again')
+        button(setup, 'Finish')
+        require(setup.wait(timeout=60) == 0, 'Read-only upgrade failed')
+    check_program(program, new)
+    windows_entries(app, new.version)
+    require(not program.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY,
+            'Upgraded program is still read-only')
+    print('PASS removed read-only attribute, program and Installed apps both 0.8')
 
 
 def skip_copy(app, installer, *, baseline=False):
@@ -571,6 +621,13 @@ def trial(tmp, home, old, new, server):
 
     if WINDOWS:
         saved = tree(profile)
+        held_by_another_program(app, profile, old, new)
+        require(tree(profile) == saved, 'Cancel touched the profile')
+        read_only_upgrade(app, old, new)
+        require(tree(profile) == saved, 'Read-only upgrade touched the profile')
+        quiet()
+        uninstall(app)
+        install(app, old)
         failed_copy(tmp, app, old, new)
         require(tree(profile) == saved, 'Skipped copy touched the profile')
         quiet()

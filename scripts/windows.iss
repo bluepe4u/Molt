@@ -23,16 +23,19 @@ Name: "{userprograms}\Molt"; Filename: "{app}\molt.exe"; AppUserModelID: "bluepe
 
 [Code]
 const
-  Busy = 'Molt is open. Quit Molt, then try again.';
+  Busy = 'Setup can''t replace Molt. If Molt is open, quit it, then try again.';
   Expected = '{#GetSHA256OfFile("payload\molt.exe")}';
-  Failed = 'Molt was not installed. Quit Molt, then run Setup again.';
+  Failed = 'Molt was not installed. If Molt is open, quit it, then run Setup again.';
+  ReadOnlyAttribute = 1;
 
 var
   ProgramVerified: Boolean;
 
-function MoltInUse: Boolean;
+function MoltFileBusy: Boolean;
 var
   Path: String;
+  Found: TFindRec;
+  ReadOnly: Boolean;
   Probe: TFileStream;
 begin
   Path := ExpandConstant('{app}\molt.exe');
@@ -40,8 +43,18 @@ begin
   if not FileExists(Path) then
     Exit;
 
-  { Windows refuses write access to a running image, including old versions.
-    Open the existing file without creating, truncating or writing it. }
+  { A read-only file always fails the write probe. Leave the choice to
+    remove the attribute or keep the file to Inno, then verify either way. }
+  if FindFirst(Path, Found) then
+  begin
+    ReadOnly := (Found.Attributes and ReadOnlyAttribute) <> 0;
+    FindClose(Found);
+    if ReadOnly then
+      Exit;
+  end;
+
+  { A running image and other programs can both block this open.
+    Do not create, truncate or write the file. }
   try
     Probe := TFileStream.Create(Path, fmOpenWrite or fmShareDenyNone);
     Probe.Free;
@@ -55,7 +68,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   { ssInstall precedes all changes. Abort here exits Setup with a failure. }
   if CurStep = ssInstall then
-    while MoltInUse do
+    while MoltFileBusy do
     begin
       Log(Busy);
       if WizardSilent then
