@@ -43,7 +43,10 @@ def clean():
         sp.run(['taskkill', '/F', '/IM', image], capture_output=True)
     time.sleep(1)
     if APP.is_junction(): os.rmdir(APP)
+    if (APP / EXE).is_symlink():
+        sp.run(['attrib', '-R', APP / EXE, '/L'], check=True); (APP / EXE).unlink()
     writable(APP); shutil.rmtree(APP, ignore_errors=True)
+    assert not os.path.lexists(APP), files(APP)
     t.start_link().unlink(missing_ok=True)
     try: winreg.DeleteKey(winreg.HKEY_CURRENT_USER, KEY)
     except OSError: pass
@@ -119,19 +122,8 @@ def kept(before, folder):
 
 def reach(tmp, fixed, main, follows, env, project, profile):
     both = (('fixed', fixed), ('main', main))
-    for name, b in both:
-        for ro in (True, False):
-            with scenario(f'{name}: the person\'s files inside the program folder, molt.exe read-only {ro}'):
-                APP.mkdir(parents=True); mine = person(APP); install(b)
-                if ro: os.chmod(APP / EXE, stat.S_IREAD)
-                print('exit', silent(), '|', kept(mine, APP), '|', left())
-    for name, b in both:
-        with scenario(f'{name}: installed into a folder that holds .molt, molt.exe read-only'):
-            home = tmp / f'person-{name}'; home.mkdir(); mine = person(home); install(b, f'/DIR={home}')
-            os.chmod(home / EXE, stat.S_IREAD)
-            print('exit', silent(home), '|', kept(mine, home), '|', left(home))
-    for name, b in (*both, ('fix that follows links', follows)):
-        for mark in ('nothing', 'target', 'link', 'both'):
+    for name, b in (('main', main), ('fix that follows links', follows)):
+        for mark in ('link', 'both'):
             with scenario(f'{name}: molt.exe is a link to the person\'s file, read-only: {mark}'):
                 keep = Path(tempfile.mkdtemp(dir=tmp)); (keep / 'chats.json').write_text('person'); install(b)
                 (APP / EXE).unlink(); os.symlink(keep / 'chats.json', APP / EXE)
