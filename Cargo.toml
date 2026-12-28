@@ -27,7 +27,8 @@ sha2 = "0.10.9"
 getrandom = "0.3"
 base64 = "0.22"
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
-jsonwebtoken = { version = "9.3.1", default-features = false }
+jsonwebtoken = { version = "12", default-features = false }
+ring = "0.17.14"
 webbrowser = { version = "1.2", optional = true }
 eframe = { optional = true, version = "0.33.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
 process-wrap = { version = "11.1", features = ["std"] }

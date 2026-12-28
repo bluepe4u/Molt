@@ -304,6 +304,8 @@ fn verify(raw: &str, client_id: &str, nonce: &str, jwks: &[u8]) -> Result<String
         key["e"].as_str().ok_or(INVALID)?,
     )
     .map_err(|_| INVALID)?;
+    // Fails only when this same provider is already installed.
+    let _ = super::rs256::PROVIDER.install_default();
     let mut validation = Validation::new(Algorithm::RS256);
     validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
     validation.set_issuer(&["https://auth.openai.com"]);
@@ -354,6 +356,119 @@ mod tests {
         );
         assert!(verify(valid, "other", "offline", keys).is_err());
         assert!(verify(valid, "oaiapp_fixture", "other", keys).is_err());
+    }
+    #[test]
+    fn a_correct_signature_does_not_excuse_a_broken_identity_rule() {
+        // Signed once with disposable RSA keys, deleted since. No real identity or credentials.
+        const RS256: &str = r#"{"alg":"RS256","kid":"fixture"}"#;
+        const GOOD: &str = r#"{"iss":"https://auth.openai.com","sub":"test-only","aud":"oaiapp_fixture","nonce":"offline","iat":1700000000,"exp":4102444800}"#;
+        let keys = br#"{"keys":[{"kty":"RSA","e":"AQAB","kid":"fixture","n":"kBhEy8pUbKw2kWu18jvvq0duV0OMO93u3pmVxJYAeNlyTD1qOIhUFzWZt-LAE2ALfZKPL9H2b4suRfFnchrssxwjoOMB7BClb7yd8lIwmHFMV5OpoblEa7JxZOHXp0RLJftNOB091MManNn--17dnwCnX32swCGQWoUptF90eW1VvMPSXc7BqERBB277wbDc-6XoXgaMeFGqf4uq55HC64pFILz4G1w74q2bhPSIwUO_AxQ8hk5hFVPYbJ0aPn9SbfpWSuZSEKNDJNmP84RELNORbRQSMDzeNwWrP3odJqK2AcMyb1v8oYNMvZEvAAM_NFrzIfwD93Nf9ioXzqnYnQ"},{"kty":"RSA","e":"AQAB","kid":"weak","n":"uyUqcDBQTloKaeI-HAZa-MareW6N1hS42iA_p7yP11yFX0Xe_HxEsos138ssHZEvqhA4L-ZGRVtlIlF4pAFLf9W2WjcHrDNu8OmivYq_XKg1fvMOFEzSVh8YDySa8LviJ8zmEpth4sY-cj2UGHei0daDxHTPDcWURvVrzw_AkAc"}]}"#;
+        // Only the first token is valid. Every other one breaks the single rule it is named after.
+        for (i, (name, header, claims, signature)) in [
+            (
+                "a past nbf",
+                RS256,
+                r#"{"iss":"https://auth.openai.com","sub":"test-only","aud":"oaiapp_fixture","nonce":"offline","iat":1700000000,"exp":4102444800,"nbf":1700000000}"#,
+                "fk20J8S9FjpMIAhGXIPOQpEqQjqKFqAa6Prt85Q-gPm9xgfI3KCkx1mYOzF8o3qSRK__4brQY44qWYKPYOnO6T63WH9NOHCkrkx7XgZZ2B0ly-gf2vWzmCtI_vAdSf7qa60y12hIzBYHrXfw6TTgt-7IEGfXdhz-eHByWRaXHZ65Z6EdHuI_pWLOC9GfyG0j6D0EwEX5pZHLhDT4Q11xGwXumpBox5pqrYAuOovNTYFqGgQ8Ex14UKO1sec7sFNkobtrjQc88WvloARoXxKDqHh6b--EKp5qBUlCz2r_pX_5g1X_4am-zOCEscQhvAJhn67xRDpqmDMbijBHeI0zeg",
+            ),
+            (
+                "a text nbf",
+                RS256,
+                r#"{"iss":"https://auth.openai.com","sub":"test-only","aud":"oaiapp_fixture","nonce":"offline","iat":1700000000,"exp":4102444800,"nbf":"4102444800"}"#,
+                "HO58P8IwpaRfUz4don5t2NAVsLe7bvRqfRzqcnK_dy9SDYcre34tI51KeSBlYEA3MLSmQF8C1IJALrS9NR8knpfXzp-PudpE3s-SLZKVMU-BTLrqdekML2MfFBo3Ygi-aT42eSxaOEtZT-ESgWaq8Cvv3fP-E-VH2a3zf_2kw8JO5skQiYEvQq1EEG1QCmbgQbkyXpt18dg2tS0GWkzrqEwHDw_gj6dAXr4GUkNnu5hBSh-xyG0BV09TBzaFMkhBB2h_XhgDv4QPGmuvNKI34-E5_BUoFMpCm8TV6HSSn3NkQ9EzgdOakFsQv6wxXVcyAnd4nCroJB1RW5UbxsE5pA",
+            ),
+            (
+                "a null nbf",
+                RS256,
+                r#"{"iss":"https://auth.openai.com","sub":"test-only","aud":"oaiapp_fixture","nonce":"offline","iat":1700000000,"exp":4102444800,"nbf":null}"#,
+                "PsbDqkGiwXa5-IEddUzwrz0DYnvmQ7Imvb8-8Aup7mwEo05D4eFhBVpc8WCspMVtb4VeJJdDmXgQV404ZgrTCpTyFNRWLo74dEiXziAsDLSVSTerWicW2C9lTfWlnK1AVd7ei0QpUJ5b6Jde97Dj7G7-d3f1Ra_zNADFqu-MRtYwDr701Phs4w1t6KeQjxp1IX6LG_ETtM4gpExLE95gLPs-xipCMuxBeQ43ExSD9vkLbZGAAxauHTpuBMDG4NbueFusmqO6XACW4u2dzx_-fURhVP7Gx8ZDrB6idzBqVPobYqORGuyg_UxixHcJvHI__mZjPhAMyZJxh358Kf5B8Q",
+            ),
+            (
+                "a future nbf",
+                RS256,
+                r#"{"iss":"https://auth.openai.com","sub":"test-only","aud":"oaiapp_fixture","nonce":"offline","iat":1700000000,"exp":4102444800,"nbf":4102444800}"#,
+                "DpO4QQoTZWMneMVQB9LVv7cWx-gd929lowB4nCTHcpqfMPrFZssV00YPqS3LUowt0f9EQiZ8PFane72baRrmL-Eu0mDJiBX-_3IW4Y1sm3IuSNiD6R67winh1jtflTMsajA-_JB45B4kra3jALCkgveCXL8tC8qsPFO3p7LsxWekoAelduuq10VE-V2zc0jxJjmSmdR80j957GuIZxBpdhXWgm_1Zv6cS_M_KUpL8pNAtrKkk-Q5OW2DL2ybvcRwG5lexue4P4R-G_CPZmsxb7UIeNpcws3VoDQtRJotdCWslvM8eFFRXpEBi6-OITNxZ3RACN8oCEaPhO5NfkvBSQ",
+            ),
+            (
+                "a text exp",
+                RS256,
+                r#"{"iss":"https://auth.openai.com","sub":"test-only","aud":"oaiapp_fixture","nonce":"offline","iat":1700000000,"exp":"4102444800"}"#,
+                "I4uoZOps_L0r4P91_As6Ls6byRKi5gCf66r8vxDPy7jgVtoMeIBzF2k_30DigOETvBrQCYoneHgik9Iocm_3f9uyrd7WRrtA8FvnUAbEBZwfRHb7opOtkFYMEF7ZbRaJO1irO5EnFjtKLZvg0J2IIx1W58TwHC53YuOfI_JiYE_9P4oxfCdCHuwAlFgrsTRmMg9nRd6VsqEbFkOLvzKaiowlui9KJONBOIbRA7sU6-skxkKteQrlGtghUufYLRMpqGGCKzXM-zrt4Y9CymdIj819QxFc5SAP4Jf9l6a0b5TokgBJVN2F8GJP9XVDHqtgRv3WiiepieLHe8K0iSq9Kw",
+            ),
+            (
+                "a wrong issuer",
+                RS256,
+                r#"{"iss":"https://auth.example.com","sub":"test-only","aud":"oaiapp_fixture","nonce":"offline","iat":1700000000,"exp":4102444800}"#,
+                "fm7yLHLU6QZq-orEjfUBje52YFekWL9w2Za3z7h5XQU1XFln2xHvB3_A_F_Hxa0omQTkbBarw255dqITcP6sHJbLuqNnILF72CBuaN_BZio82FdGps1m0KyMDIhlU71wGIrdhffF9FHCQBvfIdeWT4HtA6VH1hj_RP8iPKmmiAUfcc-Kq4Zx55NkCr292hu0AUoZjw94LEPPYX6Q56LeJH71I9lsuYeCO5BaA_W6ske2JpQAomrZOTwJnpkpNElNtVtAD2ajU6JLEgppCK_jYX47_70XoZb3Pa8ou5lgZ0MeWLBNzMOlp_zExJ0DCwBU7abjgs3-IeapEzlAevpyDA",
+            ),
+            (
+                "a numeric issuer",
+                RS256,
+                r#"{"iss":7,"sub":"test-only","aud":"oaiapp_fixture","nonce":"offline","iat":1700000000,"exp":4102444800}"#,
+                "RA_9u62NN2vUsnb6LuTCOC_tG2mbwsElVN9iLy4EKxG19fU9-iACDNOu7ovjFJvskLJe0MN8mjZ7Kl2YVEu6UjosdeOhxzyiK5TD4GtMb5G7LPG4W_46Uk1Hoq7Uca5BBOOZG2v_QYbqpa4McJKKjRCxpDfGJWwDM9xDYJ0l63akTO7caJ6xoNZbnaVvtt-WTbzSEgsNAsjJNXYD1VF5e_vYOAfP-29Iyo0NQ29xkxelsxQKi_0ahqWThIN-b_TEYg0kirM1KVCaymbjVHb-O4XxA9VmMhTYzZSLfKOF2bBORRIWEVl9hId9UkOXpjgTSKLR3oI2l2LFYHzHP9s_Ag",
+            ),
+            (
+                "a numeric subject",
+                RS256,
+                r#"{"iss":"https://auth.openai.com","sub":7,"aud":"oaiapp_fixture","nonce":"offline","iat":1700000000,"exp":4102444800}"#,
+                "gV57d85Wf-dqLTl5qD_NcqAf2PNiIeQNm5AqHWzNMlnlf5sJaRKf9SXKtLP-bD-c9fZP-WA89sklNJpBvuwXl3qhB-Fm5FW1YtywLqMxIaPJc3-cZHL6TrzE99gnxDTYmZpCFB3YwMgO_bzIPSAqB3Wqfh9fRy8-TDOgORlYSGAnXA3YQAXdy_wXofAI2-zCGW2avTD7CPEbXtEk-qLzzd2DGV0ZG0f9rXRuLq5Lf7_q0Ompz-PL_R5WBlGMOs9hOxc4g_euX9DBAyzmofu-4auszR3OaHCOH5uHTfsTAK9puhrABYnGPBNMgDTV8nEgbis2KF3pLvPOCK3MUyTjIg",
+            ),
+            (
+                "an empty subject",
+                RS256,
+                r#"{"iss":"https://auth.openai.com","sub":" ","aud":"oaiapp_fixture","nonce":"offline","iat":1700000000,"exp":4102444800}"#,
+                "glN7MC4ey1AbsNTV1te5mUhv1oQhI-asTLrAP1R2M1G7nn1D-T5t8wQQSscwNojlp-p_8vZvUhh0xHAd0RQ7_Y7vxODuwYepMCZXLYA6I4kHdEOeGHsLUHwP0pqw25HXX5HGMp4BB049TRFtYRJhG-11lHhFaVT4epu7bz9vfMSABSQsgW9NgaOQYpkmr4mIObNIzGaIG8yaOAMU4MnJn1AYiW7nriSKVp6h4vce9WkYmWct7ZbRiIOyHc1nH0NhxH2rqmnKtNB90R7GL5RhXFh8p-DV0hxenh7zCiC45YfZvMNwdupd_KXFZ1nfVAfYQLUQGNky7HRuCbuLpB6gJQ",
+            ),
+            (
+                "a second audience",
+                RS256,
+                r#"{"iss":"https://auth.openai.com","sub":"test-only","aud":["oaiapp_fixture","other"],"nonce":"offline","iat":1700000000,"exp":4102444800}"#,
+                "ExS-vvadRqDcVto0BZgQAge-a8pFfFrYumweo8kqF903SwbqMedwc4BfvyPNzhXC80We59JE5veTEg54zMErD3FY36GPOtyxOAWzdGxFQFGR7N7n2KOuezVuoaYKJeY7DwF0MYa9eoE0ZGUk5VuW8B1P-187w1nFBGb7y5hiBLC-wtH79D2QN0S07gqAFUDmmxYuSORjEA-vsOAc9Fwx-aEUBXOX_Xuk5O6dpPlraZRI-6Q4jF0iLHK5GfSynty_DE6sAmDhlMLf3Eq4EPI8IDMejLtHydJev81uRw7FhlTYmv44KSrafC1JsF1oZPPkvC_RbVTb2Bq8AXeESpISgQ",
+            ),
+            (
+                "another authorized party",
+                RS256,
+                r#"{"iss":"https://auth.openai.com","sub":"test-only","aud":"oaiapp_fixture","nonce":"offline","iat":1700000000,"exp":4102444800,"azp":"other"}"#,
+                "ZqpcGdzqWc91hWfphH4yEl5zX6dF_J-UY0RwGE4DAOF9Txn7X3Gofkcb0FxFrqmJD6luZHZLQs9j0yRZ4beZm4s2bzLbIWOW9fpocRemmeEbd51NGsRqEWu82gMg_fz55w6BxualXylEeuMxDd4lCU0wibfoAW9XnLwebtiXFqAEwzT-TaI2yh1mGlFyTmQR6gG4nE0PW149VCENGHoMyCBsxcNqkooHtUH2E3dhGfZa41iV0h5QfxypmXMlU044m-rZCXAfBOqdUBvRAK9cUTVttMnAAPNqnBBpgMGHlFLAilBz8rxQmF34-5-wR7tZ3BYJ2QjNhddF3M_gVPADvg",
+            ),
+            (
+                "a future iat",
+                RS256,
+                r#"{"iss":"https://auth.openai.com","sub":"test-only","aud":"oaiapp_fixture","nonce":"offline","iat":4102444800,"exp":4102444800}"#,
+                "RLTnaTUl7v0oTTahKmpdb1VoALQcmisVlTbIvfX9IXl2ncSgK3rUiEveljcotNn8VBNXBiOg4Et9c8dX9mGOoRawUED22fgIdJ5Zj1OPiyOXCLz5GgN3JN1lSx8h6nfm1JuQXb6dJZZ2ov7LY6rX0uoufeMgP8FhBCtrsp9mB2mn7x_sgrD36SsSLBJvX3v9NcWB-5hkPl7ELk3z1O2u14fAKNEr_GMvAruo-xMgxkSVsfWM9BlhyLLYgPQIhX9lUpPdH67QGGDSlO0pBNOxnAFFFSmL6DQlZKlByA3rt6ThSseIYOt_lLPowbzPqMUssWeCOwlkHEEqnuAqG9LroA",
+            ),
+            (
+                "an unknown critical header",
+                r#"{"alg":"RS256","kid":"fixture","crit":["other"],"other":1}"#,
+                GOOD,
+                "K6jmyodSc-NmmeICWt6_SmCioXv0i868emQG3IJGZvWoyWn5ykmISf8Oj4ARo6YvqVgi4jlbzFRPxI_4VKuhygRZMpfKIiF2cWyMh1lD2WjJ71tFEeP_o-iCqwJ5p8XQ1sLSD1jSFODNHNlmcwgh_oOq0ApXFcAmrExYiiFKT2voVCwKrd3b7C_a0zQKXqMGLUiw5pvgQr2F1c0SoJsIUADyNUN2foTvK2GPKUxfdG_LaNcQQ91ZMhl-Q-jC-L1O9-A17wmp7nb8FIsff-hqayWnf91-0rBDtQaMICdQaLAsFgEdfccXaMC8b7JH4GiGRRG0F5SSw6NcKGoBmdF2QQ",
+            ),
+            (
+                "RS384",
+                r#"{"alg":"RS384","kid":"fixture"}"#,
+                GOOD,
+                "Lh0IhJb8y6UQhNNDqZlTCdCrh-iyE27fA7pTY0T83iHmFaWTIYs730hgSRivQ3yqS1DnCK-KDTiwFbwU-qGg6lIQSdWExy1pfXcWpXq96-5tTfGJFBFG0RIDH9O14IFDm2z4LZBkkoHvvnjJyQFKfEM_KfMD6omDFSSxsAS2uCLresrq9ICCaq_kxnBuVGPOITO9pAk_2Vo6xRROx6NBm7xIn4EvChn02Pydhj2462Q82YclEz06Oh2QC-XN3ubhN4OnGjoJkxYiGKEXysjgRrTMQjM2iJxfZhz0cPjoYz7e4LEyq6EfOzkUtiF5WWrFGytvwCitlbAJEnshsKI8cQ",
+            ),
+            (
+                "HS256 keyed with the public modulus",
+                r#"{"alg":"HS256","kid":"fixture"}"#,
+                GOOD,
+                "9UXgrbmbpOt66EjA_pm0-YUR1SZB2G0rR9wVQFk--0Y",
+            ),
+            (
+                "a 1024-bit key",
+                r#"{"alg":"RS256","kid":"weak"}"#,
+                GOOD,
+                "KKovortTPtGz5SVyhEKtwMN0vuMDfRVRbqn9GmbZzJXCTp17u8PAzErhTuDVRmoRCk4laHuykSmdt56Skhb9R3RB81IIXOYIUD0EfqawIweg4o68WHdWJrG2NMGXUjkeJsStxwG-fZTDUA5qpQkdKfPHFOcA76rrs0r5bDXmL5E",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let token = format!("{}.{}.{signature}", B64.encode(header), B64.encode(claims));
+            let result = verify(&token, "oaiapp_fixture", "offline", keys);
+            assert_eq!(result.is_ok(), i == 0, "{name}: {result:?}");
+        }
     }
     #[test]
     fn registration_uses_fresh_pkce_state_and_nonce_and_rejects_misbinding() {

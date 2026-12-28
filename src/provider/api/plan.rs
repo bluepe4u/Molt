@@ -5,6 +5,7 @@ use reqwest::{Client, RequestBuilder, header::HeaderValue};
 use std::sync::atomic::Ordering;
 use zeroize::{Zeroize, Zeroizing};
 mod login;
+mod rs256;
 mod vault;
 
 const RESOURCE: &str = "https://api.openai.com/v1";
