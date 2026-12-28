@@ -7,9 +7,9 @@ import shell from '../assets/loop-3.png?url&inline';
 const { repo } = Astro.props;
 const upstream = 'https://github.com/microsoft/FreeHand/tree/f0e2395f46d07c3b55b51c285fd200db9df9979c';
 const steps = [
-  [task, 'Your task', 'Molt sends your request to the model along with its working context, a description of the runtime and a usage meter.', 'explore', 'Explore a sample retry fix'],
+  [task, 'Your task', 'Molt sends your request to the model along with its working context, a description of the runtime, a usage meter and, by default, the project’s AGENTS.md if there is one.', 'explore', 'Explore a sample retry fix'],
   [model, 'Model', 'The model can answer or propose a script. For example, it can drop old test logs from its context without deleting them from your chat.', 'context', 'Try a context edit'],
-  [review, 'Your review', 'Check the exact script, folder, shell and time limit. Even an identical script needs a new decision.', 'repeat', 'Review the same test twice'],
+  [review, 'Your review', 'By default, you check the exact script, folder, shell and time limit, even for a repeat. In Auto a separate reviewer decides. In Full access scripts run without review.', 'repeat', 'Review the same test twice'],
   [shell, 'One shell', 'Molt runs the approved script and returns its output and exit status to the model. The model can then answer or propose another script.', 'explore', 'Follow the Git output'],
 ];
 ---
@@ -17,7 +17,7 @@ const steps = [
   <div class="wrap">
     <p class="label">Architecture</p>
     <h2>How the loop works.</h2>
-    <p class="lead">Freehand and Molt give the model one shell tool. It can inspect code, run tests and even edit its own working context. Molt asks before each script.</p>
+    <p class="lead">Freehand and Molt give the model one shell tool. It can inspect code, run tests and even edit its own working context. By default, Molt asks you before each script. For a single chat, you can opt in to a separate reviewer or to no review.</p>
     <div class="loop" role="group" aria-label="Explore the steps in Molt’s agent loop">
       {steps.map(([icon, name], i) => (
         <button aria-label={name} aria-pressed={i === 0 ? 'true' : 'false'} aria-controls={`detail-${i}`}>
@@ -35,7 +35,7 @@ const steps = [
       <tbody>
         <tr><th scope="row">Agent runtime</th><td>Python</td><td>Rust</td></tr>
         <tr><th scope="row">Desktop</th><td>Electron</td><td>Native Rust</td></tr>
-        <tr><th scope="row">Shell scripts</th><td>No approval prompt</td><td>Review each script</td></tr>
+        <tr><th scope="row">Shell scripts</th><td>No approval prompt</td><td>Review each script by default</td></tr>
       </tbody>
     </table>
     <p class="source">Based on <a href={upstream}>Freehand f0e2395</a> and <a href={`${repo}/blob/main/docs/implementation.md`}>Molt’s implementation notes</a>.</p>

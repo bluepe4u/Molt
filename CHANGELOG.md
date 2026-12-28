@@ -125,6 +125,7 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 ### Project website
 
+- Setup steps and approval wording match this version: ChatGPT connects without the Codex CLI, **Open folder…** starts your first project, and reviewing every script is described as the default rather than the only mode.
 - Browser tabs and new home-screen shortcuts now request the current Pip icon even when an older version is cached.
 - Updated coastal artwork and Captain Pip now load on a normal revisit, even if earlier scenes are cached. Pip and the laptop sit on a wider, sunlit rock beside an uneven ridge of coastal boulders.
 - Pip waves once from the seaside when you open the homepage. With reduced motion enabled, Pip stays at the keyboard. The seaside illustrations have new pine-covered headlands, and Pip wears a skipper’s cap at the helm in the footer.
