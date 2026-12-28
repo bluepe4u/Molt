@@ -64,12 +64,18 @@ EXPRESSIONS = {
     'Zlib OR Apache-2.0 OR MIT',
 }
 
+# Glutin generates bindings from these registry inputs during the build.
+BINDING_INPUTS = {'gl_generator', 'khronos_api'}
+KHRONOS_XML = {'api/xml/gl.xml', 'api/xml/glx.xml', 'api/xml/wgl.xml', 'api_egl/api/egl.xml'}
+
 # These must survive even when the crate itself still has a license.
 BUNDLED = {
     'epaint_default_fonts': {
         'fonts/Hack-Regular.txt', 'fonts/OFL.txt', 'fonts/UFL.txt',
         'fonts/emoji-icon-font-mit-license.txt',
     },
+    'khronos_api': KHRONOS_XML,
+    'security-framework': {'THIRD_PARTY'},
     'libdbus-sys': {'vendor/dbus/COPYING', 'vendor/dbus/AUTHORS'},
     'ring': {
         'LICENSE-BoringSSL', 'LICENSE-other-bits', 'third_party/fiat/LICENSE',
@@ -82,13 +88,27 @@ BUNDLED = {
 }
 
 LICENSE = re.compile(r'(?:(?:un)?licen[cs]e|copying)(?:[-._].*)?$', re.I)
-NOTICE = re.compile(r'(?:notices?|copyright|authors|attribution)(?:[-._].*)?$', re.I)
-# ring points to file headers for individual terms, as does vendored libdbus.
-HEADER = re.compile(r'/\*.*?\*/|(?:^(?://|[#@](?= |$))[^\n]*\n)+', re.M | re.S)
+NOTICE = re.compile(r'(?:notices?|copyright|authors|attribution|third[-_ .]?party)(?:[-._].*)?$', re.I)
+SOURCE = {'.rs', '.c', '.h', '.cc', '.cpp', '.cxx', '.hpp', '.m', '.mm', '.s', '.asm',
+          '.inc', '.pl', '.py', '.sh', '.js', '.java', '.glsl', '.wgsl'}
+# Keep adjacent Rust doc comments separate from a // license header.
+HEADER = re.compile(r'/\*.*?\*/|(?:^[ \t]*//[!/][^\n]*(?:\n|$))+|'
+                    r'(?:^[ \t]*(?://(?![!/])|[#@](?= |$))[^\n]*(?:\n|$))+', re.M | re.S)
+# W3C attributions and short notices are separate comments beside the grant.
+TERMS = re.compile(r'\b(?:permission|redistribution|granted|permitted|w3c short notice|'
+                   r'licensed under the apache license|may be used under the terms)\b', re.I)
 
 
 def cargo(*args):
     return sp.check_output(['cargo', *args, '--locked'], cwd=ROOT, encoding='utf-8')
+
+
+def target_tree(target, edges):
+    tree = cargo('tree', '--offline', '--color', 'never', '--target', target, '-e', edges,
+                 '--prefix', 'none', '--format', '{p}')
+    for line in tree.splitlines()[1:]:  # skip Molt itself
+        name, version, *_ = line.split()
+        yield name, f"{name} {version.removeprefix('v')}"
 
 
 def dependencies():
@@ -103,14 +123,10 @@ def dependencies():
         packages[key] = p
     selected = set()
     for target in sorted(TARGETS):
-        tree = cargo('tree', '--offline', '--color', 'never', '--target', target, '-e', 'normal',
-                     '--prefix', 'none', '--format', '{p}')
-        crates = set()
-        for line in tree.splitlines()[1:]:  # skip Molt itself
-            name, version, *_ = line.split()
-            crates.add(f"{name} {version.removeprefix('v')}")
+        crates = {key for _, key in target_tree(target, 'normal')}
         if not crates:
             raise ValueError(f'{target}: empty Cargo dependency tree')
+        crates.update(key for name, key in target_tree(target, 'normal,build') if name in BINDING_INPUTS)
         print(f'{target}: {len(crates)} crates')
         selected.update(crates)
     print(f'All targets: {len(selected)} distinct crates')
@@ -168,7 +184,7 @@ def indexed_texts(directory, packages):
                 raise ValueError(f'{crate}: duplicate index entry')
             revision = cargo_revision(crate, packages[crate])
             source = entry['source']
-            repository = packages[crate]['repository'].split('/tree/')[0]
+            repository = packages[crate]['repository'].split('/tree/')[0].rstrip('/')
             prefix = f'{repository}/blob/{revision}'
             if not (source + '/').startswith(prefix + '/'):
                 raise ValueError(f'{crate}: index source does not match Cargo revision')
@@ -185,6 +201,25 @@ def indexed_texts(directory, packages):
     return index
 
 
+def khronos_notice(path):
+    # EGL uses an XML comment, the other registries use <comment> elements.
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    registry = ET.parse(path, parser).getroot()
+    return '\n\n'.join(node.text for node in registry
+                       if node.tag in (ET.Comment, 'comment') and node.text
+                       and 'copyright' in node.text.lower() and TERMS.search(node.text))
+
+
+def source_notices(path, keep_all):
+    data = path.read_bytes()
+    if b'copyright' not in data.lower() and b'\xc2\xa9' not in data:
+        return
+    for match in HEADER.finditer(decode(data)):
+        block = match[0]
+        if ('copyright' in block.lower() or '©' in block) and (keep_all or TERMS.search(block)):
+            yield block
+
+
 def crate_texts(package):
     root = Path(package['manifest_path']).parent
     required = BUNDLED.get(package['name'], set())
@@ -193,23 +228,23 @@ def crate_texts(package):
         if not path.is_file():
             continue
         name = path.relative_to(root).as_posix()
-        if (name in required or name == package.get('license_file')
-                or path.parent.name.upper() == 'LICENSES'
-                or (LICENSE.fullmatch(path.name) and path.suffix != '.rs')
-                or NOTICE.fullmatch(path.name) or path.name.endswith('_LICENSE')):
+        if package['name'] == 'khronos_api' and name in KHRONOS_XML:
+            files[name] = khronos_notice(path)
+        elif (name in required or name == package.get('license_file')
+              or path.parent.name.upper() == 'LICENSES'
+              or (LICENSE.fullmatch(path.name) and path.suffix != '.rs')
+              or NOTICE.fullmatch(path.name) or path.name.endswith('_LICENSE')):
             files[name] = decode(path.read_bytes())
         elif package['name'].startswith('wayland-') and path.suffix == '.xml':
             # Protocol bindings are generated from XML with its own terms.
             for i, element in enumerate(ET.parse(path).findall('copyright'), 1):
                 if element.text:
                     files[f'{name} (copyright {i})'] = element.text
-        elif ((package['name'] == 'ring' and path.suffix in {'.c', '.h', '.rs', '.S', '.pl'})
-              or (package['name'] == 'libdbus-sys' and name.startswith('vendor/dbus/dbus/')
-                  and path.suffix in {'.c', '.h'})):
-            # dbus-hash.c, for example, has a separate Tcl notice later on.
-            blocks = HEADER.finditer(decode(path.read_bytes()))
-            copyrights = (m[0] for m in blocks if 'copyright' in m[0].lower())
-            for i, block in enumerate(copyrights, 1):
+        elif path.suffix.lower() in SOURCE:
+            # ring and vendored D-Bus also rely on short copyright-only headers.
+            keep_all = package['name'] == 'ring' or (package['name'] == 'libdbus-sys'
+                                                     and name.startswith('vendor/dbus/dbus/'))
+            for i, block in enumerate(source_notices(path, keep_all), 1):
                 files[f'{name} (notice {i})'] = block
     return files
 
@@ -229,7 +264,9 @@ def collect(packages, directory):
         if missing:
             errors.append(f'{crate}: missing bundled text {", ".join(sorted(missing))}')
         # Neither nested font terms nor a NOTICE alone covers the crate.
-        local_license = any(('/' not in name and LICENSE.fullmatch(name)) or name == package.get('license_file')
+        root = Path(package['manifest_path']).parent
+        local_license = any(name == package.get('license_file')
+                            or ('/' not in name and LICENSE.fullmatch(name) and (root / name).is_file())
                             for name in files)
         stored, notice_only = index.get(crate, ({}, False))
         stored_license = not notice_only and any(LICENSE.fullmatch(Path(f).name) for f in stored)
@@ -301,7 +338,8 @@ def generate():
     rust = sp.check_output(['rustc', '--version'], encoding='utf-8').strip()
     library = rust_notices(Path(sysroot) / 'share/doc/rust', texts)
     return render([
-        'Locked normal dependencies across all desktop targets, including procedural macros.\n'
+        'Locked desktop dependencies, including procedural macros and the gl_generator and khronos_api build inputs.\n'
+        'Source notices can cover optional features and files outside the final executables.\n'
         'Crate and version | License expression | Project\n' + '\n'.join(crates),
         f'Rust standard library | {rust} | https://github.com/rust-lang/rust\n'
         'The toolchain inventory below also covers other targets and build dependencies.',
@@ -311,8 +349,17 @@ def generate():
 
 def check(path, expected):
     # Git may check out text files with CRLF on Windows.
-    if not path.is_file() or path.read_bytes().replace(b'\r\n', b'\n') != expected:
-        raise ValueError(f'{path.name} missing or stale. Run python3 scripts/notices.py')
+    actual = path.read_bytes().replace(b'\r\n', b'\n') if path.is_file() else b''
+    if actual and actual == expected:
+        return
+    toolchain = re.compile(rb'^Rust standard library \| (rustc [^|\n]+) \|', re.M)
+    committed, active = toolchain.search(actual), toolchain.search(expected)
+    if committed and active and committed[1] != active[1]:
+        raise ValueError(f'{path.name} was generated with {committed[1].decode()}. '
+                         f'The active compiler is {active[1].decode()}. '
+                         'Switch to the recorded compiler and retry. Only run python3 scripts/notices.py '
+                         'with a new toolchain for an intentional Rust update.')
+    raise ValueError(f'{path.name} missing or stale. Run python3 scripts/notices.py')
 
 
 def main():

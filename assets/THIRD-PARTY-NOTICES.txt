@@ -1,6 +1,7 @@
 Molt third-party notices
 
-Locked normal dependencies across all desktop targets, including procedural macros.
+Locked desktop dependencies, including procedural macros and the gl_generator and khronos_api build inputs.
+Source notices can cover optional features and files outside the final executables.
 Crate and version | License expression | Project
 ab_glyph 0.2.33 | Apache-2.0 | https://github.com/alexheretic/ab-glyph
 ab_glyph_rasterizer 0.1.10 | Apache-2.0 | https://github.com/alexheretic/ab-glyph
@@ -119,6 +120,7 @@ gethostname 1.1.0 | Apache-2.0 | https://codeberg.org/swsnr/gethostname.rs.git
 getrandom 0.2.17 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom
 getrandom 0.3.4 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom
 getrandom 0.4.4 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom
+gl_generator 0.14.0 | Apache-2.0 | https://github.com/brendanzab/gl-rs/
 glow 0.16.0 | MIT OR Apache-2.0 OR Zlib | https://github.com/grovesNL/glow
 glutin 0.32.3 | Apache-2.0 | https://github.com/rust-windowing/glutin
 glutin-winit 0.5.0 | MIT | https://github.com/rust-windowing/glutin
@@ -154,6 +156,7 @@ ipnet 2.12.3 | MIT OR Apache-2.0 | https://github.com/krisprice/ipnet
 itoa 1.0.19 | MIT OR Apache-2.0 | https://github.com/dtolnay/itoa
 jsonwebtoken 9.3.1 | MIT | https://github.com/Keats/jsonwebtoken
 keyring 3.6.3 | MIT OR Apache-2.0 | https://github.com/hwchen/keyring-rs.git
+khronos_api 3.1.0 | Apache-2.0 | https://github.com/brendanzab/gl-rs/
 lazy_static 1.5.1 | MIT OR Apache-2.0 | https://github.com/rust-lang-nursery/lazy-static.rs
 libc 0.2.191 | MIT OR Apache-2.0 | https://github.com/rust-lang/libc
 libdbus-sys 0.2.7 | Apache-2.0/MIT | https://github.com/diwic/dbus-rs
@@ -4205,6 +4208,8 @@ Rust standard library | 📦 encode_unicode-1.0.0 | AUTHORS.md
 ========================================================================
 Rust standard library | 📦 encode_unicode-1.0.0 | LICENSE-APACHE
 as-raw-xcb-connection 1.0.1 | LICENSE-APACHE
+gl_generator 0.14.0 | https://github.com/brendanzab/gl-rs/blob/ea503e8d5fb6d73c6030e6191ce738cd3bf3433e/LICENSE
+khronos_api 3.1.0 | https://github.com/brendanzab/gl-rs/blob/f150967b1c44ae888e6676f93f639ebc82771bdc/LICENSE
 nohash-hasher 0.2.0 | LICENSE-APACHE
 static_assertions 1.1.0 | LICENSE-APACHE
 utf8_iter 1.1.0 | LICENSE-APACHE
@@ -10701,6 +10706,29 @@ owned_ttf_parser 0.25.3 | LICENSE
 
 
 ========================================================================
+ab_glyph_rasterizer 0.1.10 | src/raster.rs (notice 1)
+
+// Forked/repurposed from `font-rs` code: https://github.com/raphlinus/font-rs
+// Copyright 2015 Google Inc. All rights reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Modifications copyright (C) 2020 Alex Butler
+//
+// Cubic bezier drawing adapted from stb_truetype: https://github.com/nothings/stb
+
+
+========================================================================
 accesskit 0.21.1 | https://github.com/AccessKit/accesskit/blob/0b6901a8c8e6fb1cb5a2dc7c19dc7bee1cc5ad09/AUTHORS
 accesskit_atspi_common 0.14.2 | https://github.com/AccessKit/accesskit/blob/5801c4a49ff9b2c9ec3f77b3c31272d0da4c5cd3/AUTHORS
 accesskit_consumer 0.31.0 | https://github.com/AccessKit/accesskit/blob/5801c4a49ff9b2c9ec3f77b3c31272d0da4c5cd3/AUTHORS
@@ -10756,6 +10784,127 @@ accesskit_winit 0.29.2 | https://github.com/AccessKit/accesskit/blob/5801c4a49ff
 // THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+========================================================================
+accesskit 0.21.1 | src/geometry.rs (notice 1)
+accesskit_atspi_common 0.14.2 | src/callback.rs (notice 1)
+accesskit_atspi_common 0.14.2 | src/context.rs (notice 1)
+accesskit_atspi_common 0.14.2 | src/filters.rs (notice 1)
+accesskit_consumer 0.31.0 | src/filters.rs (notice 1)
+accesskit_macos 0.22.2 | src/filters.rs (notice 1)
+accesskit_macos 0.22.2 | src/patch.rs (notice 1)
+accesskit_unix 0.17.2 | src/context.rs (notice 1)
+accesskit_windows 0.29.2 | src/context.rs (notice 1)
+accesskit_windows 0.29.2 | src/filters.rs (notice 1)
+
+// Copyright 2023 The AccessKit Authors. All rights reserved.
+// Licensed under the Apache License, Version 2.0 (found in
+// the LICENSE-APACHE file) or the MIT license (found in
+// the LICENSE-MIT file), at your option.
+
+
+========================================================================
+accesskit 0.21.1 | src/geometry.rs (notice 2)
+
+// Derived from kurbo.
+// Copyright 2018 The kurbo Authors.
+// Licensed under the Apache License, Version 2.0 (found in
+// the LICENSE-APACHE file) or the MIT license (found in
+// the LICENSE-MIT file), at your option.
+
+
+========================================================================
+accesskit 0.21.1 | src/lib.rs (notice 1)
+accesskit_consumer 0.31.0 | src/iterators.rs (notice 1)
+accesskit_consumer 0.31.0 | src/lib.rs (notice 1)
+accesskit_consumer 0.31.0 | src/node.rs (notice 1)
+accesskit_consumer 0.31.0 | src/tree.rs (notice 1)
+accesskit_windows 0.29.2 | src/lib.rs (notice 1)
+
+// Copyright 2021 The AccessKit Authors. All rights reserved.
+// Licensed under the Apache License, Version 2.0 (found in
+// the LICENSE-APACHE file) or the MIT license (found in
+// the LICENSE-MIT file), at your option.
+
+
+========================================================================
+accesskit_atspi_common 0.14.2 | src/action.rs (notice 1)
+accesskit_atspi_common 0.14.2 | src/adapter.rs (notice 1)
+accesskit_atspi_common 0.14.2 | src/error.rs (notice 1)
+accesskit_atspi_common 0.14.2 | src/events.rs (notice 1)
+accesskit_atspi_common 0.14.2 | src/lib.rs (notice 1)
+accesskit_atspi_common 0.14.2 | src/node.rs (notice 1)
+accesskit_atspi_common 0.14.2 | src/rect.rs (notice 1)
+accesskit_atspi_common 0.14.2 | src/util.rs (notice 1)
+accesskit_consumer 0.31.0 | src/text.rs (notice 1)
+accesskit_macos 0.22.2 | src/adapter.rs (notice 1)
+accesskit_macos 0.22.2 | src/context.rs (notice 1)
+accesskit_macos 0.22.2 | src/event.rs (notice 1)
+accesskit_macos 0.22.2 | src/lib.rs (notice 1)
+accesskit_macos 0.22.2 | src/node.rs (notice 1)
+accesskit_macos 0.22.2 | src/subclass.rs (notice 1)
+accesskit_macos 0.22.2 | src/util.rs (notice 1)
+accesskit_unix 0.17.2 | src/adapter.rs (notice 1)
+accesskit_unix 0.17.2 | src/atspi/bus.rs (notice 1)
+accesskit_unix 0.17.2 | src/atspi/interfaces/accessible.rs (notice 1)
+accesskit_unix 0.17.2 | src/atspi/interfaces/action.rs (notice 1)
+accesskit_unix 0.17.2 | src/atspi/interfaces/application.rs (notice 1)
+accesskit_unix 0.17.2 | src/atspi/interfaces/component.rs (notice 1)
+accesskit_unix 0.17.2 | src/atspi/interfaces/mod.rs (notice 1)
+accesskit_unix 0.17.2 | src/atspi/interfaces/value.rs (notice 1)
+accesskit_unix 0.17.2 | src/atspi/mod.rs (notice 1)
+accesskit_unix 0.17.2 | src/atspi/object_address.rs (notice 1)
+accesskit_unix 0.17.2 | src/atspi/object_id.rs (notice 1)
+accesskit_unix 0.17.2 | src/lib.rs (notice 1)
+accesskit_unix 0.17.2 | src/util.rs (notice 1)
+accesskit_windows 0.29.2 | src/adapter.rs (notice 1)
+accesskit_windows 0.29.2 | src/node.rs (notice 1)
+accesskit_windows 0.29.2 | src/subclass.rs (notice 1)
+accesskit_windows 0.29.2 | src/tests/mod.rs (notice 1)
+accesskit_windows 0.29.2 | src/tests/simple.rs (notice 1)
+accesskit_windows 0.29.2 | src/tests/subclassed.rs (notice 1)
+accesskit_windows 0.29.2 | src/text.rs (notice 1)
+accesskit_windows 0.29.2 | src/util.rs (notice 1)
+
+// Copyright 2022 The AccessKit Authors. All rights reserved.
+// Licensed under the Apache License, Version 2.0 (found in
+// the LICENSE-APACHE file) or the MIT license (found in
+// the LICENSE-MIT file), at your option.
+
+
+========================================================================
+accesskit_atspi_common 0.14.2 | src/simplified.rs (notice 1)
+accesskit_unix 0.17.2 | src/atspi/interfaces/selection.rs (notice 1)
+accesskit_unix 0.17.2 | src/atspi/interfaces/text.rs (notice 1)
+accesskit_unix 0.17.2 | src/executor.rs (notice 1)
+accesskit_windows 0.29.2 | src/window_handle.rs (notice 1)
+
+// Copyright 2024 The AccessKit Authors. All rights reserved.
+// Licensed under the Apache License, Version 2.0 (found in
+// the LICENSE-APACHE file) or the MIT license (found in
+// the LICENSE-MIT file), at your option.
+
+
+========================================================================
+accesskit_winit 0.29.2 | src/lib.rs (notice 1)
+accesskit_winit 0.29.2 | src/platform_impl/macos.rs (notice 1)
+accesskit_winit 0.29.2 | src/platform_impl/mod.rs (notice 1)
+accesskit_winit 0.29.2 | src/platform_impl/null.rs (notice 1)
+accesskit_winit 0.29.2 | src/platform_impl/unix.rs (notice 1)
+accesskit_winit 0.29.2 | src/platform_impl/windows.rs (notice 1)
+
+// Copyright 2022 The AccessKit Authors. All rights reserved.
+// Licensed under the Apache License, Version 2.0 (found in
+// the LICENSE-APACHE file).
+
+
+========================================================================
+accesskit_winit 0.29.2 | src/platform_impl/android.rs (notice 1)
+
+// Copyright 2025 The AccessKit Authors. All rights reserved.
+// Licensed under the Apache License, Version 2.0 (found in
+// the LICENSE-APACHE file).
 
 
 ========================================================================
@@ -10872,6 +11021,22 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+
+========================================================================
+arrayvec 0.7.9 | src/char.rs (notice 1)
+
+// Copyright 2012-2016 The Rust Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution and at
+// http://rust-lang.org/COPYRIGHT.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+//
+// Original authors: alexchrichton, bluss
 
 
 ========================================================================
@@ -11726,6 +11891,22 @@ THE SOFTWARE.
 
 
 ========================================================================
+bitflags 1.3.2 | src/lib.rs (notice 1)
+bitflags 2.13.2 | src/lib.rs (notice 1)
+errno 0.3.15 | src/windows.rs (notice 1)
+
+// Copyright 2014 The Rust Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution and at
+// http://rust-lang.org/COPYRIGHT.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
 block-buffer 0.10.4 | LICENSE-MIT
 block-padding 0.3.3 | LICENSE-MIT
 
@@ -12138,6 +12319,80 @@ DEALINGS IN THE SOFTWARE.
 
 
 ========================================================================
+cgl 0.3.2 | src/cgl.rs (notice 1)
+core-foundation 0.10.1 | src/array.rs (notice 1)
+core-foundation 0.10.1 | src/attributed_string.rs (notice 1)
+core-foundation 0.10.1 | src/base.rs (notice 1)
+core-foundation 0.10.1 | src/boolean.rs (notice 1)
+core-foundation 0.10.1 | src/bundle.rs (notice 1)
+core-foundation 0.10.1 | src/data.rs (notice 1)
+core-foundation 0.10.1 | src/date.rs (notice 1)
+core-foundation 0.10.1 | src/dictionary.rs (notice 1)
+core-foundation 0.10.1 | src/filedescriptor.rs (notice 1)
+core-foundation 0.10.1 | src/lib.rs (notice 1)
+core-foundation 0.10.1 | src/number.rs (notice 1)
+core-foundation 0.10.1 | src/propertylist.rs (notice 1)
+core-foundation 0.10.1 | src/runloop.rs (notice 1)
+core-foundation 0.10.1 | src/set.rs (notice 1)
+core-foundation 0.10.1 | src/string.rs (notice 1)
+core-foundation 0.10.1 | src/timezone.rs (notice 1)
+core-foundation 0.10.1 | src/url.rs (notice 1)
+core-foundation 0.10.1 | src/uuid.rs (notice 1)
+core-foundation 0.9.4 | src/array.rs (notice 1)
+core-foundation 0.9.4 | src/attributed_string.rs (notice 1)
+core-foundation 0.9.4 | src/base.rs (notice 1)
+core-foundation 0.9.4 | src/boolean.rs (notice 1)
+core-foundation 0.9.4 | src/bundle.rs (notice 1)
+core-foundation 0.9.4 | src/data.rs (notice 1)
+core-foundation 0.9.4 | src/date.rs (notice 1)
+core-foundation 0.9.4 | src/dictionary.rs (notice 1)
+core-foundation 0.9.4 | src/filedescriptor.rs (notice 1)
+core-foundation 0.9.4 | src/lib.rs (notice 1)
+core-foundation 0.9.4 | src/number.rs (notice 1)
+core-foundation 0.9.4 | src/propertylist.rs (notice 1)
+core-foundation 0.9.4 | src/runloop.rs (notice 1)
+core-foundation 0.9.4 | src/set.rs (notice 1)
+core-foundation 0.9.4 | src/string.rs (notice 1)
+core-foundation 0.9.4 | src/timezone.rs (notice 1)
+core-foundation 0.9.4 | src/url.rs (notice 1)
+core-foundation 0.9.4 | src/uuid.rs (notice 1)
+core-foundation-sys 0.8.7 | src/attributed_string.rs (notice 1)
+core-graphics 0.23.2 | src/base.rs (notice 1)
+core-graphics 0.23.2 | src/color.rs (notice 1)
+core-graphics 0.23.2 | src/data_provider.rs (notice 1)
+core-graphics 0.23.2 | src/display.rs (notice 1)
+core-graphics 0.23.2 | src/font.rs (notice 1)
+core-graphics 0.23.2 | src/geometry.rs (notice 1)
+core-graphics 0.23.2 | src/gradient.rs (notice 1)
+core-graphics 0.23.2 | src/lib.rs (notice 1)
+core-graphics-types 0.1.3 | src/base.rs (notice 1)
+core-graphics-types 0.1.3 | src/geometry.rs (notice 1)
+core-graphics-types 0.1.3 | src/lib.rs (notice 1)
+
+// Copyright 2013 The Servo Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+cgl 0.3.2 | src/lib.rs (notice 1)
+
+// Copyright 2014 The Servo Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
 cipher 0.4.4 | LICENSE-MIT
 
 Copyright (c) 2016-2020 RustCrypto Developers
@@ -12165,6 +12420,138 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+
+========================================================================
+core-foundation 0.10.1 | src/characterset.rs (notice 1)
+core-foundation 0.9.4 | src/characterset.rs (notice 1)
+core-foundation-sys 0.8.7 | src/characterset.rs (notice 1)
+
+// Copyright 2019 The Servo Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+core-foundation 0.10.1 | src/error.rs (notice 1)
+core-foundation 0.9.4 | src/error.rs (notice 1)
+core-foundation-sys 0.8.7 | src/error.rs (notice 1)
+core-graphics 0.23.2 | src/private.rs (notice 1)
+
+// Copyright 2016 The Servo Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+core-foundation-sys 0.8.7 | src/array.rs (notice 1)
+core-foundation-sys 0.8.7 | src/base.rs (notice 1)
+core-foundation-sys 0.8.7 | src/bundle.rs (notice 1)
+core-foundation-sys 0.8.7 | src/data.rs (notice 1)
+core-foundation-sys 0.8.7 | src/date.rs (notice 1)
+core-foundation-sys 0.8.7 | src/dictionary.rs (notice 1)
+core-foundation-sys 0.8.7 | src/filedescriptor.rs (notice 1)
+core-foundation-sys 0.8.7 | src/lib.rs (notice 1)
+core-foundation-sys 0.8.7 | src/messageport.rs (notice 1)
+core-foundation-sys 0.8.7 | src/number.rs (notice 1)
+core-foundation-sys 0.8.7 | src/propertylist.rs (notice 1)
+core-foundation-sys 0.8.7 | src/runloop.rs (notice 1)
+core-foundation-sys 0.8.7 | src/set.rs (notice 1)
+core-foundation-sys 0.8.7 | src/string.rs (notice 1)
+core-foundation-sys 0.8.7 | src/timezone.rs (notice 1)
+core-foundation-sys 0.8.7 | src/url.rs (notice 1)
+core-foundation-sys 0.8.7 | src/uuid.rs (notice 1)
+
+// Copyright 2013-2015 The Servo Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+core-foundation-sys 0.8.7 | src/bag.rs (notice 1)
+core-foundation-sys 0.8.7 | src/binary_heap.rs (notice 1)
+core-foundation-sys 0.8.7 | src/bit_vector.rs (notice 1)
+core-foundation-sys 0.8.7 | src/calendar.rs (notice 1)
+core-foundation-sys 0.8.7 | src/date_formatter.rs (notice 1)
+core-foundation-sys 0.8.7 | src/file_security.rs (notice 1)
+core-foundation-sys 0.8.7 | src/locale.rs (notice 1)
+core-foundation-sys 0.8.7 | src/mach_port.rs (notice 1)
+core-foundation-sys 0.8.7 | src/notification_center.rs (notice 1)
+core-foundation-sys 0.8.7 | src/number_formatter.rs (notice 1)
+core-foundation-sys 0.8.7 | src/plugin.rs (notice 1)
+core-foundation-sys 0.8.7 | src/preferences.rs (notice 1)
+core-foundation-sys 0.8.7 | src/socket.rs (notice 1)
+core-foundation-sys 0.8.7 | src/stream.rs (notice 1)
+core-foundation-sys 0.8.7 | src/string_tokenizer.rs (notice 1)
+core-foundation-sys 0.8.7 | src/tree.rs (notice 1)
+core-foundation-sys 0.8.7 | src/url_enumerator.rs (notice 1)
+core-foundation-sys 0.8.7 | src/user_notification.rs (notice 1)
+core-foundation-sys 0.8.7 | src/xml_node.rs (notice 1)
+core-foundation-sys 0.8.7 | src/xml_parser.rs (notice 1)
+
+// Copyright 2023 The Servo Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+core-graphics 0.23.2 | src/color_space.rs (notice 1)
+core-graphics 0.23.2 | src/context.rs (notice 1)
+
+// Copyright 2015 The Servo Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+core-graphics 0.23.2 | src/path.rs (notice 1)
+
+// Copyright 2017 The Servo Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+core-graphics 0.23.2 | src/window.rs (notice 1)
+
+// Copyright 2018 The Servo Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
 
 
 ========================================================================
@@ -12476,6 +12863,88 @@ Permission is granted to anyone to use this software for any purpose, including 
 
 
 ========================================================================
+cursor-icon 1.2.0 | src/lib.rs (notice 1)
+
+// This file contains a portion of the CSS Basic User Interface Module Level 3
+// specification. In particular, the names for the cursor from the #cursor
+// section and documentation for some of the variants were taken.
+//
+// The original document is https://www.w3.org/TR/css-ui-3/#cursor.
+// Copyright © 2018 W3C® (MIT, ERCIM, Keio, Beihang)
+//
+// These documents were used under the terms of the following license. This W3C
+// license as well as the W3C short notice apply to the `CursorIcon` enum's
+// variants and documentation attached to them.
+
+
+========================================================================
+cursor-icon 1.2.0 | src/lib.rs (notice 2)
+
+// --------- BEGINNING OF W3C LICENSE
+// --------------------------------------------------------------
+//
+// License
+//
+// By obtaining and/or copying this work, you (the licensee) agree that you have
+// read, understood, and will comply with the following terms and conditions.
+//
+// Permission to copy, modify, and distribute this work, with or without
+// modification, for any purpose and without fee or royalty is hereby granted,
+// provided that you include the following on ALL copies of the work or portions
+// thereof, including modifications:
+//
+// - The full text of this NOTICE in a location viewable to users of the
+//   redistributed or derivative work.
+// - Any pre-existing intellectual property disclaimers, notices, or terms and
+//   conditions. If none exist, the W3C Software and Document Short Notice
+//   should be included.
+// - Notice of any changes or modifications, through a copyright statement on
+//   the new code or document such as "This software or document includes
+//   material copied from or derived from [title and URI of the W3C document].
+//   Copyright © [YEAR] W3C® (MIT, ERCIM, Keio, Beihang)."
+//
+// Disclaimers
+//
+// THIS WORK IS PROVIDED "AS IS," AND COPYRIGHT HOLDERS MAKE NO REPRESENTATIONS
+// OR WARRANTIES, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO, WARRANTIES
+// OF MERCHANTABILITY OR FITNESS FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF
+// THE SOFTWARE OR DOCUMENT WILL NOT INFRINGE ANY THIRD PARTY PATENTS,
+// COPYRIGHTS, TRADEMARKS OR OTHER RIGHTS.
+//
+// COPYRIGHT HOLDERS WILL NOT BE LIABLE FOR ANY DIRECT, INDIRECT, SPECIAL OR
+// CONSEQUENTIAL DAMAGES ARISING OUT OF ANY USE OF THE SOFTWARE OR DOCUMENT.
+//
+// The name and trademarks of copyright holders may NOT be used in advertising
+// or publicity pertaining to the work without specific, written prior
+// permission. Title to copyright in this work will at all times remain with
+// copyright holders.
+//
+// --------- END OF W3C LICENSE
+// --------------------------------------------------------------------
+
+
+========================================================================
+cursor-icon 1.2.0 | src/lib.rs (notice 3)
+
+// --------- BEGINNING OF W3C SHORT NOTICE
+// ---------------------------------------------------------
+//
+// winit: https://github.com/rust-windowing/cursor-icon
+//
+// Copyright © 2023 World Wide Web Consortium, (Massachusetts Institute of
+// Technology, European Research Consortium for Informatics and Mathematics,
+// Keio University, Beihang). All Rights Reserved. This work is distributed
+// under the W3C® Software License [1] in the hope that it will be useful, but
+// WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+// FITNESS FOR A PARTICULAR PURPOSE.
+//
+// [1] http://www.w3.org/Consortium/Legal/copyright-software
+//
+// --------- END OF W3C SHORT NOTICE
+// --------------------------------------------------------------
+
+
+========================================================================
 dbus 0.9.12 | LICENSE-APACHE
 libdbus-sys 0.2.7 | LICENSE-APACHE
 
@@ -12735,6 +13204,30 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+
+========================================================================
+dbus-secret-service 4.2.1 | examples/example.rs (notice 1)
+dbus-secret-service 4.2.1 | src/bus.rs (notice 1)
+dbus-secret-service 4.2.1 | src/collection.rs (notice 1)
+dbus-secret-service 4.2.1 | src/error.rs (notice 1)
+dbus-secret-service 4.2.1 | src/item.rs (notice 1)
+dbus-secret-service 4.2.1 | src/lib.rs (notice 1)
+dbus-secret-service 4.2.1 | src/prompt.rs (notice 1)
+dbus-secret-service 4.2.1 | src/proxy/collection.rs (notice 1)
+dbus-secret-service 4.2.1 | src/proxy/item.rs (notice 1)
+dbus-secret-service 4.2.1 | src/proxy/mod.rs (notice 1)
+dbus-secret-service 4.2.1 | src/proxy/prompt.rs (notice 1)
+dbus-secret-service 4.2.1 | src/proxy/service.rs (notice 1)
+dbus-secret-service 4.2.1 | src/session.rs (notice 1)
+dbus-secret-service 4.2.1 | src/ss.rs (notice 1)
+
+// Copyright 2016-2024 dbus-secret-service Contributors
+//
+// Licensed under the Apache License, Version 2.0, <LICENSE-APACHE or
+// http://apache.org/licenses/LICENSE-2.0> or the MIT license <LICENSE-MIT or
+// http://opensource.org/licenses/MIT>, at your option. This file may not be
+// copied, modified, or distributed except according to those terms.
 
 
 ========================================================================
@@ -13809,6 +14302,23 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 
 ========================================================================
+errno 0.3.15 | src/hermit.rs (notice 1)
+errno 0.3.15 | src/unix.rs (notice 1)
+errno 0.3.15 | src/wasi.rs (notice 1)
+log 0.4.35 | src/lib.rs (notice 1)
+
+// Copyright 2015 The Rust Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution and at
+// http://rust-lang.org/COPYRIGHT.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
 fax 0.2.7 | LICENSE
 
 Copyright © 2021 The pdf-rs contributers.
@@ -13879,6 +14389,20 @@ SOFTWARE.
 
 
 ========================================================================
+flate2 1.1.11 | src/bufreader.rs (notice 1)
+
+// Copyright 2013 The Rust Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution and at
+// <https://github.com/rust-lang/rust/blob/HEAD/COPYRIGHT>.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
 foreign-types 0.5.0 | LICENSE-MIT
 foreign-types-macros 0.2.4 | LICENSE-MIT
 foreign-types-shared 0.3.1 | LICENSE-MIT
@@ -13935,6 +14459,52 @@ DEALINGS IN THE SOFTWARE.
 
 
 ========================================================================
+form_urlencoded 1.2.3 | src/lib.rs (notice 1)
+percent-encoding 2.3.2 | src/ascii_set.rs (notice 1)
+percent-encoding 2.3.2 | src/lib.rs (notice 1)
+url 2.5.9 | src/host.rs (notice 1)
+url 2.5.9 | src/parser.rs (notice 1)
+
+// Copyright 2013-2016 The rust-url developers.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+futures-channel 0.3.34 | src/mpsc/queue.rs (notice 1)
+
+/* Copyright (c) 2010-2011 Dmitry Vyukov. All rights reserved.
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *
+ *    1. Redistributions of source code must retain the above copyright notice,
+ *       this list of conditions and the following disclaimer.
+ *
+ *    2. Redistributions in binary form must reproduce the above copyright
+ *       notice, this list of conditions and the following disclaimer in the
+ *       documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY DMITRY VYUKOV "AS IS" AND ANY EXPRESS OR IMPLIED
+ * WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT
+ * SHALL DMITRY VYUKOV OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+ * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+ * LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+ * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
+ * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ *
+ * The views and conclusions contained in the software and documentation are
+ * those of the authors and should not be interpreted as representing official
+ * policies, either expressed or implied, of Dmitry Vyukov.
+ */
+
+========================================================================
 generic-array 0.14.7 | LICENSE
 
 The MIT License (MIT)
@@ -13988,6 +14558,51 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+
+========================================================================
+gl_generator 0.14.0 | generators/debug_struct_gen.rs (notice 1)
+gl_generator 0.14.0 | generators/global_gen.rs (notice 1)
+gl_generator 0.14.0 | generators/mod.rs (notice 1)
+gl_generator 0.14.0 | generators/static_gen.rs (notice 1)
+gl_generator 0.14.0 | generators/static_struct_gen.rs (notice 1)
+gl_generator 0.14.0 | generators/struct_gen.rs (notice 1)
+gl_generator 0.14.0 | lib.rs (notice 1)
+gl_generator 0.14.0 | registry/parse.rs (notice 1)
+khronos_api 3.1.0 | build.rs (notice 1)
+khronos_api 3.1.0 | src/lib.rs (notice 1)
+
+// Copyright 2015 Brendan Zabarauskas and the gl-rs developers
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+
+========================================================================
+gl_generator 0.14.0 | registry/mod.rs (notice 1)
+
+// Copyright 2015-2016 Brendan Zabarauskas and the gl-rs developers
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 
 
 ========================================================================
@@ -14266,6 +14881,19 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+========================================================================
+hex 0.4.3 | src/lib.rs (notice 1)
+
+// Copyright (c) 2013-2014 The Rust Project Developers.
+// Copyright (c) 2015-2020 The rust-hex Developers.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
 
 
 ========================================================================
@@ -14965,6 +15593,23 @@ ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation a
 
 
 ========================================================================
+icu_provider 2.4.0 | src/marker.rs (notice 1)
+
+    // This code is adapted from https://github.com/rust-lang/rustc-hash,
+    // whose license text is reproduced below.
+    //
+    // Copyright 2015 The Rust Project Developers. See the COPYRIGHT
+    // file at the top-level directory of this distribution and at
+    // http://rust-lang.org/COPYRIGHT.
+    //
+    // Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+    // http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+    // <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+    // option. This file may not be copied, modified, or distributed
+    // except according to those terms.
+
+
+========================================================================
 idna 1.1.0 | LICENSE-MIT
 percent-encoding 2.3.2 | LICENSE-MIT
 url 2.5.9 | LICENSE-MIT
@@ -14997,6 +15642,64 @@ DEALINGS IN THE SOFTWARE.
 
 
 ========================================================================
+idna 1.1.0 | src/deprecated.rs (notice 1)
+idna 1.1.0 | tests/deprecated.rs (notice 1)
+idna 1.1.0 | tests/uts46.rs (notice 1)
+url 2.5.9 | tests/unit.rs (notice 1)
+url 2.5.9 | tests/wpt.rs (notice 1)
+
+// Copyright 2013-2014 The rust-url developers.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+idna 1.1.0 | src/lib.rs (notice 1)
+url 2.5.9 | src/origin.rs (notice 1)
+url 2.5.9 | src/path_segments.rs (notice 1)
+url 2.5.9 | src/quirks.rs (notice 1)
+url 2.5.9 | src/slicing.rs (notice 1)
+
+// Copyright 2016 The rust-url developers.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+idna 1.1.0 | src/punycode.rs (notice 1)
+idna 1.1.0 | tests/punycode.rs (notice 1)
+
+// Copyright 2013 The rust-url developers.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+idna 1.1.0 | src/uts46.rs (notice 1)
+idna_adapter 1.2.2 | src/lib.rs (notice 1)
+
+// Copyright The rust-url developers.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
 idna_adapter 1.2.2 | LICENSE-MIT
 
 Copyright (c) The rust-url developers
@@ -15025,6 +15728,62 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
+
+========================================================================
+image 0.25.10 | src/codecs/jpeg/transform.rs (notice 1)
+
+/*
+fdct is a Rust translation of jfdctint.c from the
+Independent JPEG Group's libjpeg version 9a
+obtained from http://www.ijg.org/files/jpegsr9a.zip
+It comes with the following conditions of distribution and use:
+
+    In plain English:
+
+    1. We don't promise that this software works.  (But if you find any bugs,
+        please let us know!)
+    2. You can use this software for whatever you want.  You don't have to pay us.
+    3. You may not pretend that you wrote this software.  If you use it in a
+       program, you must acknowledge somewhere in your documentation that
+       you've used the IJG code.
+
+    In legalese:
+
+    The authors make NO WARRANTY or representation, either express or implied,
+    with respect to this software, its quality, accuracy, merchantability, or
+    fitness for a particular purpose.  This software is provided "AS IS", and you,
+    its user, assume the entire risk as to its quality and accuracy.
+
+    This software is copyright (C) 1991-2014, Thomas G. Lane, Guido Vollbeding.
+    All Rights Reserved except as specified below.
+
+    Permission is hereby granted to use, copy, modify, and distribute this
+    software (or portions thereof) for any purpose, without fee, subject to these
+    conditions:
+    (1) If any part of the source code for this software is distributed, then this
+    README file must be included, with this copyright and no-warranty notice
+    unaltered; and any additions, deletions, or changes to the original files
+    must be clearly indicated in accompanying documentation.
+    (2) If only executable code is distributed, then the accompanying
+    documentation must state that "this software is based in part on the work of
+    the Independent JPEG Group".
+    (3) Permission for use of this software is granted only if the user accepts
+    full responsibility for any undesirable consequences; the authors accept
+    NO LIABILITY for damages of any kind.
+
+    These conditions apply to any software derived from or based on the IJG code,
+    not just to the unmodified library.  If you use our work, you ought to
+    acknowledge us.
+
+    Permission is NOT granted for the use of any IJG author's name or company name
+    in advertising or publicity relating to this software or products derived from
+    it.  This software may be referred to only as "the Independent JPEG Group's
+    software".
+
+    We specifically permit and encourage the use of this software as the basis of
+    commercial products, provided that all warranty or liability claims are
+    assumed by the product vendor.
+*/
 
 ========================================================================
 inout 0.1.4 | LICENSE-MIT
@@ -15535,6 +16294,128 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+
+========================================================================
+khronos_api 3.1.0 | api/xml/gl.xml
+
+
+Copyright (c) 2013-2018 The Khronos Group Inc.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+
+This file, gl.xml, is the OpenGL and OpenGL API Registry. The canonical
+version of the registry, together with documentation, schema, and Python
+generator scripts used to generate C header files for OpenGL and OpenGL ES,
+can always be found in the Khronos Registry at
+        https://github.com/KhronosGroup/OpenGL-Registry
+    
+
+========================================================================
+khronos_api 3.1.0 | api/xml/glx.xml
+
+
+Copyright (c) 2013-2018 The Khronos Group Inc.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+
+This file, glx.xml, is the GLX API Registry. The canonical version of the
+registry, together with documentation, schema, and Python generator scripts
+used to generate C header files for GLX, can always be found in the Khronos
+Registry at
+        https://github.com/KhronosGroup/OpenGL-Registry
+    
+
+========================================================================
+khronos_api 3.1.0 | api/xml/wgl.xml
+
+
+Copyright (c) 2013-2018 The Khronos Group Inc.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+
+This file, wgl.xml, is the WGL API Registry. The older ".spec" file
+format has been retired and will no longer be updated with new
+extensions and API versions. The canonical version of the registry,
+together with documentation, schema, and Python generator scripts used
+to generate C header files for WGL, can always be found in the Khronos
+Registry at
+        https://github.com/KhronosGroup/OpenGL-Registry
+    
+
+========================================================================
+khronos_api 3.1.0 | api_egl/api/egl.xml
+
+
+    Copyright (c) 2013-2017 The Khronos Group Inc.
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and/or associated documentation files (the
+    "Materials"), to deal in the Materials without restriction, including
+    without limitation the rights to use, copy, modify, merge, publish,
+    distribute, sublicense, and/or sell copies of the Materials, and to
+    permit persons to whom the Materials are furnished to do so, subject to
+    the following conditions:
+
+    The above copyright notice and this permission notice shall be included
+    in all copies or substantial portions of the Materials.
+
+    THE MATERIALS ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+    EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+    MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+    IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+    CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+    TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+    MATERIALS OR THE USE OR OTHER DEALINGS IN THE MATERIALS.
+    
+
+========================================================================
+lazy_static 1.5.1 | src/core_lazy.rs (notice 1)
+lazy_static 1.5.1 | src/inline_lazy.rs (notice 1)
+lazy_static 1.5.1 | src/lib.rs (notice 1)
+
+// Copyright 2016 lazy-static.rs Developers
+//
+// Licensed under the Apache License, Version 2.0, <LICENSE-APACHE or
+// https://apache.org/licenses/LICENSE-2.0> or the MIT license <LICENSE-MIT or
+// https://opensource.org/licenses/MIT>, at your option. This file may not be
+// copied, modified, or distributed except according to those terms.
 
 
 ========================================================================
@@ -17003,6 +17884,32 @@ libdbus-sys 0.2.7 | vendor/dbus/dbus/dbus-hash.h (notice 1)
 /* dbus-hash.h Generic hash table utility (internal to D-Bus implementation)
  *
  * Copyright (C) 2002  Red Hat, Inc.
+ *
+ * Licensed under the Academic Free License version 2.1
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+ *
+ */
+
+========================================================================
+libdbus-sys 0.2.7 | vendor/dbus/dbus/dbus-init-win.cpp (notice 1)
+
+/*
+ * dbus-init-win.cpp - once-per-process initialization
+ *
+ * Copyright © 2013 Intel Corporation
  *
  * Licensed under the Academic Free License version 2.1
  *
@@ -20126,6 +21033,72 @@ DEALINGS IN THE SOFTWARE.
 
 
 ========================================================================
+lock_api 0.4.14 | src/lib.rs (notice 1)
+lock_api 0.4.14 | src/mutex.rs (notice 1)
+lock_api 0.4.14 | src/remutex.rs (notice 1)
+
+// Copyright 2018 Amanieu d'Antras
+//
+// Licensed under the Apache License, Version 2.0, <LICENSE-APACHE or
+// http://apache.org/licenses/LICENSE-2.0> or the MIT license <LICENSE-MIT or
+// http://opensource.org/licenses/MIT>, at your option. This file may not be
+// copied, modified, or distributed except according to those terms.
+
+
+========================================================================
+lock_api 0.4.14 | src/rwlock.rs (notice 1)
+parking_lot 0.12.5 | src/condvar.rs (notice 1)
+parking_lot 0.12.5 | src/elision.rs (notice 1)
+parking_lot 0.12.5 | src/fair_mutex.rs (notice 1)
+parking_lot 0.12.5 | src/lib.rs (notice 1)
+parking_lot 0.12.5 | src/mutex.rs (notice 1)
+parking_lot 0.12.5 | src/once.rs (notice 1)
+parking_lot 0.12.5 | src/raw_fair_mutex.rs (notice 1)
+parking_lot 0.12.5 | src/raw_mutex.rs (notice 1)
+parking_lot 0.12.5 | src/raw_rwlock.rs (notice 1)
+parking_lot 0.12.5 | src/remutex.rs (notice 1)
+parking_lot 0.12.5 | src/rwlock.rs (notice 1)
+parking_lot 0.12.5 | src/util.rs (notice 1)
+parking_lot_core 0.9.12 | src/lib.rs (notice 1)
+parking_lot_core 0.9.12 | src/parking_lot.rs (notice 1)
+parking_lot_core 0.9.12 | src/spinwait.rs (notice 1)
+parking_lot_core 0.9.12 | src/thread_parker/generic.rs (notice 1)
+parking_lot_core 0.9.12 | src/thread_parker/linux.rs (notice 1)
+parking_lot_core 0.9.12 | src/thread_parker/redox.rs (notice 1)
+parking_lot_core 0.9.12 | src/thread_parker/sgx.rs (notice 1)
+parking_lot_core 0.9.12 | src/thread_parker/unix.rs (notice 1)
+parking_lot_core 0.9.12 | src/thread_parker/wasm.rs (notice 1)
+parking_lot_core 0.9.12 | src/thread_parker/wasm_atomic.rs (notice 1)
+parking_lot_core 0.9.12 | src/thread_parker/windows/keyed_event.rs (notice 1)
+parking_lot_core 0.9.12 | src/thread_parker/windows/mod.rs (notice 1)
+parking_lot_core 0.9.12 | src/thread_parker/windows/waitaddress.rs (notice 1)
+parking_lot_core 0.9.12 | src/util.rs (notice 1)
+parking_lot_core 0.9.12 | src/word_lock.rs (notice 1)
+
+// Copyright 2016 Amanieu d'Antras
+//
+// Licensed under the Apache License, Version 2.0, <LICENSE-APACHE or
+// http://apache.org/licenses/LICENSE-2.0> or the MIT license <LICENSE-MIT or
+// http://opensource.org/licenses/MIT>, at your option. This file may not be
+// copied, modified, or distributed except according to those terms.
+
+
+========================================================================
+log 0.4.35 | src/macros.rs (notice 1)
+scoped-tls 1.0.1 | src/lib.rs (notice 1)
+
+// Copyright 2014-2015 The Rust Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution and at
+// http://rust-lang.org/COPYRIGHT.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
 mac-usernotifications 0.3.1 | https://github.com/hoodie/mac-usernotifications/blob/5f63a95e317262761242efdde8abe1c1c4b0e819/LICENSE-MIT
 
 MIT License
@@ -20412,6 +21385,56 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
+memoffset 0.9.1 | src/lib.rs (notice 1)
+memoffset 0.9.1 | src/offset_of.rs (notice 1)
+memoffset 0.9.1 | src/span_of.rs (notice 1)
+
+// Copyright (c) 2017 Gilad Naaman
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+
+========================================================================
+memoffset 0.9.1 | src/raw_field.rs (notice 1)
+
+// Copyright (c) 2020 Gilad Naaman, Ralf Jung
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+
+========================================================================
 mio 1.2.6 | LICENSE
 
 Copyright (c) 2014 Carl Lerche and other MIO contributors
@@ -20674,6 +21697,564 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
+moxcms 0.8.2 | src/chad.rs (notice 1)
+moxcms 0.8.2 | src/cicp.rs (notice 1)
+moxcms 0.8.2 | src/conversions/gray2rgb.rs (notice 1)
+moxcms 0.8.2 | src/conversions/interpolator.rs (notice 1)
+moxcms 0.8.2 | src/conversions/lut_transforms.rs (notice 1)
+moxcms 0.8.2 | src/conversions/mod.rs (notice 1)
+moxcms 0.8.2 | src/conversions/rgb2gray.rs (notice 1)
+moxcms 0.8.2 | src/conversions/rgb2gray_extended.rs (notice 1)
+moxcms 0.8.2 | src/conversions/rgbxyz.rs (notice 1)
+moxcms 0.8.2 | src/conversions/rgbxyz_float.rs (notice 1)
+moxcms 0.8.2 | src/err.rs (notice 1)
+moxcms 0.8.2 | src/lab.rs (notice 1)
+moxcms 0.8.2 | src/lib.rs (notice 1)
+moxcms 0.8.2 | src/matrix.rs (notice 1)
+moxcms 0.8.2 | src/mlaf.rs (notice 1)
+moxcms 0.8.2 | src/nd_array.rs (notice 1)
+moxcms 0.8.2 | src/profile.rs (notice 1)
+moxcms 0.8.2 | src/transform.rs (notice 1)
+moxcms 0.8.2 | src/trc.rs (notice 1)
+
+/*
+ * // Copyright (c) Radzivon Bartoshyk 2/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+========================================================================
+moxcms 0.8.2 | src/chromaticity.rs (notice 1)
+moxcms 0.8.2 | src/conversions/katana/finalizers.rs (notice 1)
+moxcms 0.8.2 | src/xyy.rs (notice 1)
+pxfm 0.2.2 | src/bessel/alpha0.rs (notice 1)
+pxfm 0.2.2 | src/bessel/alpha1.rs (notice 1)
+pxfm 0.2.2 | src/bessel/beta0.rs (notice 1)
+pxfm 0.2.2 | src/bessel/beta1.rs (notice 1)
+pxfm 0.2.2 | src/bessel/i2.rs (notice 1)
+pxfm 0.2.2 | src/bessel/i2f.rs (notice 1)
+pxfm 0.2.2 | src/bessel/j0_coeffs_taylor.rs (notice 1)
+pxfm 0.2.2 | src/bessel/j1_coeffs_taylor.rs (notice 1)
+pxfm 0.2.2 | src/bessel/k0.rs (notice 1)
+pxfm 0.2.2 | src/bessel/k0e.rs (notice 1)
+pxfm 0.2.2 | src/bessel/k1.rs (notice 1)
+pxfm 0.2.2 | src/bessel/k1e.rs (notice 1)
+pxfm 0.2.2 | src/bessel/k2f.rs (notice 1)
+pxfm 0.2.2 | src/bessel/y0_coeffs_taylor.rs (notice 1)
+pxfm 0.2.2 | src/bessel/y1_coeffs_taylor.rs (notice 1)
+pxfm 0.2.2 | src/compound/compound_d.rs (notice 1)
+pxfm 0.2.2 | src/compound/compound_m1.rs (notice 1)
+pxfm 0.2.2 | src/compound/compound_m1f.rs (notice 1)
+pxfm 0.2.2 | src/compound/compoundf.rs (notice 1)
+pxfm 0.2.2 | src/compound/mod.rs (notice 1)
+pxfm 0.2.2 | src/compound/powm1.rs (notice 1)
+pxfm 0.2.2 | src/compound/powm1f.rs (notice 1)
+pxfm 0.2.2 | src/cosm1.rs (notice 1)
+pxfm 0.2.2 | src/cube_roots/mod.rs (notice 1)
+pxfm 0.2.2 | src/cube_roots/rcbrt.rs (notice 1)
+pxfm 0.2.2 | src/cube_roots/rcbrtf.rs (notice 1)
+pxfm 0.2.2 | src/err/inverf.rs (notice 1)
+pxfm 0.2.2 | src/err/inverfcf.rs (notice 1)
+pxfm 0.2.2 | src/err/inverff.rs (notice 1)
+pxfm 0.2.2 | src/err/rerf.rs (notice 1)
+pxfm 0.2.2 | src/err/rerf_poly.rs (notice 1)
+pxfm 0.2.2 | src/exponents/auxiliary.rs (notice 1)
+pxfm 0.2.2 | src/gamma/digamma.rs (notice 1)
+pxfm 0.2.2 | src/gamma/digammaf.rs (notice 1)
+pxfm 0.2.2 | src/gamma/lgamma.rs (notice 1)
+pxfm 0.2.2 | src/gamma/lgammaf.rs (notice 1)
+pxfm 0.2.2 | src/gamma/mod.rs (notice 1)
+pxfm 0.2.2 | src/gamma/tgamma.rs (notice 1)
+pxfm 0.2.2 | src/gamma/tgammaf.rs (notice 1)
+pxfm 0.2.2 | src/gamma/trigamma.rs (notice 1)
+pxfm 0.2.2 | src/gamma/trigammaf.rs (notice 1)
+pxfm 0.2.2 | src/logs/fast_log.rs (notice 1)
+pxfm 0.2.2 | src/logs/fast_log_dd.rs (notice 1)
+pxfm 0.2.2 | src/logs/log1pmx.rs (notice 1)
+pxfm 0.2.2 | src/logs/log1pmxf.rs (notice 1)
+pxfm 0.2.2 | src/logs/log_dd.rs (notice 1)
+pxfm 0.2.2 | src/logs/log_dd_coeffs.rs (notice 1)
+pxfm 0.2.2 | src/sin_cosf/argument_reduction.rs (notice 1)
+pxfm 0.2.2 | src/sin_cosf/argument_reduction_pi.rs (notice 1)
+pxfm 0.2.2 | src/sin_cosf/cosf.rs (notice 1)
+pxfm 0.2.2 | src/sin_cosf/cosm1f.rs (notice 1)
+pxfm 0.2.2 | src/sin_cosf/cospif.rs (notice 1)
+pxfm 0.2.2 | src/sin_cosf/cscf.rs (notice 1)
+pxfm 0.2.2 | src/sin_cosf/mod.rs (notice 1)
+pxfm 0.2.2 | src/sin_cosf/secf.rs (notice 1)
+pxfm 0.2.2 | src/sin_cosf/sincf.rs (notice 1)
+pxfm 0.2.2 | src/sin_cosf/sincosf.rs (notice 1)
+pxfm 0.2.2 | src/sin_cosf/sincosf_eval.rs (notice 1)
+pxfm 0.2.2 | src/sin_cosf/sincospif.rs (notice 1)
+pxfm 0.2.2 | src/sin_cosf/sinf.rs (notice 1)
+pxfm 0.2.2 | src/sin_cosf/sinmxf.rs (notice 1)
+pxfm 0.2.2 | src/sin_cosf/sinpif.rs (notice 1)
+pxfm 0.2.2 | src/sinmx.rs (notice 1)
+pxfm 0.2.2 | src/square_root/mod.rs (notice 1)
+pxfm 0.2.2 | src/square_root/rsqrt.rs (notice 1)
+pxfm 0.2.2 | src/square_root/rsqrtf.rs (notice 1)
+pxfm 0.2.2 | src/tangent/cotpi.rs (notice 1)
+pxfm 0.2.2 | src/tangent/cotpif.rs (notice 1)
+
+/*
+ * // Copyright (c) Radzivon Bartoshyk 8/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+========================================================================
+moxcms 0.8.2 | src/conversions/avx/interpolator.rs (notice 1)
+moxcms 0.8.2 | src/conversions/avx/interpolator_q0_15.rs (notice 1)
+moxcms 0.8.2 | src/conversions/avx/lut4_to_3.rs (notice 1)
+moxcms 0.8.2 | src/conversions/avx/lut4_to_3_q0_15.rs (notice 1)
+moxcms 0.8.2 | src/conversions/avx/mod.rs (notice 1)
+moxcms 0.8.2 | src/conversions/avx/rgb_xyz.rs (notice 1)
+moxcms 0.8.2 | src/conversions/avx/rgb_xyz_opt.rs (notice 1)
+moxcms 0.8.2 | src/conversions/avx/rgb_xyz_q2_13_opt.rs (notice 1)
+moxcms 0.8.2 | src/conversions/avx/t_lut3_to_3.rs (notice 1)
+moxcms 0.8.2 | src/conversions/avx/t_lut3_to_3_q0_15.rs (notice 1)
+moxcms 0.8.2 | src/conversions/avx512/rgb_xyz_q2_13_opt.rs (notice 1)
+moxcms 0.8.2 | src/conversions/bpc.rs (notice 1)
+moxcms 0.8.2 | src/conversions/lut3x3.rs (notice 1)
+moxcms 0.8.2 | src/conversions/lut3x4.rs (notice 1)
+moxcms 0.8.2 | src/conversions/lut4.rs (notice 1)
+moxcms 0.8.2 | src/conversions/mab.rs (notice 1)
+moxcms 0.8.2 | src/conversions/mab4x3.rs (notice 1)
+moxcms 0.8.2 | src/conversions/mba3x4.rs (notice 1)
+moxcms 0.8.2 | src/conversions/neon/interpolator.rs (notice 1)
+moxcms 0.8.2 | src/conversions/neon/interpolator_q0_15.rs (notice 1)
+moxcms 0.8.2 | src/conversions/neon/lut4_to_3.rs (notice 1)
+moxcms 0.8.2 | src/conversions/neon/lut4_to_3_q0_15.rs (notice 1)
+moxcms 0.8.2 | src/conversions/neon/mod.rs (notice 1)
+moxcms 0.8.2 | src/conversions/neon/rgb_xyz.rs (notice 1)
+moxcms 0.8.2 | src/conversions/neon/rgb_xyz_opt.rs (notice 1)
+moxcms 0.8.2 | src/conversions/neon/rgb_xyz_q1_30_opt.rs (notice 1)
+moxcms 0.8.2 | src/conversions/neon/rgb_xyz_q2_13_opt.rs (notice 1)
+moxcms 0.8.2 | src/conversions/neon/t_lut3_to_3.rs (notice 1)
+moxcms 0.8.2 | src/conversions/neon/t_lut3_to_3_q0_15.rs (notice 1)
+moxcms 0.8.2 | src/conversions/rgbxyz_fixed.rs (notice 1)
+moxcms 0.8.2 | src/conversions/sse/interpolator.rs (notice 1)
+moxcms 0.8.2 | src/conversions/sse/interpolator_q0_15.rs (notice 1)
+moxcms 0.8.2 | src/conversions/sse/lut4_to_3.rs (notice 1)
+moxcms 0.8.2 | src/conversions/sse/lut4_to_3_q0_15.rs (notice 1)
+moxcms 0.8.2 | src/conversions/sse/mod.rs (notice 1)
+moxcms 0.8.2 | src/conversions/sse/rgb_xyz.rs (notice 1)
+moxcms 0.8.2 | src/conversions/sse/rgb_xyz_opt.rs (notice 1)
+moxcms 0.8.2 | src/conversions/sse/rgb_xyz_q2_13_opt.rs (notice 1)
+moxcms 0.8.2 | src/conversions/sse/t_lut3_to_3.rs (notice 1)
+moxcms 0.8.2 | src/conversions/sse/t_lut3_to_3_q0_15.rs (notice 1)
+moxcms 0.8.2 | src/conversions/transform_lut3_to_3.rs (notice 1)
+moxcms 0.8.2 | src/conversions/transform_lut3_to_4.rs (notice 1)
+moxcms 0.8.2 | src/conversions/transform_lut4_to_3.rs (notice 1)
+moxcms 0.8.2 | src/dat.rs (notice 1)
+moxcms 0.8.2 | src/defaults.rs (notice 1)
+moxcms 0.8.2 | src/gamma.rs (notice 1)
+moxcms 0.8.2 | src/gamut.rs (notice 1)
+moxcms 0.8.2 | src/ictcp.rs (notice 1)
+moxcms 0.8.2 | src/jzazbz.rs (notice 1)
+moxcms 0.8.2 | src/jzczhz.rs (notice 1)
+moxcms 0.8.2 | src/reader.rs (notice 1)
+moxcms 0.8.2 | src/safe_math.rs (notice 1)
+moxcms 0.8.2 | src/tag.rs (notice 1)
+moxcms 0.8.2 | src/writer.rs (notice 1)
+moxcms 0.8.2 | src/yrg.rs (notice 1)
+
+/*
+ * // Copyright (c) Radzivon Bartoshyk 3/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+========================================================================
+moxcms 0.8.2 | src/conversions/avx512/mod.rs (notice 1)
+moxcms 0.8.2 | src/conversions/avx512/rgb_xyz_opt.rs (notice 1)
+
+/*
+ * // Copyright (c) Radzivon Bartoshyk 5/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+========================================================================
+moxcms 0.8.2 | src/conversions/gray2rgb_extended.rs (notice 1)
+pxfm 0.2.2 | src/bessel/f32_rounding.rs (notice 1)
+pxfm 0.2.2 | src/bessel/i0.rs (notice 1)
+pxfm 0.2.2 | src/bessel/i0e.rs (notice 1)
+pxfm 0.2.2 | src/bessel/i0ef.rs (notice 1)
+pxfm 0.2.2 | src/bessel/i0f.rs (notice 1)
+pxfm 0.2.2 | src/bessel/i1.rs (notice 1)
+pxfm 0.2.2 | src/bessel/i1e.rs (notice 1)
+pxfm 0.2.2 | src/bessel/i1ef.rs (notice 1)
+pxfm 0.2.2 | src/bessel/i1f.rs (notice 1)
+pxfm 0.2.2 | src/bessel/i_hankel.rs (notice 1)
+pxfm 0.2.2 | src/bessel/i_large.rs (notice 1)
+pxfm 0.2.2 | src/bessel/j0.rs (notice 1)
+pxfm 0.2.2 | src/bessel/j0_coeffs_remez.rs (notice 1)
+pxfm 0.2.2 | src/bessel/j0f.rs (notice 1)
+pxfm 0.2.2 | src/bessel/j0f_coeffs.rs (notice 1)
+pxfm 0.2.2 | src/bessel/j1.rs (notice 1)
+pxfm 0.2.2 | src/bessel/j1_coeffs.rs (notice 1)
+pxfm 0.2.2 | src/bessel/j1f.rs (notice 1)
+pxfm 0.2.2 | src/bessel/j1f_coeffs.rs (notice 1)
+pxfm 0.2.2 | src/bessel/jincpi.rs (notice 1)
+pxfm 0.2.2 | src/bessel/jincpif.rs (notice 1)
+pxfm 0.2.2 | src/bessel/k0ef.rs (notice 1)
+pxfm 0.2.2 | src/bessel/k0f.rs (notice 1)
+pxfm 0.2.2 | src/bessel/k1ef.rs (notice 1)
+pxfm 0.2.2 | src/bessel/k1f.rs (notice 1)
+pxfm 0.2.2 | src/bessel/mod.rs (notice 1)
+pxfm 0.2.2 | src/bessel/y0.rs (notice 1)
+pxfm 0.2.2 | src/bessel/y0_coeffs.rs (notice 1)
+pxfm 0.2.2 | src/bessel/y0f.rs (notice 1)
+pxfm 0.2.2 | src/bessel/y0f_coeffs.rs (notice 1)
+pxfm 0.2.2 | src/bessel/y1.rs (notice 1)
+pxfm 0.2.2 | src/bessel/y1_coeffs.rs (notice 1)
+pxfm 0.2.2 | src/bessel/y1f.rs (notice 1)
+pxfm 0.2.2 | src/bessel/y1f_coeffs.rs (notice 1)
+pxfm 0.2.2 | src/err/erf.rs (notice 1)
+pxfm 0.2.2 | src/err/erf_poly.rs (notice 1)
+pxfm 0.2.2 | src/err/erfc.rs (notice 1)
+pxfm 0.2.2 | src/err/erff.rs (notice 1)
+pxfm 0.2.2 | src/err/erffc.rs (notice 1)
+pxfm 0.2.2 | src/err/mod.rs (notice 1)
+pxfm 0.2.2 | src/err/rerff.rs (notice 1)
+pxfm 0.2.2 | src/exponents/exp.rs (notice 1)
+pxfm 0.2.2 | src/exponents/exp10.rs (notice 1)
+pxfm 0.2.2 | src/exponents/exp10m1.rs (notice 1)
+pxfm 0.2.2 | src/exponents/exp10m1f.rs (notice 1)
+pxfm 0.2.2 | src/exponents/exp2.rs (notice 1)
+pxfm 0.2.2 | src/exponents/exp2f.rs (notice 1)
+pxfm 0.2.2 | src/exponents/exp2m1.rs (notice 1)
+pxfm 0.2.2 | src/exponents/exp_f128.rs (notice 1)
+pxfm 0.2.2 | src/exponents/expm1.rs (notice 1)
+pxfm 0.2.2 | src/exponents/mod.rs (notice 1)
+pxfm 0.2.2 | src/hyperbolic/acoshf.rs (notice 1)
+pxfm 0.2.2 | src/hyperbolic/asinhf.rs (notice 1)
+pxfm 0.2.2 | src/hyperbolic/atanhf.rs (notice 1)
+pxfm 0.2.2 | src/hyperbolic/mod.rs (notice 1)
+pxfm 0.2.2 | src/logs/log.rs (notice 1)
+pxfm 0.2.2 | src/logs/log10.rs (notice 1)
+pxfm 0.2.2 | src/logs/log10f.rs (notice 1)
+pxfm 0.2.2 | src/logs/log10p1.rs (notice 1)
+pxfm 0.2.2 | src/logs/log10p1f.rs (notice 1)
+pxfm 0.2.2 | src/logs/log1p.rs (notice 1)
+pxfm 0.2.2 | src/logs/log1p_dd.rs (notice 1)
+pxfm 0.2.2 | src/logs/log2.rs (notice 1)
+pxfm 0.2.2 | src/logs/log2f.rs (notice 1)
+pxfm 0.2.2 | src/logs/log2p1.rs (notice 1)
+pxfm 0.2.2 | src/logs/logf.rs (notice 1)
+pxfm 0.2.2 | src/logs/mod.rs (notice 1)
+pxfm 0.2.2 | src/polyeval.rs (notice 1)
+pxfm 0.2.2 | src/pow_exec.rs (notice 1)
+pxfm 0.2.2 | src/pow_tables.rs (notice 1)
+pxfm 0.2.2 | src/powf_tables.rs (notice 1)
+pxfm 0.2.2 | src/sec.rs (notice 1)
+pxfm 0.2.2 | src/shared_eval.rs (notice 1)
+pxfm 0.2.2 | src/sin_helper.rs (notice 1)
+pxfm 0.2.2 | src/sin_table.rs (notice 1)
+pxfm 0.2.2 | src/sinc.rs (notice 1)
+pxfm 0.2.2 | src/sincos_reduce.rs (notice 1)
+pxfm 0.2.2 | src/sincos_reduce_tables.rs (notice 1)
+pxfm 0.2.2 | src/tangent/atan.rs (notice 1)
+pxfm 0.2.2 | src/tangent/atan2f.rs (notice 1)
+pxfm 0.2.2 | src/tangent/atan2pi.rs (notice 1)
+pxfm 0.2.2 | src/tangent/atanpi.rs (notice 1)
+pxfm 0.2.2 | src/tangent/cot.rs (notice 1)
+pxfm 0.2.2 | src/tangent/cotf.rs (notice 1)
+pxfm 0.2.2 | src/tangent/mod.rs (notice 1)
+pxfm 0.2.2 | src/tangent/tanpi.rs (notice 1)
+
+/*
+ * // Copyright (c) Radzivon Bartoshyk 7/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+========================================================================
+moxcms 0.8.2 | src/conversions/katana/md3x3.rs (notice 1)
+moxcms 0.8.2 | src/conversions/katana/md4x3.rs (notice 1)
+moxcms 0.8.2 | src/conversions/katana/md_3xn.rs (notice 1)
+moxcms 0.8.2 | src/conversions/katana/md_nx3.rs (notice 1)
+moxcms 0.8.2 | src/conversions/katana/md_pipeline.rs (notice 1)
+moxcms 0.8.2 | src/conversions/katana/mod.rs (notice 1)
+moxcms 0.8.2 | src/conversions/katana/pcs_stages.rs (notice 1)
+moxcms 0.8.2 | src/conversions/katana/rgb_xyz.rs (notice 1)
+moxcms 0.8.2 | src/conversions/katana/stages.rs (notice 1)
+moxcms 0.8.2 | src/conversions/katana/xyz_lab.rs (notice 1)
+moxcms 0.8.2 | src/conversions/katana/xyz_rgb.rs (notice 1)
+moxcms 0.8.2 | src/conversions/md_lut.rs (notice 1)
+moxcms 0.8.2 | src/conversions/md_luts_factory.rs (notice 1)
+moxcms 0.8.2 | src/conversions/xyz_lab.rs (notice 1)
+moxcms 0.8.2 | src/dt_ucs.rs (notice 1)
+moxcms 0.8.2 | src/helpers.rs (notice 1)
+moxcms 0.8.2 | src/lut_hint.rs (notice 1)
+moxcms 0.8.2 | src/matan/curve_shape.rs (notice 1)
+moxcms 0.8.2 | src/matan/degeneration.rs (notice 1)
+moxcms 0.8.2 | src/matan/discontinuity.rs (notice 1)
+moxcms 0.8.2 | src/matan/mod.rs (notice 1)
+moxcms 0.8.2 | src/matan/monotonic.rs (notice 1)
+moxcms 0.8.2 | src/matan/slope_limit.rs (notice 1)
+moxcms 0.8.2 | src/math/mod.rs (notice 1)
+moxcms 0.8.2 | src/srlab2.rs (notice 1)
+pxfm 0.2.2 | src/acos.rs (notice 1)
+pxfm 0.2.2 | src/acosf.rs (notice 1)
+pxfm 0.2.2 | src/acospi.rs (notice 1)
+pxfm 0.2.2 | src/acospif.rs (notice 1)
+pxfm 0.2.2 | src/asin.rs (notice 1)
+pxfm 0.2.2 | src/asin_eval_dyadic.rs (notice 1)
+pxfm 0.2.2 | src/asinf.rs (notice 1)
+pxfm 0.2.2 | src/asinpi.rs (notice 1)
+pxfm 0.2.2 | src/asinpif.rs (notice 1)
+pxfm 0.2.2 | src/bits.rs (notice 1)
+pxfm 0.2.2 | src/csc.rs (notice 1)
+pxfm 0.2.2 | src/cube_roots/cbrt.rs (notice 1)
+pxfm 0.2.2 | src/double_double.rs (notice 1)
+pxfm 0.2.2 | src/dyadic_float.rs (notice 1)
+pxfm 0.2.2 | src/exponents/exp10f.rs (notice 1)
+pxfm 0.2.2 | src/exponents/exp2m1f.rs (notice 1)
+pxfm 0.2.2 | src/exponents/expm1f.rs (notice 1)
+pxfm 0.2.2 | src/hyperbolic/coshf.rs (notice 1)
+pxfm 0.2.2 | src/hyperbolic/sinhf.rs (notice 1)
+pxfm 0.2.2 | src/hyperbolic/tanhf.rs (notice 1)
+pxfm 0.2.2 | src/lib.rs (notice 1)
+pxfm 0.2.2 | src/logs/log10p1_tables.rs (notice 1)
+pxfm 0.2.2 | src/logs/log1pf.rs (notice 1)
+pxfm 0.2.2 | src/logs/log2p1_tables.rs (notice 1)
+pxfm 0.2.2 | src/logs/log2p1f.rs (notice 1)
+pxfm 0.2.2 | src/logs/log_dyadic.rs (notice 1)
+pxfm 0.2.2 | src/logs/log_range_reduction.rs (notice 1)
+pxfm 0.2.2 | src/rounding/round.rs (notice 1)
+pxfm 0.2.2 | src/sin.rs (notice 1)
+pxfm 0.2.2 | src/sincos.rs (notice 1)
+pxfm 0.2.2 | src/sincos_dyadic.rs (notice 1)
+pxfm 0.2.2 | src/sincospi.rs (notice 1)
+pxfm 0.2.2 | src/sincospi_tables.rs (notice 1)
+pxfm 0.2.2 | src/tangent/atan2.rs (notice 1)
+pxfm 0.2.2 | src/tangent/atan2pif.rs (notice 1)
+pxfm 0.2.2 | src/tangent/atanpif.rs (notice 1)
+pxfm 0.2.2 | src/tangent/tan.rs (notice 1)
+pxfm 0.2.2 | src/tangent/tanf.rs (notice 1)
+pxfm 0.2.2 | src/tangent/tanpif.rs (notice 1)
+
+/*
+ * // Copyright (c) Radzivon Bartoshyk 6/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+========================================================================
+moxcms 0.8.2 | src/conversions/prelude_lut_xyz_rgb.rs (notice 1)
+moxcms 0.8.2 | src/conversions/rgb_xyz_factory.rs (notice 1)
+pxfm 0.2.2 | src/common.rs (notice 1)
+pxfm 0.2.2 | src/cube_roots/cbrtf.rs (notice 1)
+pxfm 0.2.2 | src/exponents/expf.rs (notice 1)
+pxfm 0.2.2 | src/pow.rs (notice 1)
+pxfm 0.2.2 | src/powf.rs (notice 1)
+pxfm 0.2.2 | src/square_root/sqrtf.rs (notice 1)
+pxfm 0.2.2 | src/tangent/atanf.rs (notice 1)
+
+/*
+ * // Copyright (c) Radzivon Bartoshyk 4/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+========================================================================
+moxcms 0.8.2 | src/conversions/reduction.rs (notice 1)
+moxcms 0.8.2 | src/interceptors/cmyka.rs (notice 1)
+moxcms 0.8.2 | src/interceptors/mod.rs (notice 1)
+
+/*
+ * // Copyright (c) Radzivon Bartoshyk 12/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+========================================================================
 nix 0.28.0 | LICENSE
 nix 0.32.0 | LICENSE
 
@@ -20721,6 +22302,106 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS
 OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
 WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+
+========================================================================
+nohash-hasher 0.2.0 | src/lib.rs (notice 1)
+
+// Copyright 2018-2020 Parity Technologies (UK) Ltd.
+//
+// Licensed under the Apache License, Version 2.0 or MIT license, at your option.
+//
+// A copy of the Apache License, Version 2.0 is included in the software as
+// LICENSE-APACHE and a copy of the MIT license is included in the software
+// as LICENSE-MIT. You may also obtain a copy of the Apache License, Version 2.0
+// at https://www.apache.org/licenses/LICENSE-2.0 and a copy of the MIT license
+// at https://opensource.org/licenses/MIT.
+
+
+========================================================================
+num 0.4.3 | src/lib.rs (notice 1)
+
+// Copyright 2014-2016 The Rust Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution and at
+// http://rust-lang.org/COPYRIGHT.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+num-bigint 0.4.8 | benches/shootout-pidigits.rs (notice 1)
+
+// Copyright (c) 2013-2014 The Rust Project Developers
+//
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+//
+// - Redistributions of source code must retain the above copyright
+//   notice, this list of conditions and the following disclaimer.
+//
+// - Redistributions in binary form must reproduce the above copyright
+//   notice, this list of conditions and the following disclaimer in
+//   the documentation and/or other materials provided with the
+//   distribution.
+//
+// - Neither the name of "The Computer Language Benchmarks Game" nor
+//   the name of "The Computer Language Shootout Benchmarks" nor the
+//   names of its contributors may be used to endorse or promote
+//   products derived from this software without specific prior
+//   written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+// FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+// COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+// INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+// HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
+// STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
+// OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+========================================================================
+num-bigint 0.4.8 | src/lib.rs (notice 1)
+num-integer 0.1.47 | src/lib.rs (notice 1)
+num-iter 0.1.46 | src/lib.rs (notice 1)
+num-rational 0.4.2 | src/lib.rs (notice 1)
+num-traits 0.2.19 | src/lib.rs (notice 1)
+tempfile 3.27.0 | tests/tempdir.rs (notice 1)
+
+// Copyright 2013-2014 The Rust Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution and at
+// http://rust-lang.org/COPYRIGHT.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+num-complex 0.4.6 | src/lib.rs (notice 1)
+
+// Copyright 2013 The Rust Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution and at
+// http://rust-lang.org/COPYRIGHT.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
 
 
 ========================================================================
@@ -21062,6 +22743,126 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
+pxfm 0.2.2 | src/bessel/trigo_bessel.rs (notice 1)
+pxfm 0.2.2 | src/err/erfcx.rs (notice 1)
+pxfm 0.2.2 | src/err/erfcxf.rs (notice 1)
+pxfm 0.2.2 | src/err/inverfc.rs (notice 1)
+pxfm 0.2.2 | src/exponents/logistic.rs (notice 1)
+pxfm 0.2.2 | src/exponents/logisticf.rs (notice 1)
+pxfm 0.2.2 | src/gamma/beta.rs (notice 1)
+pxfm 0.2.2 | src/gamma/betaf.rs (notice 1)
+pxfm 0.2.2 | src/gamma/betainc.rs (notice 1)
+pxfm 0.2.2 | src/gamma/betaincf.rs (notice 1)
+pxfm 0.2.2 | src/gamma/gamma_p.rs (notice 1)
+pxfm 0.2.2 | src/gamma/gamma_pf.rs (notice 1)
+pxfm 0.2.2 | src/gamma/gamma_q.rs (notice 1)
+pxfm 0.2.2 | src/gamma/gamma_qf.rs (notice 1)
+pxfm 0.2.2 | src/gamma/lgamma_r.rs (notice 1)
+pxfm 0.2.2 | src/gamma/lgamma_rf.rs (notice 1)
+pxfm 0.2.2 | src/gamma/lnbeta.rs (notice 1)
+pxfm 0.2.2 | src/gamma/lnbetaf.rs (notice 1)
+pxfm 0.2.2 | src/logs/logit.rs (notice 1)
+pxfm 0.2.2 | src/logs/logitf.rs (notice 1)
+pxfm 0.2.2 | src/rounding/ceil.rs (notice 1)
+pxfm 0.2.2 | src/rounding/floor.rs (notice 1)
+pxfm 0.2.2 | src/rounding/mod.rs (notice 1)
+pxfm 0.2.2 | src/rounding/rint.rs (notice 1)
+pxfm 0.2.2 | src/rounding/rintf.rs (notice 1)
+pxfm 0.2.2 | src/rounding/round_ties_even.rs (notice 1)
+pxfm 0.2.2 | src/rounding/trunc.rs (notice 1)
+pxfm 0.2.2 | src/rounding/truncf.rs (notice 1)
+pxfm 0.2.2 | src/sin_cosf/sincpif.rs (notice 1)
+pxfm 0.2.2 | src/sincpi.rs (notice 1)
+pxfm 0.2.2 | src/square_root/sqrt1pm1.rs (notice 1)
+pxfm 0.2.2 | src/square_root/sqrt1pm1f.rs (notice 1)
+pxfm 0.2.2 | src/tangent/evalf.rs (notice 1)
+pxfm 0.2.2 | src/tangent/tanpi_table.rs (notice 1)
+pxfm 0.2.2 | src/triangle/cathetus.rs (notice 1)
+pxfm 0.2.2 | src/triangle/cathetusf.rs (notice 1)
+pxfm 0.2.2 | src/triangle/hypot.rs (notice 1)
+pxfm 0.2.2 | src/triangle/hypot3f.rs (notice 1)
+pxfm 0.2.2 | src/triangle/hypotf.rs (notice 1)
+pxfm 0.2.2 | src/triangle/mod.rs (notice 1)
+
+/*
+ * // Copyright (c) Radzivon Bartoshyk 9/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+========================================================================
+pxfm 0.2.2 | src/bigint.rs (notice 1)
+pxfm 0.2.2 | src/compound/compound_core.rs (notice 1)
+pxfm 0.2.2 | src/compound/compound_rootn_m1.rs (notice 1)
+pxfm 0.2.2 | src/compound/compound_rootn_m1f.rs (notice 1)
+pxfm 0.2.2 | src/exponents/bessel_exp.rs (notice 1)
+pxfm 0.2.2 | src/gamma/digamma_tables.rs (notice 1)
+pxfm 0.2.2 | src/gamma/lgamma_tables.rs (notice 1)
+pxfm 0.2.2 | src/gamma/tgamma_tables.rs (notice 1)
+pxfm 0.2.2 | src/hyperbolic/acosh.rs (notice 1)
+pxfm 0.2.2 | src/hyperbolic/asinh.rs (notice 1)
+pxfm 0.2.2 | src/hyperbolic/atanh.rs (notice 1)
+pxfm 0.2.2 | src/hyperbolic/cosh.rs (notice 1)
+pxfm 0.2.2 | src/hyperbolic/hyp_core.rs (notice 1)
+pxfm 0.2.2 | src/hyperbolic/sinh.rs (notice 1)
+pxfm 0.2.2 | src/hyperbolic/tanh.rs (notice 1)
+pxfm 0.2.2 | src/logs/hard_f32.rs (notice 1)
+pxfm 0.2.2 | src/tangent/atan2_core.rs (notice 1)
+pxfm 0.2.2 | src/tangent/atan2_mp.rs (notice 1)
+
+/*
+ * // Copyright (c) Radzivon Bartoshyk 12/2026. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+========================================================================
 quick-error 2.0.1 | LICENSE-MIT
 
 Copyright (c) 2015 The quick-error Developers
@@ -21083,6 +22884,160 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+========================================================================
+rand 0.9.5 | src/distr/bernoulli.rs (notice 1)
+rand 0.9.5 | src/distr/float.rs (notice 1)
+rand 0.9.5 | src/distr/integer.rs (notice 1)
+rand 0.9.5 | src/distr/other.rs (notice 1)
+rand 0.9.5 | src/distr/utils.rs (notice 1)
+rand 0.9.5 | src/distr/weighted/mod.rs (notice 1)
+rand 0.9.5 | src/distr/weighted/weighted_index.rs (notice 1)
+rand 0.9.5 | src/prelude.rs (notice 1)
+rand 0.9.5 | src/rngs/mock.rs (notice 1)
+rand 0.9.5 | src/rngs/mod.rs (notice 1)
+rand 0.9.5 | src/rngs/small.rs (notice 1)
+rand 0.9.5 | src/rngs/std.rs (notice 1)
+rand 0.9.5 | src/rngs/thread.rs (notice 1)
+rand 0.9.5 | src/rngs/xoshiro128plusplus.rs (notice 1)
+rand 0.9.5 | src/rngs/xoshiro256plusplus.rs (notice 1)
+rand 0.9.5 | src/seq/index.rs (notice 1)
+rand_chacha 0.9.0 | src/chacha.rs (notice 1)
+rand_chacha 0.9.0 | src/lib.rs (notice 1)
+rand_core 0.9.5 | src/block.rs (notice 1)
+rand_core 0.9.5 | src/impls.rs (notice 1)
+rand_core 0.9.5 | src/le.rs (notice 1)
+
+// Copyright 2018 Developers of the Rand project.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+rand 0.9.5 | src/distr/distribution.rs (notice 1)
+rand 0.9.5 | src/distr/mod.rs (notice 1)
+rand 0.9.5 | src/lib.rs (notice 1)
+rand 0.9.5 | src/rng.rs (notice 1)
+
+// Copyright 2018 Developers of the Rand project.
+// Copyright 2013-2017 The Rust Project Developers.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+rand 0.9.5 | src/distr/slice.rs (notice 1)
+
+// Copyright 2021 Developers of the Rand project.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+rand 0.9.5 | src/distr/uniform.rs (notice 1)
+rand 0.9.5 | src/distr/uniform_float.rs (notice 1)
+rand 0.9.5 | src/distr/uniform_int.rs (notice 1)
+rand 0.9.5 | src/distr/uniform_other.rs (notice 1)
+
+// Copyright 2018-2020 Developers of the Rand project.
+// Copyright 2017 The Rust Project Developers.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+rand 0.9.5 | src/rngs/reseeding.rs (notice 1)
+
+// Copyright 2018 Developers of the Rand project.
+// Copyright 2013 The Rust Project Developers.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+rand 0.9.5 | src/seq/coin_flipper.rs (notice 1)
+rand 0.9.5 | src/seq/increasing_uniform.rs (notice 1)
+rand 0.9.5 | src/seq/mod.rs (notice 1)
+rand 0.9.5 | src/seq/slice.rs (notice 1)
+
+// Copyright 2018-2023 Developers of the Rand project.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+rand 0.9.5 | src/seq/iterator.rs (notice 1)
+
+// Copyright 2018-2024 Developers of the Rand project.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+rand_chacha 0.9.0 | src/guts.rs (notice 1)
+
+// Copyright 2019 The CryptoCorrosion Contributors
+// Copyright 2020 Developers of the Rand project.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+rand_core 0.9.5 | src/lib.rs (notice 1)
+
+// Copyright 2018 Developers of the Rand project.
+// Copyright 2017-2018 The Rust Project Developers.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+rand_core 0.9.5 | src/os.rs (notice 1)
+
+// Copyright 2019 Developers of the Rand project.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
 
 
 ========================================================================
@@ -23602,6 +25557,165 @@ third-party/chromium/LICENSE.
 
 
 ========================================================================
+rustls-webpki 0.103.17 | src/alg_tests.rs (notice 1)
+rustls-webpki 0.103.17 | src/cert.rs (notice 1)
+rustls-webpki 0.103.17 | src/der.rs (notice 1)
+rustls-webpki 0.103.17 | src/error.rs (notice 1)
+rustls-webpki 0.103.17 | src/lib.rs (notice 1)
+rustls-webpki 0.103.17 | src/ring_algs.rs (notice 1)
+rustls-webpki 0.103.17 | src/signed_data.rs (notice 1)
+rustls-webpki 0.103.17 | src/verify_cert.rs (notice 1)
+rustls-webpki 0.103.17 | src/x509.rs (notice 1)
+
+// Copyright 2015 Brian Smith.
+//
+// Permission to use, copy, modify, and/or distribute this software for any
+// purpose with or without fee is hereby granted, provided that the above
+// copyright notice and this permission notice appear in all copies.
+//
+// THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHORS DISCLAIM ALL WARRANTIES
+// WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR
+// ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+// WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+// ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+// OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+========================================================================
+rustls-webpki 0.103.17 | src/crl/mod.rs (notice 1)
+
+// Copyright 2023 Daniel McCarney.
+//
+// Permission to use, copy, modify, and/or distribute this software for any
+// purpose with or without fee is hereby granted, provided that the above
+// copyright notice and this permission notice appear in all copies.
+//
+// THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHORS DISCLAIM ALL WARRANTIES
+// WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR
+// ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+// WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+// ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+// OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+========================================================================
+rustls-webpki 0.103.17 | src/end_entity.rs (notice 1)
+untrusted 0.9.0 | src/input.rs (notice 1)
+untrusted 0.9.0 | src/lib.rs (notice 1)
+untrusted 0.9.0 | src/reader.rs (notice 1)
+
+// Copyright 2015-2021 Brian Smith.
+//
+// Permission to use, copy, modify, and/or distribute this software for any
+// purpose with or without fee is hereby granted, provided that the above
+// copyright notice and this permission notice appear in all copies.
+//
+// THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHORS DISCLAIM ALL WARRANTIES
+// WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR
+// ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+// WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+// ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+// OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+========================================================================
+rustls-webpki 0.103.17 | src/subject_name/dns_name.rs (notice 1)
+rustls-webpki 0.103.17 | src/subject_name/ip_address.rs (notice 1)
+
+// Copyright 2015-2020 Brian Smith.
+//
+// Permission to use, copy, modify, and/or distribute this software for any
+// purpose with or without fee is hereby granted, provided that the above
+// copyright notice and this permission notice appear in all copies.
+//
+// THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHORS DISCLAIM ALL WARRANTIES
+// WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR
+// ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+// WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+// ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+// OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+========================================================================
+rustls-webpki 0.103.17 | src/subject_name/mod.rs (notice 1)
+
+// Copyright 2022 Rafael Fernández López.
+//
+// Permission to use, copy, modify, and/or distribute this software for any
+// purpose with or without fee is hereby granted, provided that the above
+// copyright notice and this permission notice appear in all copies.
+//
+// THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHORS DISCLAIM ALL WARRANTIES
+// WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR
+// ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+// WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+// ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+// OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+========================================================================
+rustls-webpki 0.103.17 | src/time.rs (notice 1)
+untrusted 0.9.0 | LICENSE.txt
+
+// Copyright 2015-2016 Brian Smith.
+//
+// Permission to use, copy, modify, and/or distribute this software for any
+// purpose with or without fee is hereby granted, provided that the above
+// copyright notice and this permission notice appear in all copies.
+//
+// THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHORS DISCLAIM ALL WARRANTIES
+// WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR
+// ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+// WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+// ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+// OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+========================================================================
+ryu 1.0.23 | src/common.rs (notice 1)
+ryu 1.0.23 | src/d2s.rs (notice 1)
+ryu 1.0.23 | src/d2s_full_table.rs (notice 1)
+ryu 1.0.23 | src/d2s_intrinsics.rs (notice 1)
+ryu 1.0.23 | src/d2s_small_table.rs (notice 1)
+ryu 1.0.23 | src/digit_table.rs (notice 1)
+ryu 1.0.23 | src/f2s.rs (notice 1)
+ryu 1.0.23 | src/f2s_intrinsics.rs (notice 1)
+ryu 1.0.23 | tests/common_test.rs (notice 1)
+ryu 1.0.23 | tests/d2s_intrinsics_test.rs (notice 1)
+ryu 1.0.23 | tests/d2s_table_test.rs (notice 1)
+ryu 1.0.23 | tests/d2s_test.rs (notice 1)
+ryu 1.0.23 | tests/f2s_test.rs (notice 1)
+ryu 1.0.23 | tests/s2d_test.rs (notice 1)
+ryu 1.0.23 | tests/s2f_test.rs (notice 1)
+
+// Translated from C to Rust. The original C code can be found at
+// https://github.com/ulfjack/ryu and carries the following license:
+//
+// Copyright 2018 Ulf Adams
+//
+// The contents of this file may be used under the terms of the Apache License,
+// Version 2.0.
+//
+//    (See accompanying file LICENSE-Apache or copy at
+//     http://www.apache.org/licenses/LICENSE-2.0)
+//
+// Alternatively, the contents of this file may be used under the terms of
+// the Boost Software License, Version 1.0.
+//    (See accompanying file LICENSE-Boost or copy at
+//     https://www.boost.org/LICENSE_1_0.txt)
+//
+// Unless required by applicable law or agreed to in writing, this software
+// is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.
+
+
+========================================================================
 scopeguard 1.2.0 | LICENSE-MIT
 
 Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers
@@ -23655,6 +25769,114 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+
+========================================================================
+security-framework 3.7.0 | THIRD_PARTY
+
+This project contains documentation adapted from Apple Inc.'s Security Framework
+under the following license:
+
+APPLE PUBLIC SOURCE LICENSE
+Version 2.0 -  August 6, 2003
+
+Please read this License carefully before downloading this software.  By downloading or using this software, you are agreeing to be bound by the terms of this License.  If you do not or cannot agree to the terms of this License, please do not download or use the software.
+
+Apple Note:  In January 2007, Apple changed its corporate name from "Apple Computer, Inc." to "Apple Inc."  This change has been reflected below and copyright years updated, but no other changes have been made to the APSL 2.0.
+
+1.  General; Definitions.  This License applies to any program or other work which Apple Inc. ("Apple") makes publicly available and which contains a notice placed by Apple identifying such program or work as "Original Code" and stating that it is subject to the terms of this Apple Public Source License version 2.0 ("License").  As used in this License:
+
+1.1  "Applicable Patent Rights" mean:  (a) in the case where Apple is the grantor of rights, (i) claims of patents that are now or hereafter acquired, owned by or assigned to Apple and (ii) that cover subject matter contained in the Original Code, but only to the extent necessary to use, reproduce and/or distribute the Original Code without infringement; and (b) in the case where You are the grantor of rights, (i) claims of patents that are now or hereafter acquired, owned by or assigned to You and (ii) that cover subject matter in Your Modifications, taken alone or in combination with Original Code.
+
+1.2 "Contributor" means any person or entity that creates or contributes to the creation of Modifications.
+
+1.3  "Covered Code" means the Original Code, Modifications, the combination of Original Code and any Modifications, and/or any respective portions thereof.
+
+1.4 "Externally Deploy" means: (a) to sublicense, distribute or otherwise make Covered Code available, directly or indirectly, to anyone other than You; and/or (b) to use Covered Code, alone or as part of a Larger Work, in any way to provide a service, including but not limited to delivery of content, through electronic communication with a client other than You.
+
+1.5 "Larger Work" means a work which combines Covered Code or portions thereof with code not governed by the terms of this License.
+
+1.6 "Modifications" mean any addition to, deletion from, and/or change to, the substance and/or structure of the Original Code, any previous Modifications, the combination of Original Code and any previous Modifications, and/or any respective portions thereof.  When code is released as a series of files, a Modification is:  (a) any addition to or deletion from the contents of a file containing Covered Code; and/or (b) any new file or other representation of computer program statements that contains any part of Covered Code. 
+
+1.7 "Original Code" means (a) the Source Code of a program or other work as originally made available by Apple under this License, including the Source Code of any updates or upgrades to such programs or works made available by Apple under this License, and that has been expressly identified by Apple as such in the header file(s) of such work; and (b) the object code compiled from such Source Code and originally made available by Apple under this License
+
+1.8 "Source Code" means the human readable form of a program or other work that is suitable for making modifications to it, including all modules it contains, plus any associated interface definition files, scripts used to control compilation and installation of an executable (object code).
+
+1.9 "You" or "Your" means an individual or a legal entity exercising rights under this License.  For legal entities, "You" or "Your" includes any entity which controls, is controlled by, or is under common control with, You, where "control" means (a) the power, direct or indirect, to cause the direction or management of such entity, whether by contract or otherwise, or (b) ownership of fifty percent (50%) or more of the outstanding shares or beneficial ownership of such entity.
+
+2.  Permitted Uses; Conditions & Restrictions.   Subject to the terms and conditions of this License, Apple hereby grants You, effective on the date You accept this License and download the Original Code, a world-wide, royalty-free, non-exclusive license, to the extent of Apple's Applicable Patent Rights and copyrights covering the Original Code, to do the following:
+
+2.1 Unmodified Code.  You may use, reproduce, display, perform, internally distribute within Your organization, and Externally Deploy verbatim, unmodified copies of the Original Code, for commercial or non-commercial purposes, provided that in each instance:
+
+(a) You must retain and reproduce in all copies of Original Code the copyright and other proprietary notices and disclaimers of Apple as they appear in the Original Code, and keep intact all notices in the Original Code that refer to this License; and
+
+(b)     You must include a copy of this License with every copy of Source Code of Covered Code and documentation You distribute or Externally Deploy, and You may not offer or impose any terms on such Source Code that alter or restrict this License or the recipients' rights hereunder, except as permitted under Section 6.
+
+2.2 Modified Code.  You may modify Covered Code and use, reproduce, display, perform, internally distribute within Your organization, and Externally Deploy Your Modifications and Covered Code, for commercial or non-commercial purposes, provided that in each instance You also meet all of these conditions:
+
+(a) You must satisfy all the conditions of Section 2.1 with respect to the Source Code of the Covered Code; 
+
+(b) You must duplicate, to the extent it does not already exist, the notice in Exhibit A in each file of the Source Code of all Your Modifications, and cause the modified files to carry prominent notices stating that You changed the files and the date of any change; and
+
+(c) If You Externally Deploy Your Modifications, You must make Source Code of all Your Externally Deployed Modifications either available to those to whom You have Externally Deployed Your Modifications, or publicly available.  Source Code of Your Externally Deployed Modifications must be released under the terms set forth in this License, including the license grants set forth in Section 3 below, for as long as you Externally Deploy the Covered Code or twelve (12) months from the date of initial External Deployment, whichever is longer. You should preferably distribute the Source Code of Your Externally Deployed Modifications electronically (e.g. download from a web site).
+
+2.3 Distribution of Executable Versions.  In addition, if You Externally Deploy Covered Code (Original Code and/or Modifications) in object code, executable form only, You must include a prominent notice, in the code itself as well as in related documentation, stating that Source Code of the Covered Code is available under the terms of this License with information on how and where to obtain such Source Code.  
+
+2.4 Third Party Rights.  You expressly acknowledge and agree that although Apple and each Contributor grants the licenses to their respective portions of the Covered Code set forth herein, no assurances are provided by Apple or any Contributor that the Covered Code does not infringe the patent or other intellectual property rights of any other entity. Apple and each Contributor disclaim any liability to You for claims brought by any other entity based on infringement of intellectual property rights or otherwise. As a condition to exercising the rights and licenses granted hereunder, You hereby assume sole responsibility to secure any other intellectual property rights needed, if any. For example, if a third party patent license is required to allow You to distribute the Covered Code, it is Your responsibility to acquire that license before distributing the Covered Code.
+
+3.  Your Grants.  In consideration of, and as a condition to, the licenses granted to You under this License, You hereby grant to any person or entity receiving or distributing Covered Code under this License a non-exclusive, royalty-free, perpetual, irrevocable license, under Your Applicable Patent Rights and other intellectual property rights (other than patent) owned or controlled by You, to use, reproduce, display, perform, modify, sublicense, distribute and Externally Deploy Your Modifications of the same scope and extent as Apple's licenses under Sections 2.1 and 2.2 above.  
+
+4.  Larger Works.  You may create a Larger Work by combining Covered Code with other code not governed by the terms of this License and distribute the Larger Work as a single product.  In each such instance, You must make sure the requirements of this License are fulfilled for the Covered Code or any portion thereof. 
+
+5.  Limitations on Patent License.   Except as expressly stated in Section 2, no other patent rights, express or implied, are granted by Apple herein.  Modifications and/or Larger Works may require additional patent licenses from Apple which Apple may grant in its sole discretion.  
+
+6.  Additional Terms.  You may choose to offer, and to charge a fee for, warranty, support, indemnity or liability obligations and/or other rights consistent with the scope of the license granted herein ("Additional Terms") to one or more recipients of Covered Code. However, You may do so only on Your own behalf and as Your sole responsibility, and not on behalf of Apple or any Contributor. You must obtain the recipient's agreement that any such Additional Terms are offered by You alone, and You hereby agree to indemnify, defend and hold Apple and every Contributor harmless for any liability incurred by or claims asserted against Apple or such Contributor by reason of any such Additional Terms. 
+
+7.  Versions of the License.  Apple may publish revised and/or new versions of this License from time to time.  Each version will be given a distinguishing version number.  Once Original Code has been published under a particular version of this License, You may continue to use it under the terms of that version. You may also choose to use such Original Code under the terms of any subsequent version of this License published by Apple.  No one other than Apple has the right to modify the terms applicable to Covered Code created under this License.  
+
+8.  NO WARRANTY OR SUPPORT.  The Covered Code may contain in whole or in part pre-release, untested, or not fully tested works.  The Covered Code may contain errors that could cause failures or loss of data, and may be incomplete or contain inaccuracies.  You expressly acknowledge and agree that use of the Covered Code, or any portion thereof, is at Your sole and entire risk.  THE COVERED CODE IS PROVIDED "AS IS" AND WITHOUT WARRANTY, UPGRADES OR SUPPORT OF ANY KIND AND APPLE AND APPLE'S LICENSOR(S) (COLLECTIVELY REFERRED TO AS "APPLE" FOR THE PURPOSES OF SECTIONS 8 AND 9) AND ALL CONTRIBUTORS EXPRESSLY DISCLAIM ALL WARRANTIES AND/OR CONDITIONS, EXPRESS OR IMPLIED, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES AND/OR CONDITIONS OF MERCHANTABILITY, OF SATISFACTORY QUALITY, OF FITNESS FOR A PARTICULAR PURPOSE, OF ACCURACY, OF QUIET ENJOYMENT, AND NONINFRINGEMENT OF THIRD PARTY RIGHTS.  APPLE AND EACH CONTRIBUTOR DOES NOT WARRANT AGAINST INTERFERENCE WITH YOUR ENJOYMENT OF THE COVERED CODE, THAT THE FUNCTIONS CONTAINED IN THE COVERED CODE WILL MEET YOUR REQUIREMENTS, THAT THE OPERATION OF THE COVERED CODE WILL BE UNINTERRUPTED OR ERROR-FREE, OR THAT DEFECTS IN THE COVERED CODE WILL BE CORRECTED.  NO ORAL OR WRITTEN INFORMATION OR ADVICE GIVEN BY APPLE, AN APPLE AUTHORIZED REPRESENTATIVE OR ANY CONTRIBUTOR SHALL CREATE A WARRANTY.  You acknowledge that the Covered Code is not intended for use in the operation of nuclear facilities, aircraft navigation, communication systems, or air traffic control machines in which case the failure of the Covered Code could lead to death, personal injury, or severe physical or environmental damage.
+
+9.  LIMITATION OF LIABILITY. TO THE EXTENT NOT PROHIBITED BY LAW, IN NO EVENT SHALL APPLE OR ANY CONTRIBUTOR BE LIABLE FOR ANY INCIDENTAL, SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES ARISING OUT OF OR RELATING TO THIS LICENSE OR YOUR USE OR INABILITY TO USE THE COVERED CODE, OR ANY PORTION THEREOF, WHETHER UNDER A THEORY OF CONTRACT, WARRANTY, TORT (INCLUDING NEGLIGENCE), PRODUCTS LIABILITY OR OTHERWISE, EVEN IF APPLE OR SUCH CONTRIBUTOR HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGES AND NOTWITHSTANDING THE FAILURE OF ESSENTIAL PURPOSE OF ANY REMEDY. SOME JURISDICTIONS DO NOT ALLOW THE LIMITATION OF LIABILITY OF INCIDENTAL OR CONSEQUENTIAL DAMAGES, SO THIS LIMITATION MAY NOT APPLY TO YOU. In no event shall Apple's total liability to You for all damages (other than as may be required by applicable law) under this License exceed the amount of fifty dollars ($50.00).
+
+10. Trademarks.  This License does not grant any rights to use the trademarks or trade names  "Apple", "Mac", "Mac OS", "QuickTime", "QuickTime Streaming Server" or any other trademarks, service marks, logos or trade names belonging to Apple (collectively "Apple Marks") or to any trademark, service mark, logo or trade name belonging to any Contributor.  You agree not to use any Apple Marks in or as part of the name of products derived from the Original Code or to endorse or promote products derived from the Original Code other than as expressly permitted by and in strict compliance at all times with Apple's third party trademark usage guidelines which are posted at http://www.apple.com/legal/guidelinesfor3rdparties.html.  
+
+11. Ownership. Subject to the licenses granted under this License, each Contributor retains all rights, title and interest in and to any Modifications made by such Contributor.  Apple retains all rights, title and interest in and to the Original Code and any Modifications made by or on behalf of Apple ("Apple Modifications"), and such Apple Modifications will not be automatically subject to this License.  Apple may, at its sole discretion, choose to license such Apple Modifications under this License, or on different terms from those contained in this License or may choose not to license them at all.  
+
+12. Termination.  
+
+12.1    Termination.  This License and the rights granted hereunder will terminate:
+
+(a) automatically without notice from Apple if You fail to comply with any term(s) of this License and fail to cure such breach within 30 days of becoming aware of such breach;
+(b) immediately in the event of the circumstances described in Section 13.5(b); or
+(c) automatically without notice from Apple if You, at any time during the term of this License, commence an action for patent infringement against Apple; provided that Apple did not first commence an action for patent infringement against You in that instance.
+
+12.2    Effect of Termination.  Upon termination, You agree to immediately stop any further use, reproduction, modification, sublicensing and distribution of the Covered Code.  All sublicenses to the Covered Code which have been properly granted prior to termination shall survive any termination of this License.  Provisions which, by their nature, should remain in effect beyond the termination of this License shall survive, including but not limited to Sections 3, 5, 8, 9, 10, 11, 12.2 and 13.  No party will be liable to any other for compensation, indemnity or damages of any sort solely as a result of terminating this License in accordance with its terms, and termination of this License will be without prejudice to any other right or remedy of any party.
+
+13.     Miscellaneous.
+
+13.1    Government End Users.   The Covered Code is a "commercial item" as defined in FAR 2.101.  Government software and technical data rights in the Covered Code include only those rights customarily provided to the public as defined in this License. This customary commercial license in technical data and software is provided in accordance with FAR 12.211 (Technical Data) and 12.212 (Computer Software) and, for Department of Defense purchases, DFAR 252.227-7015 (Technical Data -- Commercial Items) and 227.7202-3 (Rights in Commercial Computer Software or Computer Software Documentation).  Accordingly, all U.S. Government End Users acquire Covered Code with only those rights set forth herein.
+
+13.2    Relationship of Parties.  This License will not be construed as creating an agency, partnership, joint venture or any other form of legal association between or among You, Apple or any Contributor, and You will not represent to the contrary, whether expressly, by implication, appearance or otherwise.
+
+13.3    Independent Development.   Nothing in this License will impair Apple's right to acquire, license, develop, have others develop for it, market and/or distribute technology or products that perform the same or similar functions as, or otherwise compete with, Modifications, Larger Works, technology or products that You may develop, produce, market or distribute.
+
+13.4    Waiver; Construction.  Failure by Apple or any Contributor to enforce any provision of this License will not be deemed a waiver of future enforcement of that or any other provision.  Any law or regulation which provides that the language of a contract shall be construed against the drafter will not apply to this License.
+
+13.5    Severability.  (a) If for any reason a court of competent jurisdiction finds any provision of this License, or portion thereof, to be unenforceable, that provision of the License will be enforced to the maximum extent permissible so as to effect the economic benefits and intent of the parties, and the remainder of this License will continue in full force and effect.  (b) Notwithstanding the foregoing, if applicable law prohibits or restricts You from fully and/or specifically complying with Sections 2 and/or 3 or prevents the enforceability of either of those Sections, this License will immediately terminate and You must immediately discontinue any use of the Covered Code and destroy all copies of it that are in your possession or control.
+
+13.6    Dispute Resolution.  Any litigation or other dispute resolution between You and Apple relating to this License shall take place in the Northern District of California, and You and Apple hereby consent to the personal jurisdiction of, and venue in, the state and federal courts within that District with respect to this License. The application of the United Nations Convention on Contracts for the International Sale of Goods is expressly excluded.
+
+13.7    Entire Agreement; Governing Law.  This License constitutes the entire agreement between the parties with respect to the subject matter hereof.  This License shall be governed by the laws of the United States and the State of California, except that body of California law concerning conflicts of law. 
+
+Where You are located in the province of Quebec, Canada, the following clause applies:  The parties hereby confirm that they have requested that this License and all related documents be drafted in English.  Les parties ont exigé que le présent contrat et tous les documents connexes soient rédigés en anglais.
+
+EXHIBIT A. 
+
+"Portions Copyright (c) 1999-2007 Apple Inc.  All Rights Reserved.
+
+This file contains Original Code and/or Modifications of Original Code as defined in and that are subject to the Apple Public Source License Version 2.0 (the 'License').  You may not use this file except in compliance with the License.  Please obtain a copy of the License at http://www.opensource.apple.com/apsl/ and read it before using this file.
+
+The Original Code and all software distributed under the License are distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES, INCLUDING WITHOUT LIMITATION, ANY WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.  Please see the License for the specific language governing rights and limitations under the License."
 
 
 ========================================================================
@@ -24001,6 +26223,20 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
+shared_library 0.1.9 | src/dynamic_library.rs (notice 1)
+
+// Copyright 2013-2015 The Rust Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution and at
+// http://rust-lang.org/COPYRIGHT.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
 shell-words 1.1.1 | LICENSE-APACHE
 
                                Apache License
@@ -24237,6 +26473,16 @@ DEALINGS IN THE SOFTWARE.
 
 
 ========================================================================
+shell-words 1.1.1 | src/lib.rs (notice 1)
+
+// Copyright 2018 Tomasz Miąsko
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE>
+// or the MIT license <LICENSE-MIT>, at your option.
+//
+
+
+========================================================================
 signal-hook-registry 1.4.9 | LICENSE-MIT
 
 Copyright (c) 2017 tokio-jsonrpc developers
@@ -24312,6 +26558,21 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+
+========================================================================
+socket2 0.6.7 | src/lib.rs (notice 1)
+socket2 0.6.7 | src/socket.rs (notice 1)
+socket2 0.6.7 | src/sys/unix.rs (notice 1)
+socket2 0.6.7 | src/sys/windows.rs (notice 1)
+
+// Copyright 2015 The Rust Project Developers.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
 
 
 ========================================================================
@@ -24404,6 +26665,25 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ========================================================================
+sync_wrapper 1.0.3 | src/lib.rs (notice 1)
+
+/*
+ * Copyright 2020 Actyx AG
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+========================================================================
 synstructure 0.14.0 | LICENSE
 
 Copyright 2016 Nika Layzell
@@ -24413,6 +26693,18 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+
+========================================================================
+tempfile 3.27.0 | src/dir/mod.rs (notice 1)
+
+// Copyright 2015 The Rust Project Developers.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
 
 
 ========================================================================
@@ -25357,9 +27649,113 @@ SOFTWARE.
 
 
 ========================================================================
-untrusted 0.9.0 | LICENSE.txt
+unicode-segmentation 1.14.0 | src/grapheme.rs (notice 1)
+unicode-segmentation 1.14.0 | src/sentence.rs (notice 1)
+unicode-segmentation 1.14.0 | src/word.rs (notice 1)
 
-// Copyright 2015-2016 Brian Smith.
+// Copyright 2012-2014 The Rust Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution and at
+// http://rust-lang.org/COPYRIGHT.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+unicode-segmentation 1.14.0 | src/lib.rs (notice 1)
+unicode-segmentation 1.14.0 | tests/test.rs (notice 1)
+
+// Copyright 2012-2015 The Rust Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution and at
+// http://rust-lang.org/COPYRIGHT.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+unicode-segmentation 1.14.0 | src/tables.rs (notice 1)
+unicode-segmentation 1.14.0 | tests/testdata/mod.rs (notice 1)
+
+// Copyright 2012-2018 The Rust Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution and at
+// http://rust-lang.org/COPYRIGHT.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+unicode-width 0.2.3 | benches/benches.rs (notice 1)
+unicode-width 0.2.3 | src/gen/lookup.rs (notice 1)
+unicode-width 0.2.3 | src/gen/props.rs (notice 1)
+unicode-width 0.2.3 | src/gen/tables.rs (notice 1)
+unicode-width 0.2.3 | src/gen/tables_test.rs (notice 1)
+unicode-width 0.2.3 | src/gen/width_info.rs (notice 1)
+unicode-width 0.2.3 | src/lib.rs (notice 1)
+unicode-width 0.2.3 | src/test.rs (notice 1)
+unicode-width 0.2.3 | tests/tests.rs (notice 1)
+
+// Copyright 2012-2025 The Rust Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution and at
+// http://rust-lang.org/COPYRIGHT.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+unicode-width 0.2.3 | src/lookup.rs (notice 1)
+unicode-width 0.2.3 | src/props.rs (notice 1)
+unicode-width 0.2.3 | src/width_info.rs (notice 1)
+
+// Copyright 2012-2026 The Rust Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution and at
+// http://rust-lang.org/COPYRIGHT.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+untrusted 0.9.0 | mk/cargo.sh (notice 1)
+untrusted 0.9.0 | mk/install-build-tools.sh (notice 1)
+
+#
+# Copyright 2020 Brian Smith.
+#
+# Permission to use, copy, modify, and/or distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHORS DISCLAIM ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY
+# SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
+# OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+# CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+========================================================================
+untrusted 0.9.0 | tests/tests.rs (notice 1)
+
+// Copyright 2015-2019 Brian Smith.
 //
 // Permission to use, copy, modify, and/or distribute this software for any
 // purpose with or without fee is hereby granted, provided that the above
@@ -25372,6 +27768,18 @@ untrusted 0.9.0 | LICENSE.txt
 // WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 // ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+========================================================================
+url 2.5.9 | src/lib.rs (notice 1)
+
+// Copyright 2013-2015 The rust-url developers.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
 
 
 ========================================================================
@@ -25478,6 +27886,57 @@ DEALINGS IN THE SOFTWARE.
 
 
 ========================================================================
+utf8_iter 1.1.0 | src/basic.rs (notice 1)
+utf8_iter 1.1.0 | src/handler.rs (notice 1)
+utf8_iter 1.1.0 | src/lib.rs (notice 1)
+utf8_iter 1.1.0 | src/macros.rs (notice 1)
+utf8_iter 1.1.0 | src/report.rs (notice 1)
+utf8_iter 1.1.0 | src/str.rs (notice 1)
+utf_types 1.0.0 | src/lib.rs (notice 1)
+utf_types 1.0.0 | src/utf16.rs (notice 1)
+utf_types 1.0.0 | src/utf8.rs (notice 1)
+
+// Copyright Mozilla Foundation
+//
+// Licensed under the Apache License (Version 2.0), or the MIT license,
+// (the "Licenses") at your option. You may not use this file except in
+// compliance with one of the Licenses. You may obtain copies of the
+// Licenses at:
+//
+//    https://www.apache.org/licenses/LICENSE-2.0
+//    https://opensource.org/licenses/MIT
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the Licenses is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the Licenses for the specific language governing permissions and
+// limitations under the Licenses.
+
+
+========================================================================
+utf8_iter 1.1.0 | src/indices.rs (notice 1)
+
+// The code in this file was adapted from the CharIndices implementation of
+// the Rust standard library at revision ab32548539ec38a939c1b58599249f3b54130026
+// (https://github.com/rust-lang/rust/blob/ab32548539ec38a939c1b58599249f3b54130026/library/core/src/str/iter.rs).
+//
+// Excerpt from https://github.com/rust-lang/rust/blob/ab32548539ec38a939c1b58599249f3b54130026/COPYRIGHT ,
+// which refers to
+// https://github.com/rust-lang/rust/blob/ab32548539ec38a939c1b58599249f3b54130026/LICENSE-APACHE
+// and
+// https://github.com/rust-lang/rust/blob/ab32548539ec38a939c1b58599249f3b54130026/LICENSE-MIT
+// :
+//
+// For full authorship information, see the version control history or
+// https://thanks.rust-lang.org
+//
+// Except as otherwise noted (below and/or in individual files), Rust is
+// licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
+// <http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
+
+
+========================================================================
 utf_types 1.0.0 | COPYRIGHT
 
 Copyright Mozilla Foundation
@@ -25532,6 +27991,64 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
+
+========================================================================
+uuid 1.29.3 | src/builder.rs (notice 1)
+uuid 1.29.3 | src/external/serde_support.rs (notice 1)
+uuid 1.29.3 | src/external/slog_support.rs (notice 1)
+uuid 1.29.3 | src/fmt.rs (notice 1)
+uuid 1.29.3 | src/lib.rs (notice 1)
+uuid 1.29.3 | src/parser.rs (notice 1)
+
+// Copyright 2013-2014 The Rust Project Developers.
+// Copyright 2018 The Uuid Project Developers.
+//
+// See the COPYRIGHT file at the top-level directory of this distribution.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+
+========================================================================
+uuid 1.29.3 | src/rng.rs (notice 1)
+
+/*
+        This module preserves the stabilized behavior of `uuid` that requires the
+        `js` feature to enable rng on `wasm32-unknown-unknown`, which it inherited
+        from `getrandom` `0.2`.
+
+        Vendored from `getrandom`: https://github.com/rust-random/getrandom/blob/ce3b017fdee0233c6ecd61e68b96a84bf6f911bf/src/backends/wasm_js.rs
+
+        Copyright (c) 2018-2024 The rust-random Project Developers
+        Copyright (c) 2014 The Rust Project Developers
+
+        Permission is hereby granted, free of charge, to any
+        person obtaining a copy of this software and associated
+        documentation files (the "Software"), to deal in the
+        Software without restriction, including without
+        limitation the rights to use, copy, modify, merge,
+        publish, distribute, sublicense, and/or sell copies of
+        the Software, and to permit persons to whom the Software
+        is furnished to do so, subject to the following
+        conditions:
+
+        The above copyright notice and this permission notice
+        shall be included in all copies or substantial portions
+        of the Software.
+
+        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+        ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+        TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+        PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+        SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+        CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+        OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+        IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+        DEALINGS IN THE SOFTWARE.
+        */
 
 ========================================================================
 vt100 0.18.1 | LICENSE
@@ -29137,6 +31654,87 @@ which have been released under the same license as a derivative work.
 
 
 ========================================================================
+winit 0.30.13 | src/keyboard.rs (notice 1)
+
+// This file contains a substantial portion of the UI Events Specification by the W3C. In
+// particular, the variant names within `Key` and `KeyCode` and their documentation are modified
+// versions of contents of the aforementioned specification.
+//
+// The original documents are:
+//
+// ### For `Key`
+// UI Events KeyboardEvent key Values
+// https://www.w3.org/TR/2017/CR-uievents-key-20170601/
+// Copyright © 2017 W3C® (MIT, ERCIM, Keio, Beihang).
+//
+// ### For `KeyCode`
+// UI Events KeyboardEvent code Values
+// https://www.w3.org/TR/2017/CR-uievents-code-20170601/
+// Copyright © 2017 W3C® (MIT, ERCIM, Keio, Beihang).
+//
+// These documents were used under the terms of the following license. This W3C license as well as
+// the W3C short notice apply to the `Key` and `KeyCode` enums and their variants and the
+// documentation attached to their variants.
+
+
+========================================================================
+winit 0.30.13 | src/keyboard.rs (notice 2)
+
+// --------- BEGINNING OF W3C LICENSE --------------------------------------------------------------
+//
+// License
+//
+// By obtaining and/or copying this work, you (the licensee) agree that you have read, understood,
+// and will comply with the following terms and conditions.
+//
+// Permission to copy, modify, and distribute this work, with or without modification, for any
+// purpose and without fee or royalty is hereby granted, provided that you include the following on
+// ALL copies of the work or portions thereof, including modifications:
+//
+// - The full text of this NOTICE in a location viewable to users of the redistributed or derivative
+//   work.
+// - Any pre-existing intellectual property disclaimers, notices, or terms and conditions. If none
+//   exist, the W3C Software and Document Short Notice should be included.
+// - Notice of any changes or modifications, through a copyright statement on the new code or
+//   document such as "This software or document includes material copied from or derived from
+//   [title and URI of the W3C document]. Copyright © [YEAR] W3C® (MIT, ERCIM, Keio, Beihang)."
+//
+// Disclaimers
+//
+// THIS WORK IS PROVIDED "AS IS," AND COPYRIGHT HOLDERS MAKE NO REPRESENTATIONS OR WARRANTIES,
+// EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO, WARRANTIES OF MERCHANTABILITY OR FITNESS FOR
+// ANY PARTICULAR PURPOSE OR THAT THE USE OF THE SOFTWARE OR DOCUMENT WILL NOT INFRINGE ANY THIRD
+// PARTY PATENTS, COPYRIGHTS, TRADEMARKS OR OTHER RIGHTS.
+//
+// COPYRIGHT HOLDERS WILL NOT BE LIABLE FOR ANY DIRECT, INDIRECT, SPECIAL OR CONSEQUENTIAL DAMAGES
+// ARISING OUT OF ANY USE OF THE SOFTWARE OR DOCUMENT.
+//
+// The name and trademarks of copyright holders may NOT be used in advertising or publicity
+// pertaining to the work without specific, written prior permission. Title to copyright in this
+// work will at all times remain with copyright holders.
+//
+// --------- END OF W3C LICENSE --------------------------------------------------------------------
+
+
+========================================================================
+winit 0.30.13 | src/keyboard.rs (notice 3)
+
+// --------- BEGINNING OF W3C SHORT NOTICE ---------------------------------------------------------
+//
+// winit: https://github.com/rust-windowing/winit
+//
+// Copyright © 2021 World Wide Web Consortium, (Massachusetts Institute of Technology, European
+// Research Consortium for Informatics and Mathematics, Keio University, Beihang). All Rights
+// Reserved. This work is distributed under the W3C® Software License [1] in the hope that it will
+// be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+// FITNESS FOR A PARTICULAR PURPOSE.
+//
+// [1] http://www.w3.org/Consortium/Legal/copyright-software
+//
+// --------- END OF W3C SHORT NOTICE ---------------------------------------------------------------
+
+
+========================================================================
 winnow 1.0.5 | LICENSE-MIT
 
 Permission is hereby granted, free of charge, to any person obtaining
@@ -29512,6 +32110,101 @@ Permission is granted to anyone to use this software for any purpose, including 
 
 3. This notice may not be removed or altered from any source distribution.
 
+
+========================================================================
+xkeysym 0.2.1 | examples/x11rb.rs (notice 1)
+
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR Zlib
+// Copyright 2022-2023 John Nunley
+//
+// Licensed under the Apache License, Version 2.0, the MIT License, and
+// the Zlib license ("the Licenses"), you may not use this file except in
+// compliance with one of the the Licenses, at your option. You may obtain
+//  a copy of the Licenses at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//     http://opensource.org/licenses/MIT
+//     http://opensource.org/licenses/Zlib
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the Licenses is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the Licenses for the specific language governing permissions and
+// limitations under the Licenses.
+
+
+========================================================================
+xkeysym 0.2.1 | src/automatically_generated.rs (notice 1)
+
+// Copyright 2022-2023 John Nunley
+// 
+// Licensed under the Apache License, Version 2.0, the MIT License, and
+// the Zlib license ("the Licenses"), you may not use this file except in 
+// compliance with one of the the Licenses, at your option. You may obtain
+//  a copy of the Licenses at
+// 
+//     http://www.apache.org/licenses/LICENSE-2.0
+//     http://opensource.org/licenses/MIT
+//     http://opensource.org/licenses/Zlib
+// 
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the Licenses is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the Licenses for the specific language governing permissions and
+// limitations under the Licenses.
+
+
+========================================================================
+xkeysym 0.2.1 | src/lib.rs (notice 1)
+
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR Zlib
+// Copyright 2022-2023 John Nunley
+//
+// Licensed under the Apache License, Version 2.0, the MIT License, and
+// the Zlib license ("the Licenses"), you may not use this file except in
+// compliance with one of the the Licenses, at your option. You may obtain
+//  a copy of the Licenses at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//     http://opensource.org/licenses/MIT
+//     http://opensource.org/licenses/Zlib
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the Licenses is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the Licenses for the specific language governing permissions and
+// limitations under the Licenses.
+//
+// The KEYSYMTAB, CodePair, Keysym::key_char, and Keysym::from_char, including
+// their comments, were taken from https://github.com/xkbcommon/libxkbcommon/blob/f3210cbf/src/keysym-utf.c
+// which are under Public domain.
+
+
+========================================================================
+xkeysym 0.2.1 | src/lib.rs (notice 2)
+
+/*
+     * Copyright © 2009 Dan Nicholson
+     *
+     * Permission is hereby granted, free of charge, to any person obtaining a
+     * copy of this software and associated documentation files (the "Software"),
+     * to deal in the Software without restriction, including without limitation
+     * the rights to use, copy, modify, merge, publish, distribute, sublicense,
+     * and/or sell copies of the Software, and to permit persons to whom the
+     * Software is furnished to do so, subject to the following conditions:
+     *
+     * The above copyright notice and this permission notice (including the next
+     * paragraph) shall be included in all copies or substantial portions of the
+     * Software.
+     *
+     * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+     * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+     * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+     * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+     * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+     * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+     * DEALINGS IN THE SOFTWARE.
+     */
 
 ========================================================================
 zbus 5.19.0 | LICENSE

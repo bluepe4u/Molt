@@ -53,6 +53,8 @@ class Notices(unittest.TestCase):
             if command == 'metadata':
                 return json.dumps({'packages': list(self.packages.values())})
             self.assertEqual(command, 'tree')
+            if args[args.index('-e') + 1] == 'normal,build':
+                return 'molt v0.1.0\nalpha v1.0.0\nunused v1.0.0\n'
             self.assertEqual(args[args.index('-e') + 1], 'normal')
             target = args[args.index('--target') + 1]
             extra = {'left': 'one v1.0.0 (proc-macro)', 'right': 'one v2.0.0'}[target]
@@ -61,8 +63,27 @@ class Notices(unittest.TestCase):
         with patch.object(notices, 'TARGETS', ['right', 'left']), patch.object(notices, 'cargo', cargo):
             self.assertEqual(list(notices.dependencies()), ['alpha 1.0.0', 'one 1.0.0', 'one 2.0.0'])
 
+    def test_only_named_binding_inputs_from_target_build_tree(self):
+        self.crate('gl_generator')
+        self.crate('khronos_api')
+        self.crate('khronos_api', '2.0.0')
+        self.crate('cc')
+
+        def cargo(command, *args):
+            if command == 'metadata':
+                return json.dumps({'packages': list(self.packages.values())})
+            self.assertIn('--offline', args)
+            tree = 'molt v0.1.0\nalpha v1.0.0\n'
+            if args[args.index('-e') + 1] == 'normal,build':
+                tree += 'cc v1.0.0\ngl_generator v1.0.0\nkhronos_api v1.0.0\n'
+            return tree
+
+        with patch.object(notices, 'cargo', cargo):
+            self.assertEqual(list(notices.dependencies()), ['alpha 1.0.0', 'gl_generator 1.0.0', 'khronos_api 1.0.0'])
+
     def test_missing_license_even_with_notices_and_nested_terms(self):
         (self.alpha / 'NOTICE').write_bytes(b'Credit')
+        (self.alpha / 'license.rs').write_bytes(b'// Copyright A\n// Permission to use ...')
         (self.alpha / 'vendor').mkdir()
         (self.alpha / 'vendor/LICENSE').write_bytes(b'Only for the vendor')
         with self.assertRaisesRegex(ValueError, 'alpha 1.0.0: missing license'):
@@ -238,6 +259,78 @@ class Notices(unittest.TestCase):
         (self.alpha / 'proto.xml').write_bytes(b'<protocol><copyright>A</copyright><copyright>B</copyright></protocol>')
         self.assertCountEqual(notices.crate_texts(self.packages['alpha 1.0.0']).values(), ['A', 'B'])
 
+    def test_source_grants_and_separate_short_notice_in_any_crate(self):
+        (self.alpha / 'LICENSE').write_bytes(b'wrapper')
+        src = self.alpha / 'src'
+        src.mkdir()
+        first = '// Copyright A\n// Permission is hereby granted ...\n// End of grant  \n'
+        short = '// W3C short notice\n// Copyright B\n'
+        other = '/* Copyright C\n * Redistribution and use ...\n * End of conditions */'
+        (src / 'sample.rs').write_bytes((first + '\n' + short + '\nfn f() {}\n' + other).encode())
+        (src / 'another.c').write_bytes((first.replace('\n', '\r\n') + '//! unrelated documentation\nint i;').encode())
+        (src / 'nested.h').write_bytes(b'    // Copyright D\n    // Permission to use ...')
+        (src / 'unrelated.rs').write_bytes(b'// Copyright E\nfn unrelated() {}\n// Permission to use ...\n')
+        data = self.generate().decode()
+        for text in (first, short, other, 'Copyright D'):
+            self.assertEqual(data.count(text), 1)
+        self.assertIn('src/another.c', data)
+        self.assertIn('src/sample.rs', data)
+        self.assertNotIn('Copyright E', data)
+        self.assertNotIn('fn f()', data)
+        self.assertNotIn('unrelated documentation', data)
+
+    def test_third_party_notices_and_required_apple_file(self):
+        (self.alpha / 'LICENSE').write_bytes(b'wrapper')
+        (self.alpha / 'third-party.txt').write_bytes(b'Additional terms')
+        security = self.crate('security-framework')
+        (security / 'LICENSE').write_bytes(b'crate terms')
+        with self.assertRaisesRegex(ValueError, 'security-framework 1.0.0: missing bundled.*THIRD_PARTY'):
+            self.generate()
+        (security / 'THIRD_PARTY').write_bytes(b'Adapted documentation')
+        data = self.generate()
+        self.assertIn(b'Adapted documentation', data)
+        self.assertIn(b'Additional terms', data)
+
+    def test_licenses_directory_includes_files_named_for_their_terms(self):
+        (self.alpha / 'LICENSE').write_bytes(b'wrapper')
+        folder = self.alpha / 'vendor/LICENSES'
+        folder.mkdir(parents=True)
+        (folder / 'BSD-3-Clause.txt').write_bytes(b'Vendor terms')
+        self.assertIn(b'alpha 1.0.0 | vendor/LICENSES/BSD-3-Clause.txt\n\nVendor terms', self.generate())
+
+    def test_khronos_registry_comments_are_required_and_keep_only_the_notices(self):
+        (self.alpha / 'LICENSE').write_bytes(b'alpha')
+        root = self.crate('khronos_api')
+        (root / 'LICENSE').write_bytes(b'wrapper')
+        for registry in ('gl', 'glx', 'wgl'):
+            path = root / f'api/xml/{registry}.xml'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'<registry><comment>Copyright {registry}\nLicensed under the Apache License'
+                            '</comment><command>unrelated</command></registry>')
+        egl = root / 'api_egl/api/egl.xml'
+        with self.assertRaisesRegex(ValueError, 'khronos_api 1.0.0: missing bundled.*egl.xml'):
+            self.generate()
+        egl.parent.mkdir(parents=True)
+        egl.write_bytes(b'<registry><!-- Copyright only --></registry>')
+        with self.assertRaisesRegex(ValueError, 'khronos_api 1.0.0: .*egl.xml'):
+            self.generate()
+        egl.write_bytes(b'<registry><!-- Copyright egl\nPermission is hereby granted ... -->'
+                        b'<!-- unrelated --></registry>')
+        output = self.generate()
+        for registry in ('gl', 'glx', 'wgl', 'egl'):
+            self.assertIn(f'Copyright {registry}\n'.encode(), output)
+        self.assertIn(b'Permission is hereby granted ...', output)
+        self.assertEqual(output.count(b'Licensed under the Apache License'), 3)
+        self.assertNotIn(b'unrelated', output)
+
+    def test_toolchain_mismatch_names_committed_and_active_versions(self):
+        path = self.root / 'THIRD-PARTY-NOTICES.txt'
+        old = b'Rust standard library | rustc 1.101.0 (abc) | project\r\n'
+        path.write_bytes(old)
+        with self.assertRaisesRegex(ValueError, r'rustc 1\.101\.0 .*rustc 1\.100\.1'):
+            notices.check(path, old.replace(b'1.101.0', b'1.100.1').replace(b'\r\n', b'\n'))
+        self.assertEqual(path.read_bytes(), old)
+
     def test_missing_or_stale_output(self):
         path = self.root / 'THIRD-PARTY-NOTICES.txt'
         for data in (None, b'old', b''):
@@ -259,9 +352,13 @@ class Notices(unittest.TestCase):
         inventory = notices.rust_notices(self.root, texts)
         self.assertIn('Author Name', inventory)
         self.assertIn('Copyright A & B  \n', texts)
-        report.write_bytes(report.read_bytes().replace(b'</pre>', b''))
-        with self.assertRaisesRegex(ValueError, 'demo: unrecognized Rust notice'):
-            notices.rust_notices(self.root, defaultdict(list))
+        original = report.read_bytes()
+        for malformed in (original.replace(b'</pre>', b''), original + b'<pre>extra</pre>',
+                          original + b'<details>extra</details>'):
+            with self.subTest(malformed=malformed):
+                report.write_bytes(malformed)
+                with self.assertRaisesRegex(ValueError, 'demo: unrecognized Rust notice'):
+                    notices.rust_notices(self.root, defaultdict(list))
 
 
 if __name__ == '__main__':
