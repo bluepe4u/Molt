@@ -184,6 +184,53 @@ def review(tmp, old, fixed, main):
             state(old, b)
     clean()
 
+SUGGESTED = lambda: edit(
+    ("Busy = 'Molt is open. Quit Molt, then try again.'", "Busy = 'Setup can\'\'t replace Molt. If Molt is open, quit it, then try again.'"),
+    ("Failed = 'Molt was not installed. Quit Molt, then run Setup again.'", "Failed = 'Molt was not installed. If Molt is open, quit it, then run Setup again.'"),
+    ("  Probe: TFileStream;\n", "  Probe: TFileStream;\n  Found: TFindRec;\n  ReadOnly: Boolean;\n"),
+    ("  { Windows refuses write access to a running image", "  if FindFirst(Path, Found) then\n  begin\n    ReadOnly := (Found.Attributes and 1) <> 0;\n    FindClose(Found);\n    if ReadOnly then\n      Exit;\n  end;\n\n  { Windows refuses write access to a running image"))
+BUSY2 = "Setup can't replace Molt. If Molt is open, quit it, then try again."
+FAILED2 = 'Molt was not installed. If Molt is open, quit it, then run Setup again.'
+
+def code(path):
+    try:
+        _winapi.CloseHandle(_winapi.CreateFile(str(path), 0x40000000, 7, 0, 3, 0, 0)); return 'writable'
+    except OSError as e: return f'refused, code {e.winerror}'
+
+def second(tmp, old, fixed, main):
+    sugg = build(tmp, 'fixed2', SUGGESTED())
+    home = tmp / 'review-home'; home.mkdir()
+    project = tmp / 'review-project'; project.mkdir()
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), MOLT_REDUCED_MOTION='1')
+    with scenario('why Windows refuses the write', old):
+        print('PROBE closed:', code(APP / 'molt.exe'))
+        with t.window(APP, project, env): print('PROBE Molt open:', code(APP / 'molt.exe'))
+        with deny_write(): print('PROBE held by another program:', code(APP / 'molt.exe'))
+        os.chmod(APP / 'molt.exe', stat.S_IREAD); print('PROBE read-only:', code(APP / 'molt.exe'))
+    with scenario('suggested: Molt open, Cancel', old):
+        with t.window(APP, project, env), t.visible_setup(sugg.installer) as s:
+            t.button(s, 'Install'); t.button(s, 'Cancel', BUSY2); print('exit', s.wait(timeout=60))
+        state(old, sugg)
+    for pick in ('Remove the read-only attribute and try again', 'Keep the existing file'):
+        with scenario(f'suggested: read-only, {pick}', old):
+            os.chmod(APP / 'molt.exe', stat.S_IREAD)
+            with t.visible_setup(sugg.installer) as s:
+                t.button(s, 'Install'); t.button(s, pick)
+                t.button(s, *(('OK', FAILED2) if pick[0] == 'K' else ('Finish',)))
+                print('exit', s.wait(timeout=60))
+            state(old, sugg)
+    for name, b in (('fixed', fixed), ('main', main)):
+        with scenario(f'{name}: first install, molt.exe cannot be written, Skip'):
+            with t.visible_setup(b.installer) as s:
+                t.button(s, 'Next'); t.button(s, 'Install', click=False)
+                (APP / 'molt.exe').mkdir(parents=True); (APP / 'molt.exe/block').write_text('x')
+                t.button(s, 'Install'); time.sleep(8); look(tmp, f'first-{name}')
+                t.button(s, 'Skip this file (not recommended)')
+                t.button(s, *(('OK', t.FAILED) if name == 'fixed' else ('Finish',)))
+                print('exit', s.wait(timeout=60))
+            state(old, b)
+    clean()
+
 def broken(tmp, old):
     variants = {
         'no check before copying': edit(('if CurStep = ssInstall then', 'if False then')),
@@ -210,5 +257,5 @@ t.require(os.getenv('RUNNER_ENVIRONMENT') == 'github-hosted', 'hosted runner onl
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     tmp = Path(d).resolve()
     old, new = t.builds(tmp)
-    if sys.argv[1] == 'look': review(tmp, old, build(tmp, 'fixed', GOOD), build(tmp, 'main', MAIN))
+    if sys.argv[1] == 'look': second(tmp, old, build(tmp, 'fixed', GOOD), build(tmp, 'main', MAIN))
     else: broken(tmp, old)
