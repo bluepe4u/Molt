@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import stat
 import subprocess as sp
 import sys
 import tarfile
@@ -121,6 +122,254 @@ def windows_entries(app, version=''):
         throw 'Wrong Installed apps version, folder or Start menu target'
     }
     """, MOLT_APP=str(app), MOLT_VERSION=version)
+
+
+BUSY = "Setup can't replace Molt. If Molt is open, quit it, then try again."
+FAILED = 'Molt was not installed. If Molt is open, quit it, then run Setup again.'
+
+
+@contextmanager
+def visible_setup(installer):
+    setup = sp.Popen([installer, '/SP-', '/NORESTART', '/RESTARTEXITCODE=42'])
+    try:
+        yield setup
+    finally:
+        if setup.poll() is None:
+            # Include Inno's child wizard if an assertion or a UI wait failed.
+            sp.run(['taskkill', '/PID', str(setup.pid), '/T', '/F'], timeout=15)
+
+
+def button(setup, caption, message='', *, click=True):
+    # Restrict UI Automation to this installer's child process. Inno's Delphi
+    # buttons and task dialog command links don't all expose InvokePattern.
+    powershell(r"""
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    Add-Type 'using System;
+        using System.Runtime.InteropServices;
+        public class SetupButton {
+            [DllImport("user32.dll")]
+            public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+        }'
+    $root = [System.Windows.Automation.AutomationElement]::RootElement
+    $all = [System.Windows.Automation.Condition]::TrueCondition
+    $scope = [System.Windows.Automation.TreeScope]
+    $end = (Get-Date).AddSeconds(30)
+    do {
+        Start-Sleep -Milliseconds 200
+        $child = Get-CimInstance Win32_Process -Filter "ParentProcessId = $env:SETUP_PID"
+        $controls = @($root.FindAll($scope::Children, $all) | Where-Object {
+            $child.ProcessId -contains $_.Current.ProcessId
+        } | ForEach-Object { $_.FindAll($scope::Descendants, $all) } | ForEach-Object {
+            $_.Current
+        } | Where-Object { !$_.IsOffscreen -and $_.Name })
+        $buttons = @($controls | Where-Object {
+            # The wizard also has a Cancel button behind the modal message.
+            (!$env:MESSAGE -or $_.ClassName -ne 'TNewButton') -and
+            $_.ClassName -in 'TNewButton','Button','CCCommandLink' -and $_.IsEnabled -and
+            $_.Name.Replace('&','') -eq $env:CAPTION
+        })
+        if ($buttons.Count -eq 1 -and (!$env:MESSAGE -or $controls.Name -contains $env:MESSAGE)) {
+            Write-Host "Setup [$env:MESSAGE] $env:ACTION $($buttons[0].Name)"
+            if ($env:ACTION -eq 'click' -and ![SetupButton]::PostMessage(
+                    $buttons[0].NativeWindowHandle, 0xF5, 0, 0)) { throw 'BM_CLICK failed' }
+            return
+        }
+    } while ((Get-Date) -lt $end -and (Get-Process -Id $env:SETUP_PID -ErrorAction SilentlyContinue))
+    $controls | Format-Table ClassName, Name, IsEnabled -Wrap
+    throw "Did not find $env:CAPTION with '$env:MESSAGE'"
+    """, SETUP_PID=str(setup.pid), CAPTION=caption, MESSAGE=message, ACTION='click' if click else 'saw')
+
+
+def registration():
+    import winreg
+    key = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\bluepe4u.Molt_is1'
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as handle:
+        info = winreg.QueryInfoKey(handle)
+        return info, [winreg.EnumValue(handle, i) for i in range(info[1])]
+
+
+def start_link():
+    return Path(os.environ['APPDATA']) / 'Microsoft/Windows/Start Menu/Programs/Molt.lnk'
+
+
+def busy_state(app, profile):
+    link = start_link()
+    # Windows denies reads of session.lock until Molt exits. Check its metadata
+    # now and compare all profile contents again after a normal window close.
+    live = {p.relative_to(profile): (p.stat().st_mtime_ns, p.stat().st_size,
+                                    package.digest(p) if p.is_file() and p.name != 'session.lock' else None)
+            for p in profile.rglob('*')}
+    return tree(app), registration(), (link.stat().st_mtime_ns, package.digest(link)), live
+
+
+def refused(code):
+    require(code not in (0, 42), f'Setup reported success or requested a restart (exit {code})')
+
+
+def busy_installs(app, project, env, old, new, before, quiet):
+    profile = Path(env['HOME']) / '.molt'
+
+    def try_busy(client):
+        sessions = profile / 'sessions.json'
+        saved_sessions = sessions.read_bytes()
+        live = busy_state(app, profile)
+
+        def unchanged():
+            require(client.poll() is None, 'Setup closed Molt')
+            require(sessions.read_bytes() == saved_sessions, 'Busy install changed sessions.json')
+            require(busy_state(app, profile) == live, 'Busy install changed files, entry, link or profile')
+            check_program(app / EXE, old)
+            windows_entries(app, old.version)
+
+        result = sp.run([new.installer, *SILENT, '/RESTARTEXITCODE=42'], timeout=120)
+        refused(result.returncode)
+        unchanged()
+        print(f'PASS silent refusal (exit {result.returncode}), 0.7 still open and unchanged')
+        with visible_setup(new.installer) as setup:
+            button(setup, 'Install')
+            button(setup, 'Cancel', BUSY)
+            refused(setup.wait(timeout=60))
+        unchanged()
+        print(f'PASS visible cancel (exit {setup.returncode}), 0.7 still open and unchanged')
+
+    saved = tree(profile)
+    require(open_and_save(app, project, env, while_open=try_busy) == before,
+            'Profile damaged after busy install')
+    quiet()
+    closed = tree(profile)
+    # A normal 0.7 close rewrites the snapshot and the lock timestamp.
+    require({p: f[2] for p, f in closed.items()} == {p: f[2] for p, f in saved.items()},
+            'Busy install changed profile contents')
+    install(app, new)
+    require(tree(profile) == closed, 'Normal retry touched the profile')
+    check_saved(before, open_and_save(app, project, env))
+    print('PASS Windows normal upgrade after busy attempt')
+
+
+def retry_visible(app, project, env, old, new, before):
+    profile = Path(env['HOME']) / '.molt'
+    with visible_setup(new.installer) as setup:
+        def prompt(client):
+            live = busy_state(app, profile)
+            button(setup, 'Install')
+            button(setup, 'Retry', BUSY, click=False)
+            require(client.poll() is None and busy_state(app, profile) == live,
+                    'Setup changed the installation or closed Molt before Retry')
+
+        require(open_and_save(app, project, env, while_open=prompt) == before, 'Busy retry damaged 0.7')
+        closed = tree(profile)
+        check_program(app / EXE, old)
+        button(setup, 'Retry', BUSY)
+        button(setup, 'Finish')
+        require(setup.wait(timeout=60) == 0, 'Retry failed')
+    require(tree(profile) == closed, 'Visible retry touched the profile')
+    check_program(app / EXE, new)
+    windows_entries(app, new.version)
+    print('PASS visible retry after closing 0.7 installed 0.8')
+
+
+def held_by_another_program(app, profile, old, new):
+    import _winapi as win
+
+    # Molt is closed. Share reads only, so Setup's write probe fails.
+    # The ordinary Python handle in skip_copy allows that probe.
+    before = busy_state(app, profile)
+    share_read = 1
+    handle = win.CreateFile(str(app / EXE), win.GENERIC_READ, share_read, win.NULL,
+                            win.OPEN_EXISTING, 0, win.NULL)
+    try:
+        with visible_setup(new.installer) as setup:
+            button(setup, 'Install')
+            button(setup, 'Retry', BUSY)
+            button(setup, 'Cancel', BUSY)
+            refused(setup.wait(timeout=60))
+    finally:
+        win.CloseHandle(handle)
+    require(busy_state(app, profile) == before, 'Cancel changed files, entry, link or profile')
+    check_program(app / EXE, old)
+    windows_entries(app, old.version)
+    print(f'PASS another program blocked writes, Cancel left 0.7 unchanged (exit {setup.returncode})')
+
+
+def read_only_upgrade(app, old, new):
+    program = app / EXE
+    program.chmod(stat.S_IREAD)
+    with visible_setup(new.installer) as setup:
+        button(setup, 'Install')
+        button(setup, 'Keep the existing file')
+        button(setup, 'OK', FAILED)
+        refused(setup.wait(timeout=60))
+    check_program(program, old)
+    windows_entries(app, old.version)
+    require(program.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY,
+            'Keep cleared the read-only attribute')
+    print(f'PASS Keep left the read-only program and Installed apps at 0.7 (exit {setup.returncode})')
+
+    with visible_setup(new.installer) as setup:
+        button(setup, 'Install')
+        button(setup, 'Remove the read-only attribute and try again')
+        button(setup, 'Finish')
+        require(setup.wait(timeout=60) == 0, 'Read-only upgrade failed')
+    check_program(program, new)
+    windows_entries(app, new.version)
+    require(not program.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY,
+            'Upgraded program is still read-only')
+    print('PASS removed read-only attribute, program and Installed apps both 0.8')
+
+
+def skip_copy(app, installer, *, baseline=False):
+    # Python's Windows read handle shares read/write but not delete. The write
+    # probe succeeds, then Inno cannot replace the file, just as if Molt opened
+    # between those steps. Exercise the dangerous choice in the real dialog.
+    with (app / EXE).open('rb'), visible_setup(installer) as setup:
+        button(setup, 'Install')
+        button(setup, 'Skip this file (not recommended)')
+        if baseline:
+            button(setup, 'Finish')
+        else:
+            button(setup, 'OK', FAILED)
+        return setup.wait(timeout=60)
+
+
+def failed_copy(tmp, app, old, new):
+    # Negative control: recompile the pre-fix recipe with the exact same 0.8
+    # program in 0.7's disposable staging directory. Never change the checkout.
+    revision = '9a2356d7a58b5e037a428bf519e21d24262aedfc'
+    stage = tmp / 'stage'
+    shutil.copyfile(package.ROOT / 'target/release/molt.exe', stage / 'payload/molt.exe')
+    check_program(stage / 'payload/molt.exe', new)
+    (stage / 'windows.iss').write_bytes(upgrade.git('show', f'{revision}:scripts/windows.iss'))
+    compiler = shutil.which('iscc') or Path(os.environ['ProgramFiles(x86)']) / 'Inno Setup 6/ISCC.exe'
+    sp.run([compiler, '/Q', f'/DVersion={new.version}', 'windows.iss'], cwd=stage, check=True)
+    code = skip_copy(app, stage / 'setup.exe', baseline=True)
+    check_program(app / EXE, old)
+    windows_entries(app, new.version)
+    require(code == 0, 'Did not reproduce the original false success')
+    must_fail(f'{revision[:7]} program 0.7, Installed apps 0.8', refused, code)
+    uninstall(app)
+    install(app, old)
+
+    code = skip_copy(app, new.installer)
+    refused(code)
+    check_program(app / EXE, old)
+    windows_entries(app, old.version)
+    print(f'PASS skipped copy failed (exit {code}), program and Installed apps both 0.7')
+
+
+def observe_busy_uninstall(app, project, env, new):
+    # Separate from the normal removal assertions. Report what the uninstaller
+    # does on this disposable VM without assuming it refuses or cleans up.
+    install(app, new)
+    with window(app, project, env) as client:
+        result = sp.run([app / 'unins000.exe', *SILENT, '/RESTARTEXITCODE=42'], timeout=120)
+        try:
+            _, values = registration()
+            entry = next(v for k, v, _ in values if k == 'DisplayVersion')
+        except FileNotFoundError:
+            entry = 'absent'
+        print(f'Busy uninstall: exit {result.returncode}, still open {client.poll() is None}, '
+              f'Installed apps {entry}, shortcut {start_link().exists()}')
+    print(f'After closing Molt, remaining files: {sorted(map(str, payload(app)))}')
 
 
 def check_program(binary, build):
@@ -371,35 +620,30 @@ def trial(tmp, home, old, new, server):
     print('PASS uninstalled 0.8, reinstalled 0.7, restored backup and opened the original data')
 
     if WINDOWS:
-        def try_busy(client):
-            # Windows can deny reads of session.lock while Molt holds it.
-            sessions = profile / 'sessions.json'
-            live = sessions.read_bytes()
-            result = sp.run([new.installer, *SILENT, '/RESTARTEXITCODE=42'], timeout=120)
-            binary = app / EXE
-            versions = {b.executable_sha256: b.version for b in (old, new)}
-            found = versions.get(package.digest(binary), 'unknown') if binary.exists() else 'missing'
-            print(f'0.8 setup while 0.7 open: exit {result.returncode} (42 = reboot), program {found}')
-            print(f'0.7 still open: {client.poll() is None}')
-            require(sessions.read_bytes() == live, 'Busy install changed sessions.json')
-
         saved = tree(profile)
-        require(open_and_save(app, project, env, while_open=try_busy) == before,
-                'Profile damaged after busy install')
+        held_by_another_program(app, profile, old, new)
+        require(tree(profile) == saved, 'Cancel touched the profile')
+        read_only_upgrade(app, old, new)
+        require(tree(profile) == saved, 'Read-only upgrade touched the profile')
         quiet()
-        closed = tree(profile)
-        # A normal 0.7 close rewrites the snapshot and the lock timestamp.
-        require({p: f[2] for p, f in closed.items()} == {p: f[2] for p, f in saved.items()},
-                'Busy install changed profile contents')
-        install(app, new)
-        require(tree(profile) == closed, 'Normal retry touched the profile')
-        check_saved(before, open_and_save(app, project, env))
+        uninstall(app)
+        install(app, old)
+        failed_copy(tmp, app, old, new)
+        require(tree(profile) == saved, 'Skipped copy touched the profile')
         quiet()
-        print('PASS Windows normal upgrade after busy attempt')
+        retry_visible(app, project, env, old, new, before)
+        quiet()
+        uninstall(app)
+        install(app, old)
+        busy_installs(app, project, env, old, new, before, quiet)
+        quiet()
     final = tree(profile)
     uninstall(app)
     require(tree(profile) == final, 'Final removal touched the profile')
     quiet()
+    if WINDOWS:
+        observe_busy_uninstall(app, project, env, new)
+        quiet()
     print('PASS no shell marker, Ollama connection or project change')
 
 
