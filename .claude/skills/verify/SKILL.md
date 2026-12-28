@@ -36,7 +36,7 @@ If a visual baseline differs, look at the frame in `target/visual/` beside `test
 | `src/agent*`, `src/provider*`, `src/process.rs`, `src/prompt.txt`, `src/review.txt` | Run the matching file alone and read the cases: `cargo test --locked --no-default-features --test harness` (or `auto`, `gateway`, `reads`, `budgets`). Add the case your change makes possible. |
 | `src/ui*`, `src/main.rs`, `src/art.rs`, `src/inbox.rs`, `src/workbench*`, `src/terminal*` | Drive the window, as below. |
 | `src/store.rs` | Drive the window, then read the saved `sessions.json`. Also open a file written by `main` with your build. |
-| `scripts/`, packaging, CI | `python3 scripts/test-verify-package.py` and `python3 scripts/test-signed-package.py`. |
+| `scripts/`, packaging, CI | `python3 scripts/test-verify-package.py`, `python3 scripts/test-signed-package.py`, `python3 scripts/test-sign-macos.py` and `python3 scripts/test-notices.py`. |
 | `website/` | In `website/`: `npm ci && npm test`. |
 
 ### Drive the window (Linux)

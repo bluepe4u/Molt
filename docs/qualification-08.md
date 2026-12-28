@@ -1,10 +1,12 @@
 # 0.8 development qualification
 
-This is not a release sign-off. A source build, a CI artifact and a publisher-signed release are different things. Keep the exact revision with each result.
+This is not a release sign-off. A source build, a CI artifact and a publisher-signed release are different things. Keep the exact revision with each result. What is left to do, in order, is in the [release checklist](releases/0.8.0-checklist.md).
 
 ## Public packaging gate (Pass 5)
 
-**Required before distribution.** Record the reviewed commit, native CI run, platform and architecture, installed package digest, signature verification, screen-reader results and reviewer for each candidate. A skipped, failed or untested platform blocks distribution. Recheck replaced bytes; do not carry a pass across builds.
+**Required before distribution.** Record the reviewed commit, native CI run, platform and architecture, installed package digest, signature verification, screen-reader results and reviewer for each candidate. A skipped, failed or untested check blocks that system. Recheck replaced bytes; do not carry a pass across builds.
+
+**0.8.0 is published for Apple silicon Macs only**, by Danil's decision of 27 December 2026. Before that decision, one missing system blocked all three. Windows and Linux builds stay development packages until each passes this gate on its own signed files. Their build, test and install jobs must still pass, because all three systems share the source.
 
 See the [follow-up development checks and Freehand comparison](manual-tests/local-evidence.md) for additional test coverage and outstanding native/manual requirements.
 
@@ -27,7 +29,7 @@ Local evidence only: uncommitted working tree based on `d533ba4`, macOS 26.3.1 a
 | Windows x64 | Not run | Authenticode, provenance, install/upgrade/removal, physical displays, keyboard + Narrator or NVDA |
 | Linux x64 | Not run | OpenPGP, provenance, install/upgrade/removal, physical displays, keyboard + Orca |
 
-Record the clean commit, run URL, hashes, publisher identity, OS and assistive technology versions, reviewer, date and observations for each row. Keep all three open until the same reviewed source has passed on each host.
+Record the clean commit, run URL, hashes, publisher identity, OS and assistive technology versions, reviewer, date and observations for each row. Keep a row open until the exact files for that system have passed.
 
 ### Offline regressions
 
@@ -47,10 +49,10 @@ Both **Change default** and **Claude Code** at 810 × 580 and 1280 × 840 passed
 
 ### Publisher-signed rehearsal
 
-Normal pushes and PRs exercise native release-profile builds and disposable **development** installations. The macOS job also runs the AppKit review probe below. To test the final packages use **Actions → Native builds → Run workflow** on upstream `main` at the candidate commit. This runs the native matrix first, then `signed-smoke` on three new hosted runners. There is no signing, release upload or publishing step.
+Normal pushes and PRs exercise native release-profile builds and disposable **development** installations. The macOS job also runs the AppKit review probe below. To test the final package use **Actions → Native builds → Run workflow** on upstream `main` at the candidate commit. This runs the native matrix first, then `staged`, which copies the signed files from an unpublished draft release, then `signed-smoke` on a new hosted Mac. There is no signing, release upload or publishing step. `staged` holds a token that can write, because GitHub shows a draft to no other; it runs no project code.
 
-1. Independently review the source and [build origin](install.md#verify-github-build-provenance). Arrange publisher signing outside this workflow. In one trusted staging run of this repository supply `molt-signed-macOS`, `molt-signed-Windows` and `molt-signed-Linux`. Each contains the inner package named by [release policy](versioning.md), `build.json` in the [package builder](../scripts/package.py) format and `SHA256SUMS`. Record the **post-signing** executable digest and `signing` value below. Regenerate sums over final package then metadata (lowercase SHA-256, two spaces, basename and LF per line).
-2. Set the trusted repository variables below independently of the downloaded artifacts. Supply the staging run ID and the three independently approved SHA-256 digests of the final `SHA256SUMS` files as dispatch inputs. Do not copy identity pins from an unverified download. Neither a signing certificate's private key nor an account is required by the jobs.
+1. Independently review the source and [build origin](install.md#verify-github-build-provenance). The publisher signs outside this workflow, on their own computer: for macOS with [`sign-macos.py`](../scripts/sign-macos.py), as the [release checklist](releases/0.8.0-checklist.md#signing-on-macos) shows. Attach its three files to the unpublished draft release: the package named by [release policy](versioning.md), `build.json` in the [package builder](../scripts/package.py) format and `SHA256SUMS`. For another system record the **post-signing** executable digest and `signing` value below. Regenerate sums over final package then metadata (lowercase SHA-256, two spaces, basename and LF per line).
+2. Set the trusted repository variable below independently of the downloaded files. Supply the draft's tag and the independently approved SHA-256 digest of the final `SHA256SUMS` file as dispatch inputs. Do not copy identity pins from an unverified download. The run covers macOS only. The checks for Windows and Linux exist in `test-package.py --signed`; before either is published, add its row to the workflow and give its files in the draft names of their own, because `build.json` and `SHA256SUMS` would collide. Neither a signing certificate's private key nor an account is required by the jobs.
 
 | Host | `signing` and trusted variable | Additional requirements |
 | --- | --- | --- |
@@ -58,8 +60,8 @@ Normal pushes and PRs exercise native release-profile builds and disposable **de
 | Windows | `authenticode` · `MOLT_WINDOWS_CERT_SHA256` | SHA-256 of the DER leaf certificate. Timestamped, valid Authenticode on **both** installer and installed `molt.exe`. |
 | Linux | `openpgp` · `MOLT_LINUX_KEYRING_SHA256` | Include `publisher.gpg` (binary public keyring containing only the approved release key, pinned by file SHA-256) and `SHA256SUMS.sig` (detached OpenPGP signature). `gpgv` verifies the exact sums before apt runs. |
 
-3. Require three successful `signed-smoke` jobs for the same revision and approved hashes. They verify the manifest and installed payload, reinstall, launch with a fresh temporary profile, close, uninstall and check the prior profile marker. Windows UI Automation and Linux AT-SPI must expose Message and three first-run buttons on the installed desktop. Linux also checks real X11 typing and shortcut isolation. macOS checks a visible installed window and clean quit; its separate native review probe uses a disposable build. Missing signing material, display support or accessibility services are **not** passes. `python3 scripts/test-signed-package.py` tests policy with stubs only.
-4. Complete the manual gates below, including actual screen-reader navigation (VoiceOver, Narrator/NVDA and Orca), quarantine/SmartScreen, multi-display and previous-version upgrade checks. Same-version replacement is not upgrade evidence. Record final provenance separately: push attestations of development files never attest changed signed bytes.
+3. Require a successful `signed-smoke` job for every system being published, with the approved revision and hashes. It verifies the manifest and installed payload, reinstalls, launches with a fresh temporary profile, closes, uninstalls and checks the prior profile marker. Windows UI Automation and Linux AT-SPI must expose Message and three first-run buttons on the installed desktop. Linux also checks real X11 typing and shortcut isolation. macOS checks a visible installed window and clean quit; its separate native review probe uses a disposable build. Missing signing material, display support or accessibility services are **not** passes. `python3 scripts/test-signed-package.py` and `python3 scripts/test-sign-macos.py` test policy with stubs only.
+4. Complete the manual gates below on every system being published, including actual screen-reader navigation (VoiceOver, Narrator/NVDA and Orca), quarantine/SmartScreen, multi-display and previous-version upgrade checks. Same-version replacement is not upgrade evidence. Record final provenance separately: push attestations of development files never attest changed signed bytes.
 
 ## Build origin
 
@@ -84,7 +86,7 @@ The offline test moves one egui context through 1× → 1.25× → 1.5× → 2×
 
 ## Manual gates still open
 
-- On each platform, with its screen reader enabled by the tester, navigate a fresh profile by keyboard. Verify the names, roles and reading order of setup, Settings, the editor and review actions. Confirm that only masked text is spoken for a synthetic key. Use a synthetic command in an empty project. Verify that Enter outside a focused action does not approve; F6 selects Deny, Escape dismisses, and no grant survives reopening.
+- On each platform before it is published, with its screen reader enabled by the tester, navigate a fresh profile by keyboard. Verify the names, roles and reading order of setup, Settings, the editor and review actions. Confirm that only masked text is spoken for a synthetic key. Use a synthetic command in an empty project. Verify that Enter outside a focused action does not approve; F6 selects Deny, Escape dismisses, and no grant survives reopening.
 - Use Tab and Shift+Tab for the two setup paths above. Check the announced missing-tool state, **Save preference only**, disabled Send, rescan and return focus. Toggle the sidebar with Command/Ctrl+B, check the spoken full project and branch names and ensure the text caret returns to the draft. Check that Direct API and gateway labels remain identifiable after typing. Cancel key deletion and paid verification without saving, deleting, signing in or sending anything.
 - Move the installed app between physical Retina and non-Retina displays. Try the smallest supported window, both appearances and maximum text size. Check clipping, scroll reachability, focus rings and icon fidelity. Repeat with reduced motion enabled.
 - Verify publisher identity, notarization, quarantine launch and replacement with a signed candidate once certificates are available. Do not disable Gatekeeper. Verify [build provenance](install.md#verify-github-build-provenance) using a trusted commit before installation. The local verifier tests use a stub, not a live attestation.

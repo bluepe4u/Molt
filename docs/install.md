@@ -34,7 +34,7 @@ This establishes build origin, not a security audit, Apple notarization, Authent
 Quit Molt before replacing or removing it. Stop active work first; closing a job cannot undo writes. Back up the entire private `.molt` directory under your home folder (`%USERPROFILE%` on Windows), including any recovery journals. 0.8 reads the same schema 1 as 0.7. Never downgrade by editing a schema number. Restore a backup with Molt closed. Keep backups private: transcripts and drafts are plaintext.
 
 - **macOS, Apple Silicon:** extract the inner zip, then move `Molt.app` into `~/Applications`. Replace the bundle for upgrades. Trash only the bundle to uninstall. The package builder can also run on an Intel Mac, but Intel is not in the CI matrix.
-- **Windows x64:** run the inner `.exe` as your normal user. The default location is `%LOCALAPPDATA%\Programs\Molt`. Launch from Start. Run a newer installer over the same location to upgrade. Remove via Installed apps. Windows PowerShell and ConPTY are needed for Terminal; the desktop uses OpenGL.
+- **Windows x64:** run the inner `.exe` as your normal user. The default location is `%LOCALAPPDATA%\Programs\Molt`. Launch from Start. Run a newer installer over the same location to upgrade. Remove via Installed apps. If Setup or the uninstaller can't replace or remove Molt, finish any running work and quit Molt if it's open. Close any other program using the file, then choose **Retry**. Choose **Cancel** at this prompt to leave the installation unchanged. If Setup says the program is read-only, choose **Remove the read-only attribute and try again** to upgrade. Windows PowerShell and ConPTY are needed for Terminal; the desktop uses OpenGL.
 - **Linux x86-64:** on the Ubuntu version used for the build, run `sudo apt install ./<package>.deb` with the actual filename. Repeat with the newer package to upgrade. Remove with `sudo apt remove molt-desktop`. This is not a portable Linux binary. Use a graphical session with OpenGL, X11 or Wayland and a working desktop portal backend. `bash` is required for Terminal.
 
 Molt resumes your last chat or opens in **Chat only** without a folder. To work in a project, use **Open folder** (⌘O / Ctrl+O) or pass a trusted folder as the first terminal argument. Canceling the picker leaves your current chat open.
@@ -43,4 +43,8 @@ Open a diff without any account. Git workbench actions need Git 2.31+. For ChatG
 
 ## Building packages
 
-From a checkout with Rust, Python 3.11+ and the native tools, run `python3 scripts/package.py` (Windows: `py -3 scripts/package.py`). Use Command Line Tools on macOS, `dpkg-deb` on Linux or Inno Setup 6 on Windows. Outputs are in `dist/<host triple>/`. A local build may be dirty; only a clean source commit identifies an exact source revision. This does not tag, publish, sign as a publisher or enable updates.
+From a checkout with Rust, Python 3.11+ and the native tools, run `python3 scripts/package.py` (Windows: `py -3 scripts/package.py`). Use Command Line Tools on macOS, `dpkg-deb` on Linux or Inno Setup 6 on Windows. Outputs are in `dist/<host triple>/`.
+
+Each package includes `THIRD-PARTY-NOTICES.txt`, the license texts of the libraries inside Molt, beside Molt's own license and the font notices. Packaging stops if that file doesn't match `Cargo.lock` or the active Rust version, which has to be the one named in the file. After changing locked dependencies or the pinned Rust toolchain, run `cargo fetch --locked` and `python3 scripts/notices.py`, review the notices and commit the regenerated file.
+
+A local build may be dirty; only a clean source commit identifies an exact source revision. This does not tag, publish, sign as a publisher or enable updates.

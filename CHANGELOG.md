@@ -113,15 +113,15 @@ User-visible changes only. [Version policy](docs/versioning.md) · [Roadmap](ROA
 
 - Screen readers can now reach the question, shell and time limit as text in command reviews, alongside the literal directory and script.
 - Added a [build provenance verifier](docs/install.md#verify-github-build-provenance) for eligible main-branch packages. Development branch packages are not attested releases.
+- Every package now includes `THIRD-PARTY-NOTICES.txt`, with the license texts of the libraries inside Molt.
 
-- ChatGPT uses the official Codex CLI. **Settings → Models → Codex / ChatGPT** offers an explicit sign-in check and, when signed out, CLI browser sign-in. Unreleased direct-preview chats are history-only. Check plan usage through the link to ChatGPT settings.
 - Missing tools no longer finish setup or enable Send. Save a default offline, install and rescan, or choose another route without losing the draft.
 - Direct API and gateway fields keep their labels. Paid checks and key deletion are separate from local setup.
 
 - Browse files offline or open a non-blocking first-run setup guide. Rescan local tools, choose a model or configure a direct API without sending a message. Open the native folder chooser with ⌘O / Ctrl+O.
 - Pip springs from a cracking pixel-art shell, opens the laptop, waves once and rests both claws at the keyboard. Click Pip in an empty chat for another wave. The resting pose also appears in the launcher and website icons. The sidebar, setup guide and About panel show Pip at dusk in dark mode and at sunrise in light mode.
 - Press F6 to focus the message or, during a model command review, Deny. Navigate with visible focus rings and native accessibility labels on conversation, model and settings controls.
-- Verify checksums and build metadata for native development packages. Install a Mac app, a per-user Windows build or a Debian package without building Rust. GUI shortcuts ask for a project before opening a chat. Cancel to exit without choosing a default project.
+- Verify checksums and build metadata for native development packages. Install a Mac app, a per-user Windows build or a Debian package without building Rust.
 
 ### Project website
 
